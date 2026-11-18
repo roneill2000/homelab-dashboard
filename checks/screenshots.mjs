@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs';
 const URL = process.env.DASHBOARD_URL || 'http://127.0.0.1:8799/';
 const label = process.argv[2] || 'now';
 const only = process.argv.slice(3);
-const VIEWS = ['Overview', 'All services', 'Local AI', 'Media & downloads', 'Network & DNS', 'Hosts & containers', 'Storage', 'Infrastructure', 'Updates'];
+const VIEWS = ['Overview', 'All services', 'Local AI', 'Media & downloads', 'Network & DNS', 'Hosts & containers', 'Storage', 'Operations'];
 const WIDTHS = [[412, 915, true], [768, 1024, true], [1440, 900, false]];
 const dir = `.preview/shots/${label}`; mkdirSync(dir, { recursive: true });
 const slug = s => s.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '');

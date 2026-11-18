@@ -58,7 +58,7 @@ async function open({ width, height, theme }) {
   page.on('pageerror', e => fail('pageerror: ' + e.message));
   // The preview answers 404 for sources it does not serve (fleet, updates, events); those are not this check's problem.
   page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) fail('console.error: ' + m.text()); });
-  await page.goto(new URL('#/infra', base.endsWith('/') ? base : base + '/').href, { waitUntil: 'domcontentloaded' });
+  await page.goto(new URL('#/ops/logs', base.endsWith('/') ? base : base + '/').href, { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Nightly log review' }).first().waitFor();
   const panel = page.locator('.nightly-panel').first();
   await panel.getByRole('button', { name: 'Read report' }).click();

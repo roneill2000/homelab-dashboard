@@ -33,10 +33,13 @@ await expect(pve.locator('.host-stats')).toContainText('—');
 await expect(pve.locator('.source-note')).toContainText('Last successful read');
 await p.getByRole('button',{name:'Network & DNS',exact:true}).click();
 await expect(p.getByRole('button',{name:/Pause DNS|Resume blocking|Resume DNS/})).toBeDisabled();
-await p.getByRole('button',{name:'Media & downloads',exact:true}).click();
+await p.getByRole('button',{name:/^All services \d+$/}).click();
 await expect(p.locator('.service-card').filter({hasText:'SABnzbd'}).locator('.service-dot')).toHaveAttribute('aria-label','Stale');
 await expect(p.locator('.service-card').filter({hasText:'Readarr'})).toContainText('113 books · 8 queued');
+await p.getByRole('button',{name:'Media & downloads',exact:true}).click();
 await expect(p.locator('.activity-panel')).toContainText('MB/s');
+await expect(p.locator('.quick-launch__pill')).toHaveCount(3);
+await expect(p.locator('.service-list')).toHaveCount(0);
 await p.getByRole('button',{name:'Storage',exact:true}).click();
 for(const badge of await p.locator('.drive-row .badge').all())await expect(badge).toHaveText('Unknown');
 // Network map (11 Nov 2026): 20 hosts in address order, .21 between .20 and .22, no retired names.
@@ -44,7 +47,8 @@ await p.getByRole('button',{name:'Network & DNS',exact:true}).click();
 expect(await p.locator('.network-map a .ip-square').allTextContents()).toEqual(MAP.map(r=>r[0]));
 await expect(p.locator('.network-map a').filter({hasText:'Flint 3'})).toHaveCount(1);
 await expect(p.locator('.network-map a').filter({hasText:'Roam 6'})).toHaveCount(1);
-await p.getByRole('button',{name:'Infrastructure',exact:true}).click();
+await p.getByRole('button',{name:'Operations',exact:true}).click();
+await expect(p).toHaveURL(/#\/ops\/backups$/);
 await expect(await p.evaluate(()=>document.body.innerText)).toContain('Not backed up off-site, by choice: the media library and the Private share.');
 for(const phrase of ['GL-BE9300','Proxmox VE 8','109 and 110']){
  await expect(await p.evaluate(()=>document.body.innerText)).not.toContain(phrase);

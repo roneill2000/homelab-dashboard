@@ -43,9 +43,35 @@ await page.keyboard.press('Control+k');
 await page.getByRole('textbox',{name:'Search service names, IPs or the web'}).fill('sab');
 assert.equal(await page.locator('.command-results a').count(),1);
 assert.equal(await page.locator('.command-results a').getAttribute('href'),'https://sab.lan');
+assert.equal(await page.locator('.command-results .service-dot').count(),1);
 assert.equal(await page.locator('.command-web a').getAttribute('href'),'https://search.lan/search?q=sab');
-await page.keyboard.press('Escape');
+// Cmd-K page navigation via ArrowDown + Enter
+await page.getByRole('textbox',{name:'Search service names, IPs or the web'}).fill('energy');
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+assert.equal(await page.evaluate(()=>location.hash),'#/ops/energy');
+// Cmd-K safe quick action opens confirm dialog (no direct POST)
+await page.keyboard.press('Control+k');
+await page.getByRole('textbox',{name:'Search service names, IPs or the web'}).fill('check for updates');
+await page.keyboard.press('Enter');
+await page.getByRole('dialog').waitFor();
+await page.getByRole('button',{name:'Cancel',exact:true}).click();
 assert.equal(await page.getByRole('dialog').count(),0);
+// Operations tabs + legacy #/infra redirect
+await page.goto((process.env.DASHBOARD_URL||'http://192.168.0.2/')+'#/infra',{waitUntil:'domcontentloaded'});
+await page.waitForTimeout(300);
+assert.equal(await page.evaluate(()=>location.hash),'#/ops/backups');
+await page.getByRole('tab',{name:'Logs & review'}).click();
+assert.equal(await page.evaluate(()=>location.hash),'#/ops/logs');
+await page.getByRole('tab',{name:'Timeline'}).click();
+assert.equal(await page.evaluate(()=>location.hash),'#/ops/timeline');
+// Local AI sub-tabs (and no duplicated Nightly log review on Local AI)
+await page.getByRole('button',{name:'Local AI',exact:true}).click();
+assert.equal(await page.getByRole('heading',{name:'Nightly log review'}).count(),0);
+await page.getByRole('tab',{name:'GPUs'}).click();
+assert.equal(await page.evaluate(()=>location.hash),'#/ai/gpus');
+await page.getByRole('tab',{name:'History'}).click();
+assert.equal(await page.evaluate(()=>location.hash),'#/ai/history');
 await page.getByRole('button',{name:'Network & DNS',exact:true}).click();
 await page.getByRole('button',{name:'Pause DNS 5 min',exact:true}).click();
 await page.getByRole('dialog').waitFor();
