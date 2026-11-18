@@ -630,7 +630,7 @@ function BackupSummary({activity,cb,onOpen,failed=false}){
 // Overview side column: last nightly log review in one card.
 function NightlySummary({activity,onOpen}){
   const r=activity?.nightly,old=r?.completed_at&&Date.now()/1000-r.completed_at>36*3600;
-  const groups=r?.evidence?.distinct_groups,findings=(r?.findings||[]).length;
+  const groups=r?.evidence?.distinct_groups,findings=valid(r?.findings_count)?r.findings_count:(r?.findings||[]).length;
   return <article className="ov-status"><header className="ov-status__head"><h3>Nightly log review</h3><Chip compact tone={r?.status==='failed'?'error':r?.status==='complete'&&!old&&!r?.evidence?.coverage_limited?'success':'neutral'}>{!r?'Scheduled':r.status==='complete'?old?'Older report':'Reviewed':r.status==='failed'?'Run failed':'Running'}</Chip></header>
     <p className="ov-status__body">{r?.status==='complete'?`${num(groups)} log ${groups===1?'group':'groups'} found · ${findings} ${findings===1?'finding':'findings'}`:'Runs at 3 AM after the backup finishes'}</p>
     {r?.status==='complete'&&r.evidence?.coverage_limited&&<p className="ov-status__note"><Icon name="info" size={16}/><span><b>Incomplete coverage.</b> Some logs were not collected, so this is not a confirmed clean day.</span></p>}
@@ -658,6 +658,29 @@ const navigation=[['overview','Overview','home'],['services','All services','gri
 // Inside the Android app (its WebView exposes AndroidBridge before page scripts run): app-only CSS hangs off html.in-app.
 if(typeof window!=='undefined'&&window.AndroidBridge)document.documentElement.classList.add('in-app');
 const VIEWS=['overview','services','ai','media','network','fleet','storage','infra','updates'];
+// Per-view /api/storage sections: each view polls only the slices it renders (plus ai + recovery for global status).
+function storageSectionsFor(view){
+ if(view==='overview')return 'summary';
+ if(view==='storage')return 'disks,ai,recovery';
+ if(view==='network')return 'network,ai,recovery';
+ if(view==='media')return 'activity,ai';
+ if(view==='ai')return 'ai,gpu,pc_gpu,ai_history,recovery';
+ if(view==='infra')return 'energy,nightly,recovery,ai';
+ return 'ai,recovery';
+}
+function mergeStorage(prev,next){
+ if(!prev)return next;
+ const out={...prev,...next};
+ if(prev.activity&&next.activity){
+  const mergedAct={...prev.activity,...next.activity};
+  // Keep full nightly evidence/findings if a slim summary arrives while previously loaded full nightly is same run.
+  if(next.activity.nightly&&!next.activity.nightly.findings&&prev.activity.nightly?.findings&&next.activity.nightly.completed_at===prev.activity.nightly.completed_at){
+   mergedAct.nightly={...prev.activity.nightly,...next.activity.nightly};
+  }
+  out.activity=mergedAct;
+ }
+ return out;
+}
 export const haptic=(type='tap')=>{
  if(typeof window!=='undefined'&&window.AndroidHaptics){
   if(type==='tick')window.AndroidHaptics.tick();
@@ -974,7 +997,8 @@ function App(){
   // No polling or clock ticks while the app is in the background; refresh as soon as it is visible again.
   const onVisible=()=>{if(!document.hidden)load()};document.addEventListener('visibilitychange',onVisible);
   return()=>{alive=false;controller?.abort();clearInterval(iv);clearInterval(clock);document.removeEventListener('visibilitychange',onVisible)}},[]);
- useEffect(()=>{let alive=true,controller,running=false;async function load(){if(running)return;running=true;controller=new AbortController();const timer=setTimeout(()=>controller.abort(),12000);try{const r=await fetch(`/api/storage?window=${range}`,{signal:controller.signal,cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();if(!Array.isArray(d.disks))throw Error();if(alive){setStorage(d);setStorageError(false)}}catch{if(alive)setStorageError(true)}finally{clearTimeout(timer);running=false}}storageRef.current=load;load();const iv=setInterval(()=>{if(!document.hidden)load()},10000);const vis=()=>{if(!document.hidden)load()};document.addEventListener('visibilitychange',vis);return()=>{alive=false;controller?.abort();clearInterval(iv);document.removeEventListener('visibilitychange',vis)}},[range]);
+ const storageSections=storageSectionsFor(view);
+ useEffect(()=>{let alive=true,controller,running=false;async function load(){if(running)return;running=true;controller=new AbortController();const timer=setTimeout(()=>controller.abort(),12000);try{const r=await fetch(`/api/storage?window=${range}&sections=${encodeURIComponent(storageSections)}`,{signal:controller.signal,cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();if(!d||typeof d!=='object'||(!('collected_at' in d)&&!Array.isArray(d.disks)))throw Error();if(alive){setStorage(prev=>mergeStorage(prev,d));setStorageError(false)}}catch{if(alive)setStorageError(true)}finally{clearTimeout(timer);running=false}}storageRef.current=load;load();const iv=setInterval(()=>{if(!document.hidden)load()},10000);const vis=()=>{if(!document.hidden)load()};document.addEventListener('visibilitychange',vis);return()=>{alive=false;controller?.abort();clearInterval(iv);document.removeEventListener('visibilitychange',vis)}},[range,storageSections]);
  useEffect(()=>{const onKey=ev=>{const editing=['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);const modal=document.querySelector('.m3-dialog,.m3-nav-drawer.is-modal.open,.m3-xrail.is-modal');if(((ev.key==='k'&&(ev.metaKey||ev.ctrlKey))||(ev.key==='/'&&!editing))&&!modal){ev.preventDefault();if(command&&!cmdClosing)closeCommand();else{setCmdClosing(false);setCommand(true)}}if(ev.key==='Escape'){if(command)closeCommand();if(!busy)setDialog(null);setMenu(false);setRailModal(false)}};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey)},[busy,command,cmdClosing]);
  useEffect(()=>{if(!command){setSearch('');return}const previous=document.activeElement;requestAnimationFrame(()=>cmdRef.current?.focus());return()=>{if(previous?.isConnected)previous.focus()}},[command]);
  useEffect(()=>{if(!menu)return;const previous=document.activeElement;document.querySelector('.sidebar .nav-item')?.focus();return()=>{if(previous?.isConnected)previous.focus()}},[menu]);

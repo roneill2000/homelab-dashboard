@@ -1,4 +1,5 @@
 """Dashboard-only proxy. Broker credentials never enter browser responses."""
+import gzip
 import json
 import re
 from pathlib import Path
@@ -37,6 +38,29 @@ ACTION_BODY_CAPS={
 }
 
 
+def accepts_gzip(handler):
+    hdrs = getattr(handler, 'headers', None) or {}
+    ae = hdrs.get('Accept-Encoding', '') or hdrs.get('accept-encoding', '')
+    return 'gzip' in str(ae).lower()
+
+
+def send_json(handler, code, data, cache_control='no-store'):
+    raw = bytes(data) if isinstance(data, (bytes, bytearray)) else json.dumps(data).encode('utf-8')
+    gz = accepts_gzip(handler) and len(raw) > 0
+    if gz:
+        raw = gzip.compress(raw, compresslevel=6, mtime=0)
+    handler.send_response(code)
+    handler.send_header('Content-Type', 'application/json')
+    if cache_control:
+        handler.send_header('Cache-Control', cache_control)
+    handler.send_header('Vary', 'Accept-Encoding')
+    if gz:
+        handler.send_header('Content-Encoding', 'gzip')
+    handler.send_header('Content-Length', str(len(raw)))
+    handler.end_headers()
+    handler.wfile.write(raw)
+
+
 def check_action_body(handler):
     """The shared body cap for state-changing requests: 400 on a missing or non-integer
     Content-Length (or a negative one), 413 over the per-path cap. The reply is sent here, so a
@@ -60,13 +84,7 @@ def check_action_body(handler):
                 code, message = 413, 'Request body too large.'
     if code is None:
         return True
-    body=json.dumps({'ok': False, 'error': message}).encode()
-    handler.send_response(code)
-    handler.send_header('Content-Type','application/json')
-    handler.send_header('Cache-Control','no-store')
-    handler.send_header('Content-Length',str(len(body)))
-    handler.end_headers()
-    handler.wfile.write(body)
+    send_json(handler, code, {'ok': False, 'error': message})
     return False
 
 
@@ -95,9 +113,7 @@ def same_origin(handler,header):
 def handle(handler,post=False):
     if urllib.parse.urlparse(handler.path).path!='/api/qwen':return False
     def reply(code,data):
-        raw=json.dumps(data).encode();handler.send_response(code)
-        handler.send_header('Content-Type','application/json');handler.send_header('Cache-Control','no-store')
-        handler.send_header('Content-Length',str(len(raw)));handler.end_headers();handler.wfile.write(raw)
+        send_json(handler,code,data)
     body=None
     if post:
         if not same_origin(handler,'X-Qwen-Request'):

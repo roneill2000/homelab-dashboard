@@ -36,13 +36,7 @@ def set_minutes(minutes, now=None, path=None):
 
 
 def answer(handler, code, data):
-    raw = json.dumps(data).encode()
-    handler.send_response(code)
-    handler.send_header('Content-Type', 'application/json')
-    handler.send_header('Cache-Control', 'no-store')
-    handler.send_header('Content-Length', str(len(raw)))
-    handler.end_headers()
-    handler.wfile.write(raw)
+    qwen_proxy.send_json(handler, code, data)
 
 
 def handle(handler, post=False):

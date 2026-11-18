@@ -1,4 +1,5 @@
 """Local preview; all control actions are disabled."""
+import gzip
 import os
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -20,8 +21,14 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path)
         try:
             if path.path == '/api/storage':
-                window = urllib.parse.parse_qs(path.query).get('window', ['3600'])[0]
-                body = json.dumps(storage_monitor.snapshot(int(window))).encode()
+                qs = urllib.parse.parse_qs(path.query)
+                try:
+                    window = int(qs.get('window', ['3600'])[0])
+                    sections = storage_monitor.parse_sections(qs.get('sections', [''])[0])
+                except ValueError:
+                    self.send_error(400, 'Invalid storage query')
+                    return
+                body = storage_monitor.cached_snapshot(window, sections=sections)
                 content_type = 'application/json'
             elif path.path.startswith('/static/fonts/'):
                 fname = path.path[len('/static/fonts/'):]
@@ -42,9 +49,18 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_error(404)
                 return
+            ct = content_type or ''
+            gz = ('gzip' in self.headers.get('Accept-Encoding', '').lower()
+                  and len(body) > 0 and ('json' in ct or 'text/html' in ct))
+            if gz:
+                body = gzip.compress(body, compresslevel=6, mtime=0)
             self.send_response(200)
             self.send_header('Content-Type', content_type)
             self.send_header('Cache-Control', 'no-store')
+            self.send_header('Vary', 'Accept-Encoding')
+            if gz:
+                self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
         except Exception:

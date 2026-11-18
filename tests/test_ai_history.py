@@ -42,6 +42,13 @@ class AiHistoryTests(unittest.TestCase):
         self.assertEqual([r['ts'] for r in first['items']], [800, 300, 0])  # newest first
         self.assertEqual((s[0]['loops'], s[0]['swaps']), (1, 0))
         self.assertEqual(len(h.sessions_of([mk(i * 10, 'a') for i in range(100)], items=5)[0]['items']), 5)
+        # Default payload caps: at most 12 sessions, at most 15 items per session (totals still count all requests).
+        self.assertEqual((h.SESSIONS_MAX, h.SESSION_ITEMS), (12, 15))
+        many_sessions = h.sessions_of([mk(i * 1000, f'm{i}') for i in range(20)])
+        self.assertEqual(len(many_sessions), 12)
+        self.assertEqual(many_sessions[0]['model'], 'm19')
+        big_session = h.sessions_of([mk(i * 10, 'a') for i in range(30)])[0]
+        self.assertEqual((big_session['requests'], len(big_session['items'])), (30, 15))
 
     def test_summary_medians_swaps_and_short_prompts(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -61,7 +68,8 @@ class AiHistoryTests(unittest.TestCase):
             self.assertEqual(st['gen_tps'], 75.0); self.assertEqual(st['prompt_tps'], 210.0)  # the 40-token prompt is left out
             self.assertEqual(st['draft_pct'], 80.0)
             self.assertEqual(s['engines']['llama']['failed'], 1)  # the 10-day-old row is outside the 7-day summary
-            self.assertEqual(s['recent'][0]['model'], 'qwen3.8-27b')
+            self.assertNotIn('recent', s)
+            self.assertEqual(s['sessions'][0]['model'], 'qwen3.8-27b')
             later = now + h.RETENTION + 86400
             h.record(dict(ts=later, engine='llama', ok=1), connect, later)  # retention prunes the old rows
             self.assertEqual(connect().execute('SELECT COUNT(*) FROM ai_requests').fetchone()[0], 1)

@@ -186,7 +186,84 @@ def exhaustion_estimate(rows,now):
 
 
 
-def snapshot(window=3600):
+META_KEYS = ('collected_at', 'history_since', 'window', 'sample_seconds', 'bucket_seconds', 'retention_hours', 'source')
+DIRECT_SECTIONS = ('disks', 'network', 'activity', 'ai', 'gpu', 'pc_gpu', 'energy', 'ai_history')
+VALID_SECTIONS = frozenset(DIRECT_SECTIONS + ('summary', 'recovery', 'nightly'))
+
+
+def parse_sections(raw):
+    """Parse a comma-separated ?sections= query parameter. Empty/None means full snapshot; unknown names raise ValueError."""
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        items = [str(x).strip().lower() for x in raw if str(x).strip()]
+    else:
+        text = str(raw).strip()
+        if not text:
+            return None
+        items = [part.strip().lower() for part in text.split(',') if part.strip()]
+    if not items:
+        return None
+    bad = [s for s in items if s not in VALID_SECTIONS]
+    if bad:
+        raise ValueError(f'Unknown storage section: {bad[0]}')
+    return tuple(sorted(set(items)))
+
+
+def _slim_nightly(n):
+    if not isinstance(n, dict):
+        return n
+    ev = n.get('evidence') if isinstance(n.get('evidence'), dict) else None
+    slim_ev = None if ev is None else {k: ev[k] for k in ('distinct_groups', 'coverage_limited') if k in ev}
+    findings = n.get('findings')
+    out = {k: n[k] for k in ('status', 'completed_at', 'updated_at', 'model_label') if k in n}
+    if slim_ev is not None:
+        out['evidence'] = slim_ev
+    if isinstance(findings, list):
+        out['findings_count'] = len(findings)
+    return out
+
+
+def project_snapshot(data, sections):
+    """Return a subset of a full storage snapshot containing only the requested sections (plus shared metadata)."""
+    if not sections:
+        return data
+    wanted = set(parse_sections(sections))
+    out = {k: data[k] for k in META_KEYS if k in data}
+    if 'summary' in wanted:
+        if 'ai' in data:
+            out['ai'] = data['ai']
+        if isinstance(data.get('disks'), list):
+            out['disks'] = [{k: v for k, v in d.items() if k != 'history'} for d in data['disks']]
+        if isinstance(data.get('network'), dict):
+            net = data['network']
+            out['network'] = {**net, 'hosts': [{k: v for k, v in h.items() if k != 'history'} for h in (net.get('hosts') or [])]}
+        if isinstance(data.get('activity'), dict):
+            act = data['activity']
+            out['activity'] = {
+                'latest': act.get('latest'),
+                'recovery': act.get('recovery'),
+                'nightly_source_available': act.get('nightly_source_available'),
+                'nightly': _slim_nightly(act.get('nightly')),
+            }
+    if 'recovery' in wanted and 'activity' not in wanted and isinstance(data.get('activity'), dict):
+        act = data['activity']
+        dst = out.setdefault('activity', {})
+        dst['latest'] = act.get('latest')
+        dst['recovery'] = act.get('recovery')
+    if 'nightly' in wanted and 'activity' not in wanted and isinstance(data.get('activity'), dict):
+        act = data['activity']
+        dst = out.setdefault('activity', {})
+        dst['latest'] = act.get('latest')
+        dst['nightly'] = act.get('nightly')
+        dst['nightly_source_available'] = act.get('nightly_source_available')
+    for key in DIRECT_SECTIONS:
+        if key in wanted and key in data:
+            out[key] = data[key]
+    return out
+
+
+def snapshot(window=3600, sections=None):
     window = min(86400, max(900, int(window)))
     now = int(time.time())
     with _lock:
@@ -204,8 +281,9 @@ def snapshot(window=3600):
         latest[key]['exhaustion'] = estimates[key]
         latest[key]['bucket_seconds'] = bucket
         latest[key]['history'] = histories.get(key, [])
-    return dict(ai=ai_monitor.snapshot(),network=net_monitor.snapshot(connect,window,bucket,aggregate_history),gpu=gpu_monitor.snapshot(connect,window,bucket,aggregate_history),pc_gpu=pc_gpu_snapshot(connect,window,bucket,aggregate_history),activity=activity_monitor.snapshot(connect, window, bucket, aggregate_history), energy=energy_snapshot(), ai_history=history_snapshot(), disks=list(latest.values()), collected_at=now, history_since=first, window=window,
+    full = dict(ai=ai_monitor.snapshot(),network=net_monitor.snapshot(connect,window,bucket,aggregate_history),gpu=gpu_monitor.snapshot(connect,window,bucket,aggregate_history),pc_gpu=pc_gpu_snapshot(connect,window,bucket,aggregate_history),activity=activity_monitor.snapshot(connect, window, bucket, aggregate_history), energy=energy_snapshot(), ai_history=history_snapshot(), disks=list(latest.values()), collected_at=now, history_since=first, window=window,
                 sample_seconds=10, bucket_seconds=bucket, retention_hours=24, source='Glances cumulative disk counters')
+    return project_snapshot(full, sections) if sections else full
 
 def history_snapshot():
     try: return ai_history.snapshot(connect)
@@ -223,27 +301,48 @@ def pc_gpu_snapshot(connect, window, bucket, aggregate):
         print('PC GPU snapshot:', type(exc).__name__, flush=True); return None
 
 _snap = {}
+_snap_data = {}
 _snap_lock = threading.Lock()
 _wanted = {3600: 0.0}
 
 
 WINDOWS = (900, 3600, 21600, 86400)  # the history ranges the app offers (it uses 1 h and 24 h)
+_PARTS_CAP = 32
 
 
-def cached_snapshot(window=3600, max_age=12):
+def cached_snapshot(window=3600, max_age=12, sections=None):
     """The /api/storage answer from memory. The collector loop rebuilds the default 1-hour view (and any window asked for
     in the last 10 minutes) right after each 10 s sample, so opening the app or site never waits on the database."""
     window = next((w for w in WINDOWS if w >= int(window)), WINDOWS[-1])  # a fixed set, so requests can't fan out
+    sec_key = parse_sections(sections)
     now = time.time()
     with _snap_lock:
         _wanted[window] = now
         hit = _snap.get(window)
-    if hit and now - hit[0] < max_age:
-        return hit[1]
-    body = json.dumps(snapshot(window)).encode('utf-8')
+        entry = _snap_data.get(window)
+        if hit and now - hit[0] < max_age:
+            if not sec_key:
+                return hit[1]
+            if entry and entry[0] == hit[0]:
+                cached_part = entry[2].get(sec_key)
+                if cached_part is not None:
+                    return cached_part
+                part = json.dumps(project_snapshot(entry[1], sec_key)).encode('utf-8')
+                if len(entry[2]) >= _PARTS_CAP:
+                    entry[2].clear()
+                entry[2][sec_key] = part
+                return part
+    data = snapshot(window)
+    body = json.dumps(data).encode('utf-8')
+    stamp = time.time()
+    parts = {}
+    if sec_key:
+        part = json.dumps(project_snapshot(data, sec_key)).encode('utf-8')
+        parts[sec_key] = part
     with _snap_lock:
-        _snap[window] = (time.time(), body)
-    return body
+        _snap[window] = (stamp, body)
+        _snap_data[window] = (stamp, data, parts)
+    return parts[sec_key] if sec_key else body
 
 
 def _warm():
@@ -254,10 +353,15 @@ def _warm():
             del _wanted[w]
         for w in [w for w in _snap if w not in windows]:
             del _snap[w]
+        for w in [w for w in _snap_data if w not in windows]:
+            del _snap_data[w]
     for w in windows:
-        body = json.dumps(snapshot(w)).encode('utf-8')
+        data = snapshot(w)
+        body = json.dumps(data).encode('utf-8')
+        stamp = time.time()
         with _snap_lock:
-            _snap[w] = (time.time(), body)
+            _snap[w] = (stamp, body)
+            _snap_data[w] = (stamp, data, {})
 
 
 def start():

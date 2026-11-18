@@ -1563,3 +1563,129 @@ def patch_network_map_rows(source):
     lines[fn.lineno-1:fn.end_lineno] = [ast.unparse(ast.fix_missing_locations(fn)) + '\n']
     compile(''.join(lines), '<dashboard>', 'exec')
     return ''.join(lines)
+
+
+def patch_gzip_json(source):
+    """Gzip every JSON response and index.html when the client sends Accept-Encoding: gzip.
+    Extends _dashboard_send to accept an optional status code and compress any non-empty JSON or HTML
+    payload regardless of size, then routes the core server's raw JSON replies (/api/telemetry, /api/widget,
+    /api/ai/live, /api/ai/queue, and POST action JSON replies) through _dashboard_send."""
+    marker = '# HOMELAB_GZIP_JSON_V1'
+    if marker in source:
+        return source
+    old_sig = '    def _dashboard_send(self, body, content_type, cache_control, etag=None):\n'
+    old_gz = "        gz = 'gzip' in self.headers.get('Accept-Encoding', '') and len(body) > 1024\n"
+    old_resp = '        self.send_response(200)\n'
+    if source.count(old_sig) != 1 or source.count(old_gz) != 1:
+        raise ValueError('dashboard send helper shape changed; gzip-json patch not applied')
+    new_sig = '    def _dashboard_send(self, body, content_type, cache_control, etag=None, status=200):\n'
+    new_gz = (
+        "        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
+        "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n"
+    )
+    source = source.replace(old_sig, new_sig, 1).replace(old_gz, new_gz, 1)
+    # Replace only the send_response(200) inside _dashboard_send
+    idx = source.index(new_sig)
+    end = source.find('\n    def ', idx + len(new_sig))
+    if end == -1:
+        end = len(source)
+    send_block = source[idx:end]
+    if send_block.count(old_resp) != 1:
+        raise ValueError('dashboard send status shape changed; gzip-json patch not applied')
+    source = source[:idx] + send_block.replace(old_resp, '        self.send_response(status)\n', 1) + source[end:]
+
+    # Route GET /api/telemetry (required) plus /api/widget, /api/ai/live, /api/ai/queue through _dashboard_send.
+    telem_old = (
+        '            self.send_response(200)\n'
+        '            self.send_header("Content-Type", "application/json")\n'
+        '            self.send_header("Cache-Control", "no-store")\n'
+        '            self.end_headers()\n'
+        '            self.wfile.write(payload)\n'
+    )
+    if source.count(telem_old) != 1:
+        raise ValueError('telemetry route shape changed; gzip-json patch not applied')
+    source = source.replace(telem_old, '            self._dashboard_send(payload, "application/json", "no-store")\n', 1)
+
+    body_json_old = (
+        '            self.send_response(200)\n'
+        '            self.send_header("Content-Type", "application/json")\n'
+        '            self.send_header("Cache-Control", "no-store")\n'
+        '            self.end_headers()\n'
+        '            self.wfile.write(body)\n'
+    )
+    source = source.replace(body_json_old, '            self._dashboard_send(body, "application/json", "no-store")\n')
+
+    # Route POST action JSON replies and action-guard 403 replies through gzip-aware senders (when present).
+    for old_post, new_post in (
+        (
+            '    raw = json.dumps({\'ok\': False, \'error\': message}).encode(\'utf-8\')\n'
+            '    handler.send_response(code)\n'
+            '    handler.send_header(\'Content-Type\', \'application/json\')\n'
+            '    handler.send_header(\'Content-Length\', str(len(raw)))\n'
+            '    handler.end_headers()\n'
+            '    handler.wfile.write(raw)\n',
+            '    qwen_proxy.send_json(handler, code, {\'ok\': False, \'error\': message})\n',
+        ),
+        (
+            '            self.send_response(200 if body["ok"] else 400)\n'
+            '            self.send_header("Content-Type", "application/json")\n'
+            '            self.send_header("Content-Length", str(len(raw)))\n'
+            '            self.end_headers()\n'
+            '            self.wfile.write(raw)\n',
+            '            self._dashboard_send(raw, "application/json", "no-store", status=200 if body["ok"] else 400)\n',
+        ),
+        (
+            '                self.send_response(400)\n'
+            '                self.send_header("Content-Type", "application/json")\n'
+            '                self.send_header("Content-Length", str(len(raw)))\n'
+            '                self.end_headers()\n'
+            '                self.wfile.write(raw)\n',
+            '                self._dashboard_send(raw, "application/json", "no-store", status=400)\n',
+        ),
+        (
+            '            self.send_response(200)\n'
+            '            self.send_header("Content-Type", "application/json")\n'
+            '            self.end_headers()\n'
+            '            self.wfile.write(payload)\n',
+            '            self._dashboard_send(payload, "application/json", "no-store")\n',
+        ),
+    ):
+        source = source.replace(old_post, new_post)
+
+    source = source + '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
+def patch_storage_sections(source):
+    """Allow GET /api/storage?sections=disks,network,... so each dashboard view only polls the sections it renders."""
+    marker = '# HOMELAB_STORAGE_SECTIONS_V1'
+    if marker in source:
+        return source
+    old = (
+        '        if parsed.path == "/api/storage":\n'
+        '            try:\n'
+        '                window = int(urllib.parse.parse_qs(parsed.query).get("window", ["3600"])[0])\n'
+        '            except ValueError:\n'
+        '                self.send_error(400, "Invalid history window")\n'
+        '                return\n'
+        '            try:\n'
+        '                body = storage_monitor.cached_snapshot(window)\n'
+    )
+    new = (
+        '        if parsed.path == "/api/storage":\n'
+        '            qs = urllib.parse.parse_qs(parsed.query)\n'
+        '            try:\n'
+        '                window = int(qs.get("window", ["3600"])[0])\n'
+        '                sections = storage_monitor.parse_sections(qs.get("sections", [""])[0])\n'
+        '            except ValueError:\n'
+        '                self.send_error(400, "Invalid storage query")\n'
+        '                return\n'
+        '            try:\n'
+        '                body = storage_monitor.cached_snapshot(window, sections=sections)\n'
+    )
+    if source.count(old) != 1:
+        raise ValueError('storage route shape changed; storage-sections patch not applied')
+    source = source.replace(old, new, 1) + '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source

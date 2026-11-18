@@ -90,8 +90,8 @@ def median(xs):
 
 
 SESSION_GAP = 600       # requests to one model with no gap longer than this form one session (Ryan, 18 Nov 2026)
-SESSION_ITEMS = 40      # newest requests kept per session in the snapshot (the session's totals count all of them)
-SESSIONS_MAX = 30       # sessions sent to the page (newest first); it shows 8 and pages through the rest
+SESSION_ITEMS = 15      # newest requests kept per session in the snapshot (the session's totals count all of them)
+SESSIONS_MAX = 12       # sessions sent to the page (newest first); it shows 8 and pages through the rest
 
 
 def sessions_of(rows, gap=SESSION_GAP, items=SESSION_ITEMS, limit=SESSIONS_MAX):
@@ -115,7 +115,7 @@ def sessions_of(rows, gap=SESSION_GAP, items=SESSION_ITEMS, limit=SESSIONS_MAX):
     return out
 
 
-def snapshot(connect=connect, now=None, recent=20):
+def snapshot(connect=connect, now=None):
     now = now or time.time()
     with connect() as db:
         rows = [dict(zip(COLS, r)) for r in db.execute(f'SELECT {",".join(COLS)} FROM ai_requests WHERE ts>=? ORDER BY ts', (now - 14 * 86400,))]
@@ -139,4 +139,4 @@ def snapshot(connect=connect, now=None, recent=20):
         d.append(r)
     daily = [dict(date=d, engine=e, requests=len(rs), gen_tps=median(r['gen_tps'] for r in rs),
                   prompt_tps=median(r['prompt_tps'] for r in rs if (r['prompt_n'] or 0) >= MIN_PROMPT)) for (d, e), rs in sorted(days.items())]
-    return dict(recent=list(reversed(rows[-recent:])), sessions=sessions_of([r for r in rows if r['ts'] >= now - 86400 * 2]), engines=engines, daily=daily, history_since=first, min_prompt=MIN_PROMPT)
+    return dict(sessions=sessions_of([r for r in rows if r['ts'] >= now - 86400 * 2]), engines=engines, daily=daily, history_since=first, min_prompt=MIN_PROMPT)

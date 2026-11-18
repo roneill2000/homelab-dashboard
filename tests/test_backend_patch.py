@@ -14,7 +14,8 @@ from backend_patch import patch_actions, patch_action_hardening, patch_nightly_f
 import qwen_proxy as real_qwen_proxy
 from backend_patch import (patch_widget_more, patch_widget_strata, patch_widget_dns, patch_widget_cloud, patch_backend,
                            patch_compression, patch_fonts, patch_hardening, patch_widget, patch_ai_live, patch_ai_queue,
-                           patch_inline_safe, patch_jellyfin_auth, patch_speedtest_latest_completed, patch_speedtest_time)
+                           patch_inline_safe, patch_jellyfin_auth, patch_speedtest_latest_completed, patch_speedtest_time,
+                           patch_gzip_json, patch_storage_sections)
 
 FIXTURE = '''
 import time
@@ -912,6 +913,138 @@ class NightlyFineTests(unittest.TestCase):
     def test_patch_refuses_a_source_it_does_not_recognise(self):
         with self.assertRaises(ValueError):
             patch_nightly_fine('class DashboardHandler(object):\n    pass\n')
+
+
+class GzipJsonAndSectionsPatchTests(unittest.TestCase):
+    SRC = (
+        'import json, threading, urllib.parse\n'
+        'from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n'
+        'STATE_LOCK = threading.Lock()\n'
+        'TELEMETRY = {"ok": True, "v": 1}\n'
+        'PAGE = "<html><body>hi</body></html>"\n'
+        'def _dashboard_widget_summary(): return {"status": "all_up"}\n'
+        'class _SM:\n'
+        '    def parse_sections(self, raw):\n'
+        '        import storage_monitor; return storage_monitor.parse_sections(raw)\n'
+        '    def cached_snapshot(self, window, sections=None):\n'
+        '        return json.dumps({"window": window, "sections": list(sections) if sections else "all"}).encode("utf-8")\n'
+        'storage_monitor = _SM()\n'
+        'class DashboardHandler(BaseHTTPRequestHandler):\n'
+        '    def log_message(self, format, *args): pass\n'
+        '    def do_GET(self):\n'
+        '        parsed = urllib.parse.urlparse(self.path)\n'
+        '        if parsed.path == "/api/storage":\n'
+        '            try:\n'
+        '                window = int(urllib.parse.parse_qs(parsed.query).get("window", ["3600"])[0])\n'
+        '            except ValueError:\n'
+        '                self.send_error(400, "Invalid history window")\n'
+        '                return\n'
+        '            try:\n'
+        '                body = storage_monitor.cached_snapshot(window)\n'
+        '            except Exception:\n'
+        '                self.send_error(503, "Storage history unavailable")\n'
+        '                return\n'
+        '            self._dashboard_send(body, "application/json", "no-store")\n'
+        '            return\n'
+        '        if self.path == "/api/widget":\n'
+        '            body = json.dumps(_dashboard_widget_summary()).encode("utf-8")\n'
+        '            self.send_response(200)\n'
+        '            self.send_header("Content-Type", "application/json")\n'
+        '            self.send_header("Cache-Control", "no-store")\n'
+        '            self.end_headers()\n'
+        '            self.wfile.write(body)\n'
+        '            return\n'
+        '        if self.path.startswith("/api/telemetry"):\n'
+        '            with STATE_LOCK:\n'
+        '                payload = json.dumps(TELEMETRY).encode("utf-8")\n'
+        '            self.send_response(200)\n'
+        '            self.send_header("Content-Type", "application/json")\n'
+        '            self.send_header("Cache-Control", "no-store")\n'
+        '            self.end_headers()\n'
+        '            self.wfile.write(payload)\n'
+        '        elif self.path in ("/static/react.js", "/static/react-dom.js"):\n'
+        '            if True:\n'
+        '                body = b"var x=1;" * 300\n'
+        '                self.send_response(200)\n'
+        '                self.send_header("Content-Type", "application/javascript; charset=utf-8")\n'
+        '                self.send_header("Cache-Control", "public, max-age=86400")\n'
+        '                self.end_headers()\n'
+        '                self.wfile.write(body)\n'
+        '        else:\n'
+        '            body = PAGE.encode("utf-8")\n'
+        '            self.send_response(200)\n'
+        '            self.send_header("Content-Type", "text/html; charset=utf-8")\n'
+        '            self.send_header("Cache-Control", "no-cache")\n'
+        '            self.end_headers()\n'
+        '            self.wfile.write(body)\n'
+    )
+
+    def serve(self):
+        import http.client
+        patched = patch_storage_sections(patch_gzip_json(patch_compression(self.SRC)))
+        self.assertEqual(patch_gzip_json(patched), patched)
+        self.assertEqual(patch_storage_sections(patched), patched)
+        ns = {}
+        exec(compile(patched, 'gzip-sections', 'exec'), ns)
+        server = ns['ThreadingHTTPServer'](('127.0.0.1', 0), ns['DashboardHandler'])
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        def get(path, **headers):
+            conn = http.client.HTTPConnection('127.0.0.1', server.server_address[1])
+            conn.request('GET', path, headers=headers)
+            r = conn.getresponse()
+            return r, r.read()
+        return get
+
+    def test_gzip_every_json_and_index_html(self):
+        import gzip
+        get = self.serve()
+        for path in ('/', '/api/telemetry', '/api/widget', '/api/storage?window=3600'):
+            r, body = get(path, **{'Accept-Encoding': 'gzip, deflate'})
+            self.assertEqual(r.status, 200, path)
+            self.assertEqual(r.getheader('Content-Encoding'), 'gzip', path)
+            self.assertEqual(r.getheader('Vary'), 'Accept-Encoding', path)
+            raw = gzip.decompress(body)
+            if path == '/':
+                self.assertEqual(raw.decode(), '<html><body>hi</body></html>')
+            else:
+                self.assertIsInstance(json.loads(raw), dict)
+            # Without Accept-Encoding: gzip -> uncompressed
+            r2, body2 = get(path)
+            self.assertEqual(r2.status, 200, path)
+            self.assertIsNone(r2.getheader('Content-Encoding'), path)
+            self.assertEqual(body2, raw)
+
+    def test_storage_sections_route(self):
+        import gzip
+        get = self.serve()
+        r, body = get('/api/storage?window=3600&sections=summary', **{'Accept-Encoding': 'gzip'})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.getheader('Content-Encoding'), 'gzip')
+        self.assertEqual(json.loads(gzip.decompress(body)), {'window': 3600, 'sections': ['summary']})
+        r2, body2 = get('/api/storage?window=3600&sections=disks,ai')
+        self.assertEqual(json.loads(body2), {'window': 3600, 'sections': ['ai', 'disks']})
+        r3, _ = get('/api/storage?window=3600&sections=bogus')
+        self.assertEqual(r3.status, 400)
+
+    def test_proxy_send_json_gzip(self):
+        import gzip
+        headers_sent = []
+        out = io.BytesIO()
+        h = types.SimpleNamespace(headers={'Accept-Encoding': 'gzip'}, wfile=out,
+                                  send_response=lambda c: None,
+                                  send_header=lambda k, v: headers_sent.append((k, v)),
+                                  end_headers=lambda: None)
+        real_qwen_proxy.send_json(h, 200, {'hello': 'world'})
+        self.assertIn(('Content-Encoding', 'gzip'), headers_sent)
+        self.assertIn(('Vary', 'Accept-Encoding'), headers_sent)
+        self.assertEqual(json.loads(gzip.decompress(out.getvalue())), {'hello': 'world'})
+
+    def test_patches_refuse_drifted_source(self):
+        with self.assertRaises(ValueError):
+            patch_gzip_json('class DashboardHandler(object):\n    pass\n')
+        with self.assertRaises(ValueError):
+            patch_storage_sections('class DashboardHandler(object):\n    pass\n')
 
 
 if __name__ == '__main__':

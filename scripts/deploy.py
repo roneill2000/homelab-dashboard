@@ -51,6 +51,8 @@ updated = patch_namespace['patch_wireguard_lxc117'](updated)
 updated = patch_namespace['patch_pi_webui'](updated)
 updated = patch_namespace['patch_nexterm'](updated)
 updated = patch_namespace['patch_network_map_rows'](updated)
+updated = patch_namespace['patch_gzip_json'](updated)
+updated = patch_namespace['patch_storage_sections'](updated)
 marker = '# HOMELAB_STORAGE_V2'
 if marker not in updated:
     updated = updated.replace('class DashboardHandler(', 'import storage_monitor\nstorage_monitor.start()\n\n'+marker+'\nclass DashboardHandler(', 1)
