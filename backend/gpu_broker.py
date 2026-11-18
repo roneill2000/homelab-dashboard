@@ -34,9 +34,9 @@ PORTS = {8080: 'llama', 8088: 'strata', 8089: 'coder', 8092: 'kvllama'}
 STRATA = {'strata': 8088, 'coder': 8089}
 # The two llama-server routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
 LLAMA = {'llama': 8080, 'kvllama': 8092}
-# Models the KV-streaming router serves (18 Nov 2026: all three 27B models at 262,144 context with MTP3). The old
+# Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
 # 'qwen3.8-27b-long' name is an alias of 'qwen3.8-27b' (rewrite_kv_model).
-KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-uncensored', 'qwen3.8-27b-heretic'}
+KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-heretic'}  # Cold Fusion retired 18 Nov 2026 (file kept on H:)
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
 UNIFIED_PORT = 8000

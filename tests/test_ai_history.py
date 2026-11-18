@@ -29,6 +29,20 @@ class AiHistoryTests(unittest.TestCase):
         self.assertEqual(h.model_of(b'{"model": "qwen3.8-27b", "messages": []}'), 'qwen3.8-27b')
         self.assertIsNone(h.model_of(b'not json')); self.assertIsNone(h.model_of(b'{"model": 5}'))
 
+    def test_sessions_group_by_model_and_gap(self):
+        mk = lambda ts, model, ok=1, swap=None, prompt_n=100: dict(ts=ts, engine='kvllama', model=model, ok=ok, status=200 if ok else 500,
+                                                                   swap=swap, swap_s=4.0 if swap else None, wall_s=2.0, prompt_n=prompt_n, gen_tps=40.0)
+        rows = [mk(0, 'a'), mk(300, 'a', swap='unload-llama', prompt_n=41000), mk(800, 'a', ok=0),   # one session: gaps 300, 500
+                mk(1500, 'a'),                                                                   # gap 700 > 600: new session
+                mk(1600, 'b'), mk(1700, 'a', swap='loop')]                                       # model change: new sessions
+        s = h.sessions_of(rows)
+        self.assertEqual([(g['model'], g['requests']) for g in s], [('a', 1), ('b', 1), ('a', 1), ('a', 3)])
+        first = s[-1]
+        self.assertEqual((first['failed'], first['swaps'], first['prompt_max'], first['start'], first['end']), (1, 1, 41000, 0, 800))
+        self.assertEqual([r['ts'] for r in first['items']], [800, 300, 0])  # newest first
+        self.assertEqual((s[0]['loops'], s[0]['swaps']), (1, 0))
+        self.assertEqual(len(h.sessions_of([mk(i * 10, 'a') for i in range(100)], items=5)[0]['items']), 5)
+
     def test_summary_medians_swaps_and_short_prompts(self):
         with tempfile.TemporaryDirectory() as folder:
             connect = lambda: sqlite3.connect(Path(folder) / 'm.db')

@@ -325,7 +325,7 @@ class UnifiedPortTests(unittest.TestCase):
         self.assertEqual(g.route('qwen3.8-flash-next-coder-q2', {}), 'coder')   # a name the servers no longer report
         self.assertEqual(g.route('qwen3.8-27b', NAMES), 'kvllama')
         self.assertEqual(g.route('qwen3.8-27b-long', NAMES), 'kvllama')
-        self.assertEqual(g.route('qwen3.8-27b-uncensored', NAMES), 'kvllama')
+        self.assertEqual(g.route('qwen3.8-27b-uncensored', NAMES), 'llama')  # retired: not on :8092
         self.assertEqual(g.route('qwen3.8-27b-heretic', NAMES), 'kvllama')
         self.assertEqual(g.route('gemma-4-26b-a4b', NAMES), 'llama')
         self.assertEqual(g.route(None, NAMES), 'llama')

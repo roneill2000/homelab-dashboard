@@ -215,8 +215,7 @@ const modelProfiles={
  'qwen3.8-27b':{role:'Coding · pi default, 256k + MTP',speed:80}, // 18 Nov 2026: Unsloth UD3.1 IQ4_XS on the KV-streaming llama.cpp fork (:8092), 262,144 ctx q8/q4 + MTP3: short ~80 tok/s, 124k prompt read ~930 / write ~47 tok/s, 250k write ~20 (was UD-Q3_K_XL 64k on :8080; the 100k Long entry is gone)
  [STRATA_MODEL]:{role:'Strata · general reasoning',speed:69.1}, // 1 Nov 2026: Qwen3.8-Flash-Next IQ3_XXS (ISTA-DASLab GSQ-RCO) replaced Swift 1.5: same quality (strata-bench 28/29, hard v3 44/50 vs 43/50), median 69 tok/s writing, ~295 tok/s prompt reading, resident experts + 64k
  [CODER_MODEL]:{role:'Strata · coding, 262k context',speed:108.5}, // 1 Nov 2026: Qwen3.8-Flash-Next Coder IQ1_M (half the experts at ~3.5 bit, all in RAM): 108 tok/s writing, ~2,600 tok/s prompt reading, 25k-token prompt in 6.8 s; strata-bench 28/29, v3 43/50; --kv-grow + 128k context
- 'qwen3.8-27b-heretic':{role:'Uncensored · Heretic 2.1, 256k + MTP',speed:null}, // 18 Nov 2026: symmetrisch Heretic v2.1.0 (stock 27B abliterated, 9/100 refusals, KL 0.12), mradermacher i1 quant + grafted Unsloth MTP head, on :8092
- 'qwen3.8-27b-uncensored':{role:'Uncensored · Cold Fusion, 256k + MTP',speed:78} // 18 Nov 2026: moved to the KV-streaming fork (:8092), 262,144 ctx + grafted MTP3: short 78, 124k write 35.5, 250k 16.3 tok/s (Cold Fusion Fast removed)
+ 'qwen3.8-27b-heretic':{role:'Uncensored · Heretic ara-v1, 256k + MTP',speed:81}, // 18 Nov 2026: symmetrisch heretic-ara-v1 (stock 27B abliterated, 8/100 refusals, KL 0.083), own IQ4_XS with Unsloth UD3.1's per-tensor layout + grafted Unsloth MTP head, on :8092: short 81, 124k write ~40 tok/s
 };
 function inlineMd(text,key){
  // Bold may hold code or a link (a model writes **Unraid (`sda`)**); links only for http(s) addresses.
@@ -240,7 +239,7 @@ function SafeMarkdown({text}){
  });if(fence)blocks.push(fence);flush();
  return <>{blocks.filter(b=>b.kind!=='gap').map((b,i)=>b.kind==='h'?<h4 key={i}>{b.text}</h4>
   :b.kind==='pre'?<pre key={i} className="md-pre"><code>{b.lines.join('\n')}</code></pre>
-  :b.kind==='table'?<div key={i} className="table-scroll"><table className="md-table">{b.head&&<thead><tr>{b.head.map((c,k)=><th key={k}>{inlineMd(c,i+'h'+k)}</th>)}</tr></thead>}<tbody>{b.rows.map((r,k)=><tr key={k}>{r.map((c,j)=><td key={j}>{inlineMd(c,i+'-'+k+'-'+j)}</td>)}</tr>)}</tbody></table></div>
+  :b.kind==='table'?<TableScroll key={i}><table className="md-table">{b.head&&<thead><tr>{b.head.map((c,k)=><th key={k}>{inlineMd(c,i+'h'+k)}</th>)}</tr></thead>}<tbody>{b.rows.map((r,k)=><tr key={k}>{r.map((c,j)=><td key={j}>{inlineMd(c,i+'-'+k+'-'+j)}</td>)}</tr>)}</tbody></table></TableScroll>
   :b.kind==='p'?<p key={i}>{b.lines.map((l,k)=><React.Fragment key={k}>{k>0&&<>{'\n'}<br/></>}{inlineMd(l,i+'-'+k)}</React.Fragment>)}</p>
   :React.createElement(b.kind,{key:i},b.items.map((it,k)=><li key={k}>{inlineMd(it,i+'-'+k)}</li>)))}</>}
 async function postAction(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Action':'1'},body:JSON.stringify(body||{})});let d={};try{d=await r.json()}catch{}return {ok:r.ok&&d.ok!==false,...d}}
@@ -311,6 +310,16 @@ function LocalAI({ai,gpu,live:liveFeed,queue,compact=false,onOpen,power,onNaviga
 const pcGpuColors=['var(--md-chart-1)'],pcGpuMetrics={power:['power_w','Power','W'],cpu:['cpu_w','CPU power','W'],temperature:['temperature_c','Temperature','°C'],load:['utilization_pct','GPU load','%'],vram:['vram_used_mib','VRAM','MiB']};
 // Request history (30 Oct 2026): one row per generation request through the GPU broker, speeds from the engines' own timings.
 const engineName={llama:'llama-server',kvllama:'llama-server · KV streaming',strata:'Strata',coder:'Strata Coder'},swapName={'unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded llama + 27B','unload-coder':'Unloaded Coder','load-coder':'Loaded Coder','unload-strata+load-coder':'Swapped to Coder','unload-llama+load-coder':'Swapped to Coder','unload-coder+load-strata':'Swapped to Strata','unload-strata':'Unloaded Strata','unload-llama':'Unloaded llama','load-strata':'Loaded Strata','unload-llama+load-strata':'Swapped to Strata',game:'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
+// Sideways-scrolling table (18 Nov 2026): fades an edge only while there is more to scroll that way. Measured, so it
+// works on any card colour (the old CSS cover gradients assumed one background and showed as bands on the others).
+function TableScroll({children}){
+ const ref=useRef(null),[edge,setEdge]=useState('');
+ useEffect(()=>{const el=ref.current;if(!el)return;
+  const upd=()=>{const max=el.scrollWidth-el.clientWidth;setEdge((max>1&&el.scrollLeft>1?' fade-l':'')+(max>1&&el.scrollLeft<max-1?' fade-r':''))};
+  upd();el.addEventListener('scroll',upd,{passive:true});const ro=typeof ResizeObserver==='function'?new ResizeObserver(upd):null;
+  if(ro){ro.observe(el);if(el.firstElementChild)ro.observe(el.firstElementChild)}
+  return()=>{el.removeEventListener('scroll',upd);ro&&ro.disconnect()}},[]);
+ return <div ref={ref} className={'table-scroll'+edge}>{children}</div>}
 const secs=v=>valid(v)?(v<10?`${num(v,1)} s`:`${num(v)} s`):'—';
 // GPU queue card: friendly client names (broker CLIENTS), human durations, the broker's fairness turn (FAIR_HOLD_S).
 const queueClients={'192.168.0.21':'pi (agents)','192.168.0.16':'Open WebUI','192.168.0.4':'Ask AI · Unraid','192.168.0.3':'Proxmox','192.168.0.2':'Dashboard','127.0.0.1':'Dashboard'};
@@ -318,19 +327,43 @@ const queueTurnS=900;
 const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60)} min`:`${Math.floor(v/3600)} h ${Math.round(v%3600/60)} min`;
 // First output (spec 11 Nov 2026): llama-server's time to first byte is real. Strata and the Coder send first bytes before they read the prompt, so their wait is prompt_n / prompt_tps; '—' when either figure is missing.
 const firstOut=(e,x)=>e==='llama'||e==='kvllama'?secs(x.ttfb_s):secs(valid(x.prompt_n)&&valid(x.prompt_tps)?x.prompt_n/x.prompt_tps:null);
+// Request history (redesigned 18 Nov 2026, Ryan): one card per engine for the week, then recent requests grouped into
+// sessions (same model, no gap over 10 min; built by ai_history.sessions_of), each a disclosure with its requests.
+const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],llama:['Gemma 4 26B','llama-server'],coder:['Strata Coder','Qwen3.8 Coder'],strata:['Strata Flash','Qwen3.8 Flash']};
+const ENGINE_ORDER=['kvllama','llama','coder','strata'];
+const clock=(ts,sec)=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',...(sec?{second:'2-digit'}:{})});
+const kTok=n=>n>=10000?`${num(n/1000)}k`:num(n);
+function sessionTime(g){const d=new Date(g.start*1000),today=new Date().toDateString()===d.toDateString();
+ const day=today?'':d.toLocaleDateString([],{weekday:'short'})+' ';
+ return g.end-g.start<60?`${day}${clock(g.start)}`:`${day}${clock(g.start)}–${clock(g.end)}`}
+function requestLine(r,minPrompt){
+ if(!r.ok)return r.swap==='loop'?'Stopped: it repeated one tool step':r.status&&r.status!==200?`Failed (error ${r.status})`:'Failed (no answer)';
+ const read=valid(r.prompt_n)?(r.prompt_n>=minPrompt&&valid(r.prompt_tps)?`${num(r.prompt_n)} tok read at ${num(r.prompt_tps)}/s`:`${num(r.prompt_n)} new tok`):null;
+ const wrote=valid(r.gen_n)?`${num(r.gen_n)} tok${valid(r.gen_tps)?` at ${num(r.gen_tps)}/s`:''}`:null;
+ return [read,wrote].filter(Boolean).join(' → ')||'—'}
 function AiHistoryPanel({history:h}){
- const engines=Object.entries(h?.engines||{}),recent=h?.recent||[];
- return <section className="ai-history"><div className="section-heading"><div><h2>Request history</h2><p>Every request through the GPU broker (Open WebUI, pi, Ask). Speeds are the engines' own figures; prompt reading counts prompts of {num(h?.min_prompt||500)}+ tokens.</p></div></div>
-  <article className="m3-card m3-card--outlined panel">
-   {!engines.length&&!recent.length?<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No requests recorded yet. They appear here as soon as something uses a local model.</p>:<>
-   <h3 className="energy-sub">Last 7 days</h3>
-   <div className="table-scroll"><table className="ai-hist"><thead><tr><th>Engine</th><th>Requests</th><th>Writing</th><th>Prompt reading</th><th>First output</th><th>Model swaps</th><th>Draft accepted</th></tr></thead>
-    <tbody>{engines.map(([e,x])=><tr key={e}><th scope="row">{engineName[e]||e}</th><td>{num(x.requests)}{x.failed?<span className="error"> · {x.failed} failed</span>:''}</td><td>{valid(x.gen_tps)?`${num(x.gen_tps)} tok/s`:'—'}</td><td>{valid(x.prompt_tps)?`${num(x.prompt_tps)} tok/s`:'—'}</td><td>{firstOut(e,x)}</td><td>{x.swaps?`${x.swaps} · ${secs(x.swap_s)} each`:'None'}</td><td>{valid(x.draft_pct)?`${num(x.draft_pct)}%`:'—'}</td></tr>)}</tbody></table></div>
-   <h3 className="energy-sub">Recent requests</h3>
-   <div className="table-scroll"><table className="ai-hist"><thead><tr><th>Time</th><th>Model</th><th>Swap</th><th>First output</th><th>Prompt</th><th>Answer</th><th>Total</th></tr></thead>
-    <tbody>{recent.map((r,i)=><tr key={r.ts+'-'+i} className={r.ok?'':'is-failed'}><td>{new Date(r.ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}</td><td>{r.model||engineName[r.engine]||r.engine}</td><td>{r.swap?`${swapName[r.swap]||r.swap}${valid(r.swap_s)?` · ${secs(r.swap_s)}`:''}`:'—'}</td><td>{r.ok?firstOut(r.engine,r):r.swap==='loop'?<span className="error">Stopped: repeated step</span>:<span className="error">{r.status===200?'No answer':r.status?`Error ${r.status}`:'No answer'}</span>}</td><td>{valid(r.prompt_n)?`${num(r.prompt_n)} tok${valid(r.prompt_tps)?` · ${num(r.prompt_tps)}/s`:''}`:'—'}</td><td>{valid(r.gen_n)?`${num(r.gen_n)} tok${valid(r.gen_tps)?` · ${num(r.gen_tps)}/s`:''}`:'—'}</td><td>{secs(r.wall_s)}</td></tr>)}</tbody></table></div></>}
-   <details className="storage-explainer"><summary>About these numbers</summary><p>First output is the wait from sending the request (after any model swap) to the first bytes of the answer, which is mostly prompt reading. Strata and the Coder send their first bytes before they read the prompt, so their cell shows the prompt reading time (prompt tokens divided by the engine's prompt speed) instead; llama-server keeps its real time to first byte. Prompt reading and writing speeds come from the engine's own timings. A swap is the GPU broker unloading one engine and loading the other. A request that returned 200 with no tokens shows "No answer", and a request the broker stopped for repeating itself shows "Stopped: repeated step". Kept 90 days.{h?.history_since?` Records start ${new Date(h.history_since*1000).toLocaleString()}.`:''}</p></details>
-  </article></section>}
+ const [shown,setShown]=useState(8);
+ const engines=ENGINE_ORDER.filter(e=>h?.engines?.[e]).concat(Object.keys(h?.engines||{}).filter(e=>!ENGINE_ORDER.includes(e))).map(e=>[e,h.engines[e]]);
+ const sessions=h?.sessions||[],minPrompt=h?.min_prompt||500;
+ return <section className="ai-history"><div className="section-heading"><div><h2>Request history</h2><p>Every request through the GPU broker (Open WebUI, pi, Ask), with the engines' own speeds.</p></div></div>
+  {!engines.length&&!sessions.length?<article className="m3-card panel"><p className="m3-empty-note"><Icon name="monitoring" size={20}/>No requests recorded yet. They appear here as soon as something uses a local model.</p></article>:<>
+  <h3 className="ai-history__sub">Last 7 days</h3>
+  <div className="ai-eng-grid">{engines.map(([e,x])=>{const [title,sub]=ENGINE_INFO[e]||[engineName[e]||e,''];
+   return <article className="m3-card panel ai-eng" key={e}><header><h4>{title}</h4>{sub&&<span>{sub}</span>}</header>
+    <div className="ai-eng__stats"><div><strong>{valid(x.gen_tps)?num(x.gen_tps):'—'}</strong><span>tok/s writing</span></div><div><strong>{valid(x.prompt_tps)?num(x.prompt_tps):'—'}</strong><span>tok/s reading</span></div></div>
+    <p className="ai-eng__meta">{num(x.requests)} {x.requests===1?'request':'requests'}{x.failed?<> · <span className="error">{x.failed} failed</span></>:null}{valid(x.draft_pct)?` · ${num(x.draft_pct)}% drafts accepted`:''}{x.swaps?` · ${x.swaps} ${x.swaps===1?'swap':'swaps'} (${secs(x.swap_s)})`:''}</p></article>})}</div>
+  {sessions.length>0&&<><h3 className="ai-history__sub">Recent sessions</h3>
+  <p className="ai-history__hint">Requests to the same model with no gap over 10 minutes. Prompt counts only new tokens, since a follow-up reuses the cached conversation, so read speed shows for reads of {num(minPrompt)}+ tokens.</p>
+  <div className="ai-sess-list">{sessions.slice(0,shown).map(g=>{const name=PC_MODEL_NAMES[g.model]||g.model||engineName[g.engine]||g.engine;
+   return <details className={'ai-sess'+(g.failed?' has-failed':'')} key={g.start+'-'+g.model}><summary>
+    <span className="ai-sess__time">{sessionTime(g)}</span><span className="ai-sess__model">{name}</span>
+    <span className="ai-sess__facts">{num(g.requests)} {g.requests===1?'request':'requests'}{valid(g.gen_tps)?` · ${num(g.gen_tps)} tok/s`:''}{g.prompt_max>=minPrompt?` · longest read ${kTok(g.prompt_max)} tok`:''}{g.swaps?` · ${g.swaps} ${g.swaps===1?'swap':'swaps'}`:''}</span>
+    <span className="ai-sess__flag">{g.failed?<span className="ai-sess__bad">{g.failed} failed</span>:null}</span><Icon name="down" size={20} className="ai-sess__chevron"/></summary>
+    <ol className="ai-sess__items">{(g.items||[]).map((r,i)=><li key={r.ts+'-'+i} className={r.ok?'':'is-failed'}><span className="ai-sess__t">{clock(r.ts,true)}</span><span className="ai-sess__what">{requestLine(r,minPrompt)}{r.swap&&r.swap!=='loop'?<small>{swapName[r.swap]||r.swap}{valid(r.swap_s)?` · ${secs(r.swap_s)}`:''}</small>:null}</span><span className="ai-sess__wall">{secs(r.wall_s)}</span></li>)}</ol>
+    {g.requests>(g.items||[]).length&&<p className="ai-sess__more">Newest {(g.items||[]).length} of {num(g.requests)} requests shown.</p>}
+   </details>})}</div>
+  {sessions.length>shown&&<button className="m3-btn m3-btn--text m3-state text-button ai-sess__older" onClick={()=>setShown(n=>n+8)}>Show older sessions</button>}</>}
+  </>}</section>}
 function PcGpuPanel({live,history:h,ranges}){
  const [metric,setMetric]=useState('power');const liveG=live?.gpu?.latest||null,serverG=h?.latest||null;
  const liveAge=liveG&&valid(liveG.observed_at)?Date.now()/1000-liveG.observed_at:null,sAge=serverG&&valid(serverG.observed_at)?Date.now()/1000-serverG.observed_at:null;
@@ -391,8 +424,8 @@ function QwenEvidence({evidence}){
  const labels=items=>(items||[]).map(k=>evidenceNames[k]||k).join(', ');
  return <details className="qwen-evidence"><summary>Show evidence</summary><p className="source-note">Exact observations supplied to the model. Freshness is measured at capture time; general knowledge is not sourced here.</p>{valid(evidence.observed_at)&&<p className="source-note">Captured {new Date(evidence.observed_at*1000).toLocaleString()}</p>}{Object.entries(evidence.sources).map(([key,value])=><details className="evidence-source" key={key}><summary>{evidenceNames[key]||key}</summary><pre>{JSON.stringify(value,null,2)}</pre></details>)}{evidence.recorded_configuration&&<details className="evidence-source"><summary>Recorded configuration · {evidence.recorded_configuration.as_of}</summary><pre>{JSON.stringify(evidence.recorded_configuration,null,2)}</pre></details>}{evidence.budget_omissions?.length>0&&<p className="source-note warning">Trimmed to fit: {evidence.budget_omissions.join(', ')}</p>}{evidence.not_selected?.length>0&&<p className="source-note">Not selected for this question: {labels(evidence.not_selected)}</p>}</details>
 }
-const PC_MODEL_NAMES={'qwen3.8-27b':'Qwen3.8 27B','qwen3.8-27b-uncensored':'Cold Fusion 27B','qwen3.8-27b-heretic':'Heretic 27B','gemma-4-26b-a4b':'Gemma 4 26B',[STRATA_MODEL]:'Qwen3.8 Flash',[CODER_MODEL]:'Qwen3.8 Coder'};
-const ASK_HINTS={'qwen3.8-27b':'coding, long documents, 256k','qwen3.8-27b-uncensored':'uncensored','qwen3.8-27b-heretic':'uncensored, close to stock','gemma-4-26b-a4b':'all-round, reads images',[STRATA_MODEL]:'deep reasoning, web search'};
+const PC_MODEL_NAMES={'qwen3.8-27b':'Qwen3.8 27B','qwen3.8-27b-heretic':'Heretic 27B','gemma-4-26b-a4b':'Gemma 4 26B',[STRATA_MODEL]:'Qwen3.8 Flash',[CODER_MODEL]:'Qwen3.8 Coder'};
+const ASK_HINTS={'qwen3.8-27b':'coding, long documents, 256k','qwen3.8-27b-heretic':'uncensored, close to stock','gemma-4-26b-a4b':'all-round, reads images',[STRATA_MODEL]:'deep reasoning, web search'};
 // Ask box menu (Ryan, 13 Nov 2026: trim it): one PC llama model plus Flash; other models still answer if asked by id.
 const ASK_PC_MODELS=['qwen3.8-27b'],ASK_TARGETS=['a310','auto','strata',...ASK_PC_MODELS.map(id=>'pc:'+id)];
 const askLabel=id=>(PC_MODEL_NAMES[id]||id)+(ASK_HINTS[id]?' · '+ASK_HINTS[id]:'');
