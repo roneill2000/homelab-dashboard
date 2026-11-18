@@ -137,6 +137,7 @@ def handle(handler,post=False):
             handler.end_headers();handler.wfile.write(raw)
         if not qwen_proxy.same_origin(handler,'X-Dashboard-Action'):
             answer(403,dict(ok=False,error='Use the homepage to run this action.'));return True
+        if not qwen_proxy.check_action_body(handler):return True
         try:
             length=int(handler.headers.get('Content-Length','0'))
             body=json.loads(handler.rfile.read(length)) if 0<length<=256 else {}
@@ -154,6 +155,7 @@ def handle(handler,post=False):
             handler.end_headers();handler.wfile.write(raw)
         if not qwen_proxy.same_origin(handler,'X-Dashboard-Action'):
             answer(403,dict(ok=False,error='Use the homepage to run this action.'));return True
+        if not qwen_proxy.check_action_body(handler):return True
         import ai_monitor
         try:
             length=int(handler.headers.get('Content-Length','0'))
@@ -170,6 +172,7 @@ def handle(handler,post=False):
             handler.end_headers();handler.wfile.write(raw)
         if not qwen_proxy.same_origin(handler,'X-Dashboard-Action'):
             answer(403,dict(ok=False,error='Use the homepage to run this action.'));return True
+        if not qwen_proxy.check_action_body(handler):return True
         # Idempotent: an awake PC is reported as such instead of being sent another wake signal.
         if pc_awake():
             # Awake: no wake signal, but a sleep countdown in progress is cancelled (Wake means "keep it on").
@@ -203,6 +206,7 @@ def handle(handler,post=False):
         return True
     if not qwen_proxy.same_origin(handler,'X-Dashboard-Action'):
         reply(403,dict(ok=False,error='Use the homepage to run this action.'));return True
+    if not qwen_proxy.check_action_body(handler):return True
     try:
         length=int(handler.headers.get('Content-Length','0'))
         if not 0<length<=256:raise ValueError()

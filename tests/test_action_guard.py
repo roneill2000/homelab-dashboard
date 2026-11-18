@@ -4,7 +4,7 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from backend_patch import patch_actions
+from backend_patch import patch_actions, patch_action_hardening
 
 FIXTURE = '''
 import json
@@ -36,15 +36,16 @@ class DashboardHandler(object):
 
 class ActionGuardTests(unittest.TestCase):
     def setUp(self):
-        self.source = patch_actions(FIXTURE)
+        self.source = patch_action_hardening(patch_actions(FIXTURE))
         self.ns = {}
         exec(compile(self.source, '<fixture>', 'exec'), self.ns)
 
-    def post(self, path, headers, body='{}'):
+    def post(self, path, headers, body='{}', peer='192.168.0.2'):
         h = self.ns['DashboardHandler']()
         codes = []
         h.path, h.body, h.result, h.wfile = path, body, None, io.BytesIO()
         h.headers = {'Content-Length': str(len(body)), **headers}
+        h.client_address = (peer, 0)
         h.send_response, h.send_header, h.end_headers = codes.append, lambda *a: None, lambda: None
         h.do_POST()
         return codes, h.result
@@ -67,11 +68,14 @@ class ActionGuardTests(unittest.TestCase):
 
     def test_homepage_request_runs_with_bounded_timer(self):
         ok = {'Host': '192.168.0.2', 'X-Dashboard-Action': '1', 'Origin': 'http://192.168.0.2'}
-        for timer, expected in ((300, 300), (10**9, 3600), (0, 1), (-5, 1), ('x', 300)):
+        for timer, expected in ((300, 300), (10**9, 3600), (0, 1), (-5, 1)):
             _, result = self.post('/api/action/pihole-toggle', ok, json.dumps({'enable': False, 'timer': timer}))
             self.assertEqual(result, {'blocking': False, 'timer': expected})
-        _, result = self.post('/api/action/pihole-toggle', ok, '[1]')
-        self.assertEqual(result, {'blocking': True, 'timer': None})
+        # Spec 18 Nov 2026: the body is validated strictly now; wrong types and non-object
+        # bodies are 400, not coerced defaults.
+        for bad in (json.dumps({'enable': False, 'timer': 'x'}), json.dumps({'enable': 'yes'}), '[1]'):
+            codes, result = self.post('/api/action/pihole-toggle', ok, bad)
+            self.assertEqual((codes, result), ([400], None), bad)
         _, result = self.post('/api/action/syslog-clear', ok)
         self.assertEqual(result, 'cleared')
         ok_lan = {'Host': 'home.lan', 'X-Dashboard-Action': '1', 'Origin': 'https://home.lan'}

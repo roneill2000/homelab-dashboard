@@ -2877,6 +2877,7 @@ def handle(handler, post=False):
         # Removing a failed grab is an action like the others: same origin plus the dashboard action header.
         if not qwen_proxy.same_origin(handler, 'X-Dashboard-Action'):
             _reply(handler, 403, {'ok': False, 'error': 'Use the homepage to run this action.'}); return True
+        if not qwen_proxy.check_action_body(handler): return True
         try:
             length = int(handler.headers.get('Content-Length', '0'))
             if not 0 < length <= 8192: raise ValueError
@@ -2911,6 +2912,7 @@ def handle(handler, post=False):
         # Stopping a download is an action like the others: same origin plus the dashboard action header.
         if not qwen_proxy.same_origin(handler, 'X-Dashboard-Action'):
             _reply(handler, 403, {'ok': False, 'error': 'Use the homepage to run this action.'}); return True
+        if not qwen_proxy.check_action_body(handler): return True
         try:
             length = int(handler.headers.get('Content-Length', '0'))
             if not 0 < length <= 8192: raise ValueError
@@ -2945,6 +2947,7 @@ def handle(handler, post=False):
     if url.path != '/api/action/download' or not post: return False
     if not qwen_proxy.same_origin(handler, 'X-Dashboard-Action'):
         _reply(handler, 403, {'ok': False, 'error': 'Use the homepage to run this action.'}); return True
+    if not qwen_proxy.check_action_body(handler): return True
     try:
         length = int(handler.headers.get('Content-Length', '0'))
         if not 0 < length <= 8192: raise ValueError

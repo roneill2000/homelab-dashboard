@@ -10,7 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from backend_patch import patch_actions, patch_nightly_fine
+from backend_patch import patch_actions, patch_action_hardening, patch_nightly_fine
+import qwen_proxy as real_qwen_proxy
 from backend_patch import (patch_widget_more, patch_widget_strata, patch_widget_dns, patch_widget_cloud, patch_backend,
                            patch_compression, patch_fonts, patch_hardening, patch_widget, patch_ai_live, patch_ai_queue,
                            patch_inline_safe, patch_jellyfin_auth, patch_speedtest_latest_completed, patch_speedtest_time)
@@ -758,11 +759,16 @@ class NightlyFineTests(unittest.TestCase):
         os.environ['HOMELAB_NIGHTLY_FINE_FILE'] = str(self.file)
         self.addCleanup(os.environ.pop, 'HOMELAB_NIGHTLY_FINE_FILE', None)
         # Stand-in for the real same-origin guard, whose own behaviour test_action_guard.py covers.
+        # The body cap and the pihole-toggle body check are the real ones; spec 18 Nov 2026 put
+        # them in qwen_proxy and the patched do_POST calls them, so the stub must provide them.
         stub = types.ModuleType('qwen_proxy')
         stub.same_origin = lambda handler, header: (
             str(handler.headers.get('Host') or '').lower() in LAN
             and str(handler.headers.get('Origin') or '').startswith('http://192.168.0.2')
             and bool(handler.headers.get(header)))
+        stub.handle = lambda handler, post=False: False
+        stub.check_action_body = real_qwen_proxy.check_action_body
+        stub.pihole_toggle_body_ok = real_qwen_proxy.pihole_toggle_body_ok
         self.scrubbed = []
 
         def scrub(text):
@@ -775,7 +781,7 @@ class NightlyFineTests(unittest.TestCase):
         # redactor has to stay installed for the whole test, not only while the source is built.
         for name, module in (('qwen_proxy', stub), ('homelab_log_snapshot', redactor)):
             self._install(name, module)
-        self.source = patch_nightly_fine(patch_actions(FINE_FIXTURE))
+        self.source = patch_action_hardening(patch_nightly_fine(patch_actions(FINE_FIXTURE)))
         self.ns = {}
         exec(compile(self.source, '<fixture>', 'exec'), self.ns)
 
@@ -792,6 +798,7 @@ class NightlyFineTests(unittest.TestCase):
         codes = []
         h.path, h.wfile, h.rfile = path, io.BytesIO(), io.BytesIO(body.encode())
         h.headers = {'Content-Length': str(len(body)), **headers}
+        h.client_address = ('192.168.0.2', 0)
         h.send_response, h.send_header, h.end_headers = codes.append, lambda *a: None, lambda: None
         h.do_POST()
         return codes, json.loads(h.wfile.getvalue().decode())

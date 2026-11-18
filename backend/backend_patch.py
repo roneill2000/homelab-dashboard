@@ -363,6 +363,71 @@ def patch_actions(source):
     return source
 
 
+def patch_action_hardening(source):
+    """Spec 18 Nov 2026 (red team RT-24/RT-34): one body cap for every action POST, checked from
+    Content-Length before the body is read or any action runs (qwen_proxy.check_action_body, called
+    once at the top of do_POST), and a strictly typed pihole-toggle body (enable bool, timer int;
+    unknown fields ignored, anything else 400). The loopback-Host-from-loopback rule lives in
+    qwen_proxy.same_origin, which every action already calls. Applied after patch_actions (it
+    rewrites the guard's length check) and after patch_nightly_fine (the cap line must sit ahead of
+    every action route)."""
+    marker = '# HOMELAB_ACTION_HARDEN_V1'
+    if marker in source:
+        return source
+    # The per-request 8 KiB check moves to qwen_proxy.check_action_body (one cap for every
+    # state-changing endpoint); the guard keeps the same-origin decision and its 403 reply.
+    old_guard = ('def _dashboard_action_allowed(handler):\n'
+                 '    import qwen_proxy\n'
+                 '    try:\n'
+                 '        length = int(handler.headers.get(\'Content-Length\', \'0\'))\n'
+                 '    except ValueError:\n'
+                 '        length = -1\n'
+                 '    if not qwen_proxy.same_origin(handler, \'X-Dashboard-Action\'):\n'
+                 '        code, message = 403, \'Use the homepage to run this action.\'\n'
+                 '    elif not 0 <= length <= 8192:\n'
+                 '        code, message = 400, \'Invalid request body.\'\n'
+                 '    else:\n'
+                 '        return True\n')
+    new_guard = ('def _dashboard_action_allowed(handler):\n'
+                 '    import qwen_proxy\n'
+                 '    if not qwen_proxy.same_origin(handler, \'X-Dashboard-Action\'):\n'
+                 '        code, message = 403, \'Use the homepage to run this action.\'\n'
+                 '    else:\n'
+                 '        return True\n')
+    if source.count(old_guard) != 1:
+        raise ValueError('Expected action guard not found')
+    source = source.replace(old_guard, new_guard)
+    # One body cap at the top of do_POST for the action paths: after the same-origin 403 (so a
+    # refused request is still a 403), before any action route reads the body or acts.
+    guard_line = '        if self.path.startswith("/api/action/") and not _dashboard_action_allowed(self): return\n'
+    if source.count(guard_line) != 1:
+        raise ValueError('Expected guarded action route in do_POST')
+    source = source.replace(guard_line, guard_line +
+                            '        import qwen_proxy\n        if self.path.startswith("/api/action/") and not qwen_proxy.check_action_body(self): return\n')
+    # The pihole-toggle body: the handler reads only enable and timer, so validate both strictly
+    # right after the parse; a junk body must be a 400, not a toggle with the defaults.
+    pihole_anchor = ('            try:\n'
+                     '                req_data = json.loads(raw)\n'
+                     '            except Exception:\n'
+                     '                req_data = {}\n'
+                     '            enable = bool(req_data.get("enable", True)) if isinstance(req_data, dict) else True\n')
+    if source.count(pihole_anchor) != 1:
+        raise ValueError('Expected pihole-toggle route not found')
+    source = source.replace(pihole_anchor, pihole_anchor.replace('            enable = ',
+        '            if not qwen_proxy.pihole_toggle_body_ok(req_data):\n'
+        '                raw = json.dumps({"ok": False, "error": "Invalid request body."}).encode("utf-8")\n'
+        '                self.send_response(400)\n'
+        '                self.send_header("Content-Type", "application/json")\n'
+        '                self.send_header("Content-Length", str(len(raw)))\n'
+        '                self.end_headers()\n'
+        '                self.wfile.write(raw)\n'
+        '                return\n'
+        '            enable = '))
+    source += '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
 NIGHTLY_FINE_HELPERS = '''
 def _nightly_fine_path():
     import os

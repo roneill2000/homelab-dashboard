@@ -255,7 +255,7 @@ class QwenHistoryTests(unittest.TestCase):
     def test_the_proxy_keeps_a_hard_32_kib_cap(self):
         payload={'prompt':'p'*3000,'target':'a310','homelab':False,'history':[dict(q='q'*3000,a='a'*6000) for _ in range(20)]}
         codes,opened=self.post_to_proxy(payload)
-        self.assertEqual(codes,[400]);opened.assert_not_called()   # the rebuilt body would exceed 32 KiB
+        self.assertEqual(codes,[413]);opened.assert_not_called()   # the body exceeds the 32 KiB cap before it is read
 
     def service_handler(self, payload):
         raw=json.dumps(payload).encode()

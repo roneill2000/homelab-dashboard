@@ -15,10 +15,80 @@ HISTORY_MAX=20
 HISTORY_Q_MAX=3000
 HISTORY_A_MAX=6000
 
+# One body cap for every state-changing request (spec 18 Nov 2026, RT-24/RT-34): checked from
+# Content-Length before the body is read and before any action runs. Endpoints that read a body keep
+# their existing stricter cap where they have one (Ask/chat keeps 32 KiB); the default is 16 KiB;
+# endpoints that take no body get 1 KiB, above which a body is junk, not ignored fields.
+ACTION_BODY_LIMIT=16384
+NOBODY_BODY_LIMIT=1024
+ACTION_BODY_CAPS={
+    '/api/qwen': BODY_LIMIT,                       # Ask/chat keeps its existing 32 KiB cap
+    '/api/downloads': 8192,
+    '/api/debrid': 8192,
+    '/api/action/download': 8192,
+    '/api/updates': 256,
+    '/api/action/maintenance': 256,
+    '/api/action/sleep-pc': 256,
+    '/api/action/ai-engine': 256,
+    '/api/action/nightly-fine': 4096,
+    '/api/action/nightly-fine-remove': 4096,
+    '/api/action/syslog-clear': NOBODY_BODY_LIMIT,
+    '/api/action/wake-pc': NOBODY_BODY_LIMIT,
+}
+
+
+def check_action_body(handler):
+    """The shared body cap for state-changing requests: 400 on a missing or non-integer
+    Content-Length (or a negative one), 413 over the per-path cap. The reply is sent here, so a
+    refused request never reads the body or reaches the action; True means the length is a
+    non-negative integer within the cap."""
+    path=urllib.parse.urlparse(handler.path).path
+    limit=ACTION_BODY_CAPS.get(path, ACTION_BODY_LIMIT)
+    raw=handler.headers.get('Content-Length')
+    code=message=None
+    if raw is None:
+        code, message = 400, 'Invalid request body.'
+    else:
+        try:
+            length=int(raw)
+        except ValueError:
+            code, message = 400, 'Invalid request body.'
+        else:
+            if length<0:
+                code, message = 400, 'Invalid request body.'
+            elif length>limit:
+                code, message = 413, 'Request body too large.'
+    if code is None:
+        return True
+    body=json.dumps({'ok': False, 'error': message}).encode()
+    handler.send_response(code)
+    handler.send_header('Content-Type','application/json')
+    handler.send_header('Cache-Control','no-store')
+    handler.send_header('Content-Length',str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+    return False
+
+
+def pihole_toggle_body_ok(payload):
+    """The pihole-toggle body, strictly: the handler reads only enable (a bool) and timer (an int,
+    not a bool). Unknown fields are ignored; non-object JSON or a wrong type is a 400."""
+    if not isinstance(payload,dict):
+        return False
+    if 'enable' in payload and not isinstance(payload['enable'],bool):
+        return False
+    timer=payload.get('timer',300)
+    return isinstance(timer,int) and not isinstance(timer,bool)
+
 
 def same_origin(handler,header):
     # A custom header requires CORS preflight; no cross-origin CORS is allowed.
     host=handler.headers.get('Host','');origin=handler.headers.get('Origin')
+    # A loopback Host only from a loopback socket (spec 18 Nov 2026, RT-24/RT-34): a LAN client can
+    # send Host: localhost from anywhere, so the socket peer must agree with the loopback Host.
+    name=host.rsplit(':',1)[0] if host.count(':')==1 and host.rsplit(':',1)[1].isdigit() else host
+    if name in ('localhost','127.0.0.1') and handler.client_address[0] not in ('127.0.0.1','::1'):
+        return False
     return handler.headers.get(header)=='1' and host in HOSTS and (origin is None or origin in ('http://'+host,'https://'+host))
 
 
@@ -32,6 +102,7 @@ def handle(handler,post=False):
     if post:
         if not same_origin(handler,'X-Qwen-Request'):
             reply(403,dict(status='failed',error='Use the homepage to submit a question.'));return True
+        if not check_action_body(handler):return True
         try:
             length=int(handler.headers.get('Content-Length','0'))
             if not 0<length<=BODY_LIMIT:raise ValueError()

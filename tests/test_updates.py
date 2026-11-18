@@ -92,14 +92,14 @@ class WakeTests(unittest.TestCase):
         self.assertEqual(sent[0][0][:6], b'\xff' * 6)
         self.assertEqual(sent[0][0][6:12], bytes.fromhex('345a6001a19a'))
         codes = []
-        h = SimpleNamespace(path='/api/action/wake-pc', headers={'Host': '192.168.0.2'}, wfile=io.BytesIO(),
+        h = SimpleNamespace(path='/api/action/wake-pc', headers={'Host': '192.168.0.2', 'Content-Length': '0'}, wfile=io.BytesIO(),
                             send_response=codes.append, send_header=lambda *a: None, end_headers=lambda: None)
         with patch.object(proxy, 'wake_pc') as w:
             self.assertTrue(proxy.handle(h, post=True))
         self.assertEqual(codes, [403]); w.assert_not_called()
         for awake, sends in ((True, False), (False, True)):  # an awake PC is not sent another wake signal
             codes.clear(); out = io.BytesIO()
-            h = SimpleNamespace(path='/api/action/wake-pc', headers={'Host': '192.168.0.2', 'X-Dashboard-Action': '1'}, wfile=out,
+            h = SimpleNamespace(path='/api/action/wake-pc', headers={'Host': '192.168.0.2', 'X-Dashboard-Action': '1', 'Content-Length': '0'}, wfile=out,
                                 send_response=codes.append, send_header=lambda *a: None, end_headers=lambda: None)
             with patch.object(proxy, 'wake_pc') as w, patch.object(proxy, 'pc_awake', return_value=awake), patch.object(proxy, 'sleep_pc', return_value={'ok': True, 'cancelled': True}) as sl:
                 proxy.handle(h, post=True)

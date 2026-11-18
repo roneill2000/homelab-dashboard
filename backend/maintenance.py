@@ -52,6 +52,7 @@ def handle(handler, post=False):
     if path == '/api/action/maintenance' and post:
         if not qwen_proxy.same_origin(handler, 'X-Dashboard-Action'):
             answer(handler, 403, dict(ok=False, error='Use the homepage to run this action.')); return True
+        if not qwen_proxy.check_action_body(handler): return True
         try:
             length = int(handler.headers.get('Content-Length', '0'))
             body = json.loads(handler.rfile.read(length)) if 0 < length <= 256 else {}
