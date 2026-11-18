@@ -157,6 +157,17 @@ select{background:var(--md-sys-color-surface-container-low);border:1px solid var
 .network-map strong{font-size:14px;font-weight:500}
 .network-map small{display:block;font-size:14px;color:var(--md-sys-color-on-surface-variant)}
 .network-map i{margin-left:auto}
+/* Network map status dots: 8 px, filled primary when online, hollow muted ring when offline. */
+.network-map i.tiny-dot{width:8px;height:8px;background:var(--md-sys-color-primary)}
+.network-map i.tiny-dot.unknown{background:transparent;border:2px solid var(--md-sys-color-on-surface-variant);animation:none}
+/* Fleet table: sortable headers and platform filter chips. */
+.fleet-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.fleet-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fleet-sort{display:inline-flex;align-items:center;gap:3px;border:0;background:none;padding:4px 6px;margin:-4px -6px;cursor:pointer;font:inherit;letter-spacing:inherit;color:inherit;border-radius:6px}
+.fleet-sort:hover{color:var(--md-sys-color-on-surface)}
+.fleet-sort.is-active{color:var(--md-sys-color-primary)}
+.fleet-sort:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:-2px}
+.fleet-sort .material-symbols-rounded{font-size:16px}
 .notice{padding:11px 14px;background:color-mix(in srgb,var(--md-custom-amber) 3%,transparent);border:1px solid color-mix(in srgb,var(--md-custom-amber) 15%,transparent);color:var(--md-custom-amber);font-size:14px;border-radius:8px;display:flex;align-items:center;gap:9px;margin:0 0 20px}
 .page-footer{display:flex;align-items:center;justify-content:space-between;margin-top:35px;padding:22px 0;border-top:1px solid var(--md-sys-color-outline-variant);font-size:14px;color:var(--md-sys-color-on-surface-variant);gap:12px}
 .page-footer>span{display:flex;align-items:center;gap:9px}

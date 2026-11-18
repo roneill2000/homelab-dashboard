@@ -423,6 +423,16 @@ html.m3-scroll-locked body{overscroll-behavior:none}
 .dl-row__head>.badge.neutral{padding-right:0}.dl-subhead-row>.m3-btn{margin-right:-12px}.dl-row__meta{display:flex;align-items:center;justify-content:space-between;gap:12px}.dl-row__meta>small{flex:1;min-width:0}.dl-row__meta>.m3-btn{margin:-6px -12px -6px 0}
 .dl-row__text small{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--md-sys-color-on-surface-variant);font-size:var(--md-sys-typescale-body-small-size)}
 .dl-row .m3-btn{flex:none}
+/* Finished downloads collapsed per show/season: one summary row, individual rows inside. */
+.dl-row--group{padding:0}
+.dl-row--group>summary{display:flex;align-items:center;gap:12px;padding:12px 4px;list-style:none;cursor:pointer}
+.dl-row--group>summary::-webkit-details-marker{display:none}
+.dl-row--group summary:hover .dl-row__head>strong{color:var(--md-sys-color-on-surface)}
+.dl-row--group .dl-group__chevron{margin-left:auto;color:var(--md-sys-color-on-surface-variant);transition:transform .2s}
+.dl-row--group[open] .dl-group__chevron{transform:rotate(180deg)}
+.dl-row__children{display:grid;padding:0 4px 12px 12px;margin-left:18px;border-left:2px solid var(--md-sys-color-outline-variant)}
+.dl-row__children .dl-row{border-top:1px solid var(--md-sys-color-outline-variant)}
+.dl-row__children .dl-row:first-child{border-top:0}
 /* Search results: every row is exactly three lines (title, quality tags, details), so the list scans evenly. */
 
 .dl-rel{position:relative;display:inline-block;max-width:100%;vertical-align:top;align-self:flex-start;border-radius:4px;outline:none;cursor:default}.dl-rel:focus-visible{box-shadow:0 0 0 2px var(--md-sys-color-primary)}
