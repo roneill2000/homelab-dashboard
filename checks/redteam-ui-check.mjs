@@ -24,7 +24,7 @@ try{
   expect(ev.focusOnChart).toBe(true);expect(ev.n).toBe(0);await p.context().close()});
 
  for(const [name,view,tele,storage] of [
-  ['log ts bad','#/infra',T({syslog:{...live.syslog,latest_event:{...(live.syslog?.latest_event||{}),ts:'abc',msg:'x',level:'ERROR',host:'h'},log_groups:undefined}}),null],
+  ['log ts bad','#/ops/logs',T({syslog:{...live.syslog,latest_event:{...(live.syslog?.latest_event||{}),ts:'abc',msg:'x',level:'ERROR',host:'h'},log_groups:undefined}}),null],
   ['disk no name','#/overview',null,{...liveStorage,disks:[{id:'x',used_pct:50}]}],
   ['ai speed string','#/ai',null,{...liveStorage,ai:{...(liveStorage.ai||{}),desktop:{...(liveStorage.ai?.desktop||{}),is_active:true,active_speed:'42.5',active_model:(liveStorage.ai?.desktop?.models||[])[0]?.id}}}],
  ]){await test('2 '+name+' does not blank the app',async()=>{

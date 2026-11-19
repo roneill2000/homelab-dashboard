@@ -107,7 +107,10 @@
 .m3-chip--neutral{box-shadow:none;background:var(--md-sys-color-surface-container-highest);color:var(--md-sys-color-on-surface-variant)}
 .m3-chip--neutral .material-symbols-rounded{color:inherit}
 .m3-snackbar .m3-btn--text{color:var(--md-sys-color-inverse-primary)}
-@media (max-width:419px){
+button.m3-chip{appearance:none;border:0;background:transparent;cursor:pointer}
+button.m3-chip[aria-pressed=true]{box-shadow:none;background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container)}
+button.m3-chip[aria-pressed=true] .material-symbols-rounded{color:inherit}
+@media (max-width:360px){
   .live-chip.has-icon{padding:0 4px}
 }
 .m3-top-app-bar .m3-chip{flex-shrink:0}
@@ -235,8 +238,9 @@ html.m3-scroll-locked body{overscroll-behavior:none}
    These (0,4,0) rules win again; the disabled colours are the generic .m3-btn:disabled values. */
 .ov-actions .quick-actions>.m3-btn:disabled{background:color-mix(in srgb,var(--md-sys-color-on-surface) 10%,transparent);color:color-mix(in srgb,var(--md-sys-color-on-surface) 38%,transparent);box-shadow:none}
 .ov-actions .quick-actions>.m3-btn.is-snoozed{background:var(--md-sys-color-tertiary-container);color:var(--md-sys-color-on-tertiary-container)}
+:root[data-theme=light] .ov-actions .quick-actions>.m3-btn.is-snoozed{background:var(--md-sys-color-tertiary-fixed);color:var(--md-sys-color-on-tertiary-fixed)}
 .ov-actions .quick-actions>.m3-btn .material-symbols-rounded{color:inherit;font-size:18px!important}
-.ov-actions .quick-actions>.pc-power{min-height:56px;padding:8px 8px 8px 16px;gap:12px;border-radius:var(--md-sys-shape-corner-large);background:var(--md-sys-color-surface-container-high);box-shadow:none}
+.ov-actions .quick-actions>.pc-power{min-height:56px;padding:8px 8px 8px 16px;gap:12px;border-radius:var(--md-sys-shape-corner-large);background:var(--md-sys-color-surface-container-high);box-shadow:none;flex-wrap:nowrap;white-space:nowrap}
 .ov-actions .pc-power .m3-btn,.ov-actions .pc-power .m3-btn:active:not(:disabled){height:40px;min-height:40px;padding:0 16px 0 12px;margin-left:auto;border:0;box-shadow:none;
   border-radius:var(--md-sys-shape-corner-full);background:var(--md-sys-color-primary);color:var(--md-sys-color-on-primary)}
 .ov-actions .pc-power .m3-btn:is(:active,.is-pressing):not(:disabled){border-radius:var(--md-sys-shape-corner-small)}
@@ -323,11 +327,11 @@ html.m3-scroll-locked body{overscroll-behavior:none}
    PC card takes the first row and the two buttons share the second at equal width (container width, not viewport,
    because the Overview column narrows when Backups sits beside it). */
 .ov-actions{container-type:inline-size}
-@container (max-width:619px){
+@container (max-width:740px){
   .ov-actions .quick-actions>.pc-power{flex:1 1 100%}
   .ov-actions .quick-actions>.m3-btn{flex:1 1 0;justify-content:center}
 }
-@container (min-width:620px){.ov-actions .quick-actions{flex-wrap:nowrap}}
+@container (min-width:741px){.ov-actions .quick-actions{flex-wrap:nowrap}}
 /* Local AI: the two launch links wrap together, never one alone under the power card. */
 .ai-task__links{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:4px}
 /* Slim Ask bar (Overview) matches the AI page's Ask field: filled, borderless, same corners as the picker. Collapsed it is
@@ -424,8 +428,8 @@ html.m3-scroll-locked body{overscroll-behavior:none}
 .dl-row__text small{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--md-sys-color-on-surface-variant);font-size:var(--md-sys-typescale-body-small-size)}
 .dl-row .m3-btn{flex:none}
 /* Finished downloads collapsed per show/season: one summary row, individual rows inside. */
-.dl-row--group{padding:0}
-.dl-row--group>summary{display:flex;align-items:center;gap:12px;padding:12px 4px;list-style:none;cursor:pointer}
+.dl-row--group{display:block;padding:0}
+.dl-row--group>summary{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;padding:12px 4px;list-style:none;cursor:pointer}
 .dl-row--group>summary::-webkit-details-marker{display:none}
 .dl-row--group summary:hover .dl-row__head>strong{color:var(--md-sys-color-on-surface)}
 .dl-row--group .dl-group__chevron{margin-left:auto;color:var(--md-sys-color-on-surface-variant);transition:transform .2s}
@@ -477,8 +481,8 @@ button.dl-filter[aria-pressed=true]{box-shadow:none;background:var(--md-sys-colo
 @media (max-width:480px){.ai-task__links{flex-wrap:wrap}}
 /* Collapsed Ask bar stays one line: an ellipsis, never a half-cut second placeholder line. */
 .qwen-collapsed .qwen-input-row textarea{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* Bare <summary> rows get a chevron so they read as expandable. */
-details>summary:not(:has(.material-symbols-rounded))::after{content:'expand_more';font-family:'Material Symbols Rounded';font-size:20px;line-height:1;margin-left:4px;font-feature-settings:'liga';color:var(--md-sys-color-on-surface-variant);transition:transform .2s}
+/* Bare <summary> rows get a right-aligned rotating chevron so they read as expandable. */
+details>summary:not(:has(.material-symbols-rounded))::after{content:'expand_more';display:inline-block;font-family:'Material Symbols Rounded';font-size:20px;line-height:1;margin-left:auto;padding-left:8px;font-feature-settings:'liga';color:var(--md-sys-color-on-surface-variant);transition:transform .2s}
 details[open]>summary:not(:has(.material-symbols-rounded))::after{transform:rotate(180deg)}
 /* Network host rows: the selected row's caption keeps full contrast. */
 .net-row.is-selected .net-row__body small{opacity:1}
@@ -547,8 +551,8 @@ details[open]>summary:not(:has(.material-symbols-rounded))::after{transform:rota
   .m3-segment,.section-jump{min-height:48px;height:auto}
   .dl-row--result .m3-btn,.m3-dialog__actions .m3-btn{min-width:48px}
   details>summary{min-height:48px;box-sizing:border-box}
-  .qwen-homelab,button.dl-filter{position:relative}
-  .qwen-homelab::after,button.dl-filter::after{content:'';position:absolute;left:0;right:0;top:50%;height:48px;transform:translateY(-50%)}
+  .qwen-homelab,button.dl-filter,button.m3-chip{position:relative}
+  .qwen-homelab::after,button.dl-filter::after,button.m3-chip::after{content:'';position:absolute;left:0;right:0;top:50%;height:48px;transform:translateY(-50%)}
   .dl-filters{flex-wrap:wrap;overflow-x:visible}
   /* Wrapped on phones (18 Nov 2026): a wrapped row cannot sit inside one pill outline (overflow:hidden clipped the
      second row into half-pills), so each option becomes its own outlined chip with gaps. */

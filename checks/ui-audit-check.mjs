@@ -52,7 +52,7 @@ try{
     document.body.appendChild(d);const v=getComputedStyle(d).backgroundColor;d.remove();return v};
    const dis=btn('');dis.disabled=true;
    return{found:true,tonal:bg(btn('')),snoozed:bg(btn('is-snoozed')),disabled:bg(dis),
-    tertiary:ref('var(--md-sys-color-tertiary-container)'),
+    tertiary:ref(document.documentElement.dataset.theme==='light'?'var(--md-sys-color-tertiary-fixed)':'var(--md-sys-color-tertiary-container)'),
     dim:ref('color-mix(in srgb,var(--md-sys-color-on-surface) 10%,transparent)')}});
   expect(r.found).toBe(true);
   expect(r.snoozed).toBe(r.tertiary);   // the snoozed state keeps its highlight

@@ -52,11 +52,11 @@
 :is(.service-card,.summary-link,.ai-model--row,.m3-nav-drawer__item,.net-row,.disk-row):is(.is-pressing,:active){transform:scale(.98)}
 .is-sheet .m3-nav-drawer__item:active{border-radius:var(--md-sys-shape-corner-extra-large)}
 
-/* Navigation indicator grows out from its centre with overshoot; the selected icon fills with a small bounce. */
-[aria-current=page]>.m3-nav-indicator{animation:m3-indicator var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) backwards}
+/* Navigation indicator pill grows out from its centre without distorting the icon inside. */
+[aria-current=page]>.m3-nav-indicator::after{animation:m3-indicator var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) backwards}
 @keyframes m3-indicator{from{transform:scaleX(.2);opacity:0}}
 [aria-current=page]>.m3-nav-indicator .material-symbols-rounded{animation:m3-icon-bounce var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) backwards}
-@keyframes m3-icon-bounce{from{transform:scale(.7)}}
+@keyframes m3-icon-bounce{from{transform:scale(.85)}}
 
 /* Progress bars fill in from the left when they appear. */
 /* The used part draws itself in from the left with the page's entrance; the track stays put. */
