@@ -32,6 +32,8 @@ try{
   const card=p.locator('.ai-queue');
   await expect(card).toContainText('GPU session queue');
   await expect(card).toContainText('pi (agents)');
+  // SPEC 2 styles: the release row is a wrapping flex row, not stacked blocks.
+  expect(await card.locator('.ai-queue__release').first().evaluate(el => getComputedStyle(el).display)).toBe('flex');
   // 1. Done holder: Release lease, dialog first, no POST until confirmed.
   // posts accumulates across width iterations, so assert against per-iteration baselines.
   const before=posts.length,relBase=posts.filter(x=>x[0]==='ai-queue-release').length,pauseBase=posts.filter(x=>x[0]==='ai-pause').length;
@@ -70,6 +72,15 @@ try{
   await p.waitForTimeout(5200); // the next /api/ai/queue poll picks up the new fixture (5 s interval)
   await expect(banner).toContainText('Paused for gaming from the dashboard.');
   await expect(p.getByRole('button',{name:'Resume AI'})).toBeVisible();
+  // SPEC 2 styles: the banner is a flex row and the manual state carries the tertiary-container tone.
+  const bannerStyle=await banner.evaluate(el=>{
+    const ref=document.createElement('div');ref.style.background='var(--md-sys-color-tertiary-container)';
+    document.body.appendChild(ref);const tertiary=getComputedStyle(ref).backgroundColor;ref.remove();
+    return {display:getComputedStyle(el).display,background:getComputedStyle(el).backgroundColor,tertiary};
+  });
+  expect(bannerStyle.display).toBe('flex');
+  expect(bannerStyle.background).toBe(bannerStyle.tertiary);
+  expect(bannerStyle.background).not.toBe('rgba(0, 0, 0, 0)');
   // 4. Resume: dialog, POST {paused:false}, banner goes away.
   await p.getByRole('button',{name:'Resume AI'}).click();
   await expect(p.getByRole('dialog')).toContainText('Resume Local AI?');
@@ -96,6 +107,16 @@ try{
   await expect(ag).toContainText('sync-agent-context (timer)');
   await expect(ag).toContainText('fixed the timeline filter');
   await expect(ag).toContainText('runner active');
+  // SPEC 2 styles: a running job's dot takes the primary role colour, queued dots stay surface-variant.
+  const dotStyle=await p.evaluate(()=>{
+    const resolve=varName=>{const d=document.createElement('div');d.style.background=varName;document.body.appendChild(d);const c=getComputedStyle(d).backgroundColor;d.remove();return c};
+    const run=document.querySelector('.agents-job__dot.is-run');
+    const queued=document.querySelector('.agents-job__dot:not(.is-run)');
+    return {run:run?getComputedStyle(run).backgroundColor:null,queued:queued?getComputedStyle(queued).backgroundColor:null,
+            primary:resolve('var(--md-sys-color-primary)'),surface:resolve('var(--md-sys-color-surface-variant)')};
+  });
+  expect(dotStyle.run).toBe(dotStyle.primary);
+  expect(dotStyle.queued).toBe(dotStyle.surface);
   expect(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   // 7. Unavailable degrades to the quiet note.
   await p.route('**/api/agents',r=>r.fulfill({json:{ok:false,available:false}}));

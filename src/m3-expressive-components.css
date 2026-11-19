@@ -586,7 +586,6 @@ h2 .count,h3 .count,.section-heading .count{border:0;background:none;padding:0 0
 .summary-tile strong{font:500 var(--md-sys-typescale-headline-small-size)/var(--md-sys-typescale-headline-small-line-height) var(--md-ref-typeface-brand)}
 .summary-tile small{color:var(--md-sys-color-on-surface-variant);font-size:var(--md-sys-typescale-body-small-size)}
 @media (max-width:599px){.page-summary{padding:16px;margin-bottom:24px}}
-.section-jump:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:2px}
 .infra-section{scroll-margin-top:88px;margin:0 0 16px}
 .infra-section:focus{outline:none}
 .service-card h3{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;white-space:normal}

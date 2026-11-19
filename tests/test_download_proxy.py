@@ -80,6 +80,23 @@ class DownloadTests(unittest.TestCase):
         self.assertFalse(call('/api/updates', OK, post=False)[0])
         self.assertFalse(call('/api/action/download', OK, post=False)[0])
 
+    def test_poster_route_sends_security_headers(self):
+        # SPEC 2026-11-19 Part C: every proxy reply carries nosniff + DENY, poster images included.
+        headers_sent = []
+        out = io.BytesIO()
+        h = SimpleNamespace(path='/api/media/poster/' + 'a' * 32, headers={'Content-Length': '0'},
+                            rfile=io.BytesIO(), wfile=out,
+                            send_response=lambda c: None,
+                            send_header=lambda k, v: headers_sent.append((k, v)),
+                            end_headers=lambda: None)
+        with patch.object(dp, 'poster', return_value=('image/jpeg', b'\xff\xd8\xff')):
+            handled = dp.handle(h, post=False)
+        self.assertTrue(handled)
+        self.assertIn(('Content-Type', 'image/jpeg'), headers_sent)
+        self.assertIn(('X-Content-Type-Options', 'nosniff'), headers_sent)
+        self.assertIn(('X-Frame-Options', 'DENY'), headers_sent)
+        self.assertEqual(out.getvalue(), b'\xff\xd8\xff')
+
     def test_action_needs_dashboard_header(self):
         with patch.object(dp, 'add_magnet') as add:
             _, codes, _ = call('/api/action/download', {'Host': '192.168.0.2'}, {'magnet': MAGNET})
