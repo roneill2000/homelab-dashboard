@@ -197,6 +197,13 @@ class PiholeToggleBodyTests(PatchedFixtureTests):
             self.assertEqual((codes, result, calls), ([400], None, []), body)
         codes, result, calls = self.post('/api/action/pihole-toggle', OK, json.dumps({'enable': False, 'timer': 600}))
         self.assertEqual((codes, result, calls), ([200], {'blocking': False, 'timer': 600}, ['pihole']))
+        # Malformed JSON must be a 400 and never fall back to toggling with defaults.
+        for bad_json in ('{broken', 'not-json', '{"enable":'):
+            codes, result, calls = self.post('/api/action/pihole-toggle', OK, bad_json)
+            self.assertEqual((codes, result, calls), ([400], None, []), bad_json)
+        # Empty body still parses as {} -> allowed default.
+        codes, result, calls = self.post('/api/action/pihole-toggle', OK, '')
+        self.assertEqual((codes, result, calls), ([200], {'blocking': True, 'timer': None}, ['pihole']))
         # A body of unknown fields only is ignored, not an error (spec: unknown fields ignored).
         codes, result, calls = self.post('/api/action/pihole-toggle', OK, json.dumps({'junk': 'junk'}))
         self.assertEqual((codes, result, calls), ([200], {'blocking': True, 'timer': None}, ['pihole']))

@@ -23,6 +23,31 @@ updated = patch_namespace['patch_log_groups'](updated)
 updated = patch_namespace['patch_qwen'](updated)
 updated = patch_namespace['patch_memos'](updated)
 updated = patch_namespace['patch_actions'](updated)
+marker = '# HOMELAB_STORAGE_V2'
+if marker not in updated:
+    updated = updated.replace('class DashboardHandler(', 'import storage_monitor\nstorage_monitor.start()\n\n'+marker+'\nclass DashboardHandler(', 1)
+    route = '''        import urllib.parse
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/storage":
+            try:
+                window = int(urllib.parse.parse_qs(parsed.query).get("window", ["3600"])[0])
+            except ValueError:
+                self.send_error(400, "Invalid history window")
+                return
+            try:
+                body = json.dumps(storage_monitor.snapshot(window)).encode("utf-8")
+            except Exception:
+                self.send_error(503, "Storage history unavailable")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+'''
+    assert '    def do_GET(self):\n' in updated
+    updated = updated.replace('    def do_GET(self):\n', '    def do_GET(self):\n'+route, 1)
 updated = patch_namespace['patch_nightly_fine'](updated)
 updated = patch_namespace['patch_action_hardening'](updated)
 updated = patch_namespace['patch_updates'](updated)
@@ -53,31 +78,7 @@ updated = patch_namespace['patch_nexterm'](updated)
 updated = patch_namespace['patch_network_map_rows'](updated)
 updated = patch_namespace['patch_gzip_json'](updated)
 updated = patch_namespace['patch_storage_sections'](updated)
-marker = '# HOMELAB_STORAGE_V2'
-if marker not in updated:
-    updated = updated.replace('class DashboardHandler(', 'import storage_monitor\nstorage_monitor.start()\n\n'+marker+'\nclass DashboardHandler(', 1)
-    route = '''        import urllib.parse
-        parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/api/storage":
-            try:
-                window = int(urllib.parse.parse_qs(parsed.query).get("window", ["3600"])[0])
-            except ValueError:
-                self.send_error(400, "Invalid history window")
-                return
-            try:
-                body = json.dumps(storage_monitor.snapshot(window)).encode("utf-8")
-            except Exception:
-                self.send_error(503, "Storage history unavailable")
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-            return
-'''
-    assert '    def do_GET(self):\n' in updated
-    updated = updated.replace('    def do_GET(self):\n', '    def do_GET(self):\n'+route, 1)
+updated = patch_namespace['patch_audit_fixes'](updated)
 compile(updated, str(backend), 'exec')
 compile(payload['storage_monitor.py'], 'storage_monitor.py', 'exec')
 compile(payload['activity_monitor.py'], 'activity_monitor.py', 'exec')

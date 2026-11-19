@@ -413,7 +413,10 @@ def patch_action_hardening(source):
                      '            enable = bool(req_data.get("enable", True)) if isinstance(req_data, dict) else True\n')
     if source.count(pihole_anchor) != 1:
         raise ValueError('Expected pihole-toggle route not found')
-    source = source.replace(pihole_anchor, pihole_anchor.replace('            enable = ',
+    source = source.replace(pihole_anchor, pihole_anchor.replace(
+        '            except Exception:\n                req_data = {}\n',
+        '            except Exception:\n                req_data = None\n'
+    ).replace('            enable = ',
         '            if not qwen_proxy.pihole_toggle_body_ok(req_data):\n'
         '                raw = json.dumps({"ok": False, "error": "Invalid request body."}).encode("utf-8")\n'
         '                self.send_response(400)\n'
@@ -897,15 +900,22 @@ def _dashboard_etag(body):
     return '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
 
 _DASHBOARD_GZIP = {}
+_DASHBOARD_GZIP_LOCK = __import__('threading').Lock()
 
 def _dashboard_gzip(body, etag=None):
     import gzip
     if etag is None:
         return gzip.compress(body, compresslevel=6, mtime=0)
-    if etag not in _DASHBOARD_GZIP:
-        _DASHBOARD_GZIP.clear()
-        _DASHBOARD_GZIP[etag] = gzip.compress(body, compresslevel=9, mtime=0)
-    return _DASHBOARD_GZIP[etag]
+    with _DASHBOARD_GZIP_LOCK:
+        hit = _DASHBOARD_GZIP.get(etag)
+        if hit is not None:
+            return hit
+    comp = gzip.compress(body, compresslevel=9, mtime=0)
+    with _DASHBOARD_GZIP_LOCK:
+        if len(_DASHBOARD_GZIP) >= 16:
+            _DASHBOARD_GZIP.clear()
+        _DASHBOARD_GZIP[etag] = comp
+        return comp
 
 '''
 
@@ -1036,7 +1046,12 @@ def _dashboard_host_ok(handler):
     # has been pointed at this address.
     import ipaddress
     host = (handler.headers.get('Host') or '').strip().lower()
-    host = host[1:host.index(']')] if host.startswith('[') else host.rsplit(':', 1)[0] if host.count(':') == 1 else host
+    if host.startswith('['):
+        if ']' not in host:
+            return False
+        host = host[1:host.index(']')]
+    elif host.count(':') == 1:
+        host = host.rsplit(':', 1)[0]
     if not host:
         return True
     try:
@@ -1160,7 +1175,9 @@ def _dashboard_widget_summary(now=None):
             n = int(sl['errors_24h']); problems.append(f"{n} log {'error' if n == 1 else 'errors'}")
     try:
         import storage_monitor
-        latest = obj(obj(obj(storage_monitor.snapshot(60).get('activity')).get('recovery')).get('backup')).get('latest')
+        _cs = getattr(storage_monitor, 'cached_snapshot', None)
+        _snap = json.loads(_cs(3600, sections='recovery')) if callable(_cs) else storage_monitor.snapshot(60)
+        latest = obj(obj(obj(_snap.get('activity')).get('recovery')).get('backup')).get('latest')
         if isinstance(latest, dict) and latest.get('status') not in (None, 'OK'):
             problems.append('Backup job failed')
     except Exception:
@@ -1405,9 +1422,12 @@ WIDGET_STRATA = r"""    # Strata is the other GPU engine: llama-server's model l
     # loaded Strata (fresh /health read from ai_monitor) is the PC's model. Engines are one-at-a-time.
     try:
         import ai_monitor as _aim
-        _st = obj(_aim.snapshot().get('strata'))
-        if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:
-            pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or 'strata')
+        _ais = _aim.snapshot()
+        for _ek in ('strata', 'coder'):
+            _st = obj(_ais.get(_ek))
+            if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:
+                pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)
+                break
     except Exception:
         pass
 """
@@ -1581,6 +1601,7 @@ def patch_gzip_json(source):
     new_sig = '    def _dashboard_send(self, body, content_type, cache_control, etag=None, status=200):\n'
     new_gz = (
         "        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
+        "not content_type.startswith(('font/woff2', 'image/')) and "
         "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n"
     )
     source = source.replace(old_sig, new_sig, 1).replace(old_gz, new_gz, 1)
@@ -1687,5 +1708,111 @@ def patch_storage_sections(source):
     if source.count(old) != 1:
         raise ValueError('storage route shape changed; storage-sections patch not applied')
     source = source.replace(old, new, 1) + '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
+def patch_audit_fixes(source):
+    """Idempotent upgrade for already-deployed servers (adversarial audit 2026-11-18):
+    1) Thread-safe 16-entry _DASHBOARD_GZIP cache + skip double-gzipping font/woff2 and image/*;
+    2) Guard malformed IPv6 Host headers ('Host: [abc') in _dashboard_host_ok;
+    3) Reject malformed JSON on POST /api/action/pihole-toggle with 400 instead of defaulting to {};
+    4) Use cached recovery projection in /api/widget and recognize loaded Strata Coder ('coder')."""
+    marker = '# HOMELAB_AUDIT_FIXES_V1'
+    if marker in source:
+        return source
+    old_gzip = (
+        "_DASHBOARD_GZIP = {}\n\n"
+        "def _dashboard_gzip(body, etag=None):\n"
+        "    import gzip\n"
+        "    if etag is None:\n"
+        "        return gzip.compress(body, compresslevel=6, mtime=0)\n"
+        "    if etag not in _DASHBOARD_GZIP:\n"
+        "        _DASHBOARD_GZIP.clear()\n"
+        "        _DASHBOARD_GZIP[etag] = gzip.compress(body, compresslevel=9, mtime=0)\n"
+        "    return _DASHBOARD_GZIP[etag]\n"
+    )
+    new_gzip = (
+        "_DASHBOARD_GZIP = {}\n"
+        "_DASHBOARD_GZIP_LOCK = __import__('threading').Lock()\n\n"
+        "def _dashboard_gzip(body, etag=None):\n"
+        "    import gzip\n"
+        "    if etag is None:\n"
+        "        return gzip.compress(body, compresslevel=6, mtime=0)\n"
+        "    with _DASHBOARD_GZIP_LOCK:\n"
+        "        hit = _DASHBOARD_GZIP.get(etag)\n"
+        "        if hit is not None:\n"
+        "            return hit\n"
+        "    comp = gzip.compress(body, compresslevel=9, mtime=0)\n"
+        "    with _DASHBOARD_GZIP_LOCK:\n"
+        "        if len(_DASHBOARD_GZIP) >= 16:\n"
+        "            _DASHBOARD_GZIP.clear()\n"
+        "        _DASHBOARD_GZIP[etag] = comp\n"
+        "        return comp\n"
+    )
+    source = source.replace(old_gzip, new_gzip, 1)
+
+    old_gz_cond = (
+        "        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
+        "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n"
+    )
+    new_gz_cond = (
+        "        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
+        "not content_type.startswith(('font/woff2', 'image/')) and "
+        "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n"
+    )
+    source = source.replace(old_gz_cond, new_gz_cond, 1)
+
+    old_host = "    host = host[1:host.index(']')] if host.startswith('[') else host.rsplit(':', 1)[0] if host.count(':') == 1 else host\n"
+    new_host = (
+        "    if host.startswith('['):\n"
+        "        if ']' not in host:\n"
+        "            return False\n"
+        "        host = host[1:host.index(']')]\n"
+        "    elif host.count(':') == 1:\n"
+        "        host = host.rsplit(':', 1)[0]\n"
+    )
+    source = source.replace(old_host, new_host, 1)
+
+    old_pihole = (
+        '            try:\n'
+        '                req_data = json.loads(raw)\n'
+        '            except Exception:\n'
+        '                req_data = {}\n'
+        '            if not qwen_proxy.pihole_toggle_body_ok(req_data):\n'
+    )
+    new_pihole = (
+        '            try:\n'
+        '                req_data = json.loads(raw)\n'
+        '            except Exception:\n'
+        '                req_data = None\n'
+        '            if not qwen_proxy.pihole_toggle_body_ok(req_data):\n'
+    )
+    source = source.replace(old_pihole, new_pihole, 1)
+
+    old_widget_snap = "        latest = obj(obj(obj(storage_monitor.snapshot(60).get('activity')).get('recovery')).get('backup')).get('latest')\n"
+    new_widget_snap = (
+        "        _cs = getattr(storage_monitor, 'cached_snapshot', None)\n"
+        "        _snap = json.loads(_cs(3600, sections='recovery')) if callable(_cs) else storage_monitor.snapshot(60)\n"
+        "        latest = obj(obj(obj(_snap.get('activity')).get('recovery')).get('backup')).get('latest')\n"
+    )
+    source = source.replace(old_widget_snap, new_widget_snap, 1)
+
+    old_strata = (
+        "        _st = obj(_aim.snapshot().get('strata'))\n"
+        "        if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:\n"
+        "            pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or 'strata')\n"
+    )
+    new_strata = (
+        "        _ais = _aim.snapshot()\n"
+        "        for _ek in ('strata', 'coder'):\n"
+        "            _st = obj(_ais.get(_ek))\n"
+        "            if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:\n"
+        "                pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)\n"
+        "                break\n"
+    )
+    source = source.replace(old_strata, new_strata, 1)
+
+    source = source + '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source

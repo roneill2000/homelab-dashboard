@@ -251,6 +251,9 @@ def project_snapshot(data, sections):
         dst = out.setdefault('activity', {})
         dst['latest'] = act.get('latest')
         dst['recovery'] = act.get('recovery')
+        dst['nightly_source_available'] = act.get('nightly_source_available')
+        if 'nightly' not in wanted:
+            dst['nightly'] = _slim_nightly(act.get('nightly'))
     if 'nightly' in wanted and 'activity' not in wanted and isinstance(data.get('activity'), dict):
         act = data['activity']
         dst = out.setdefault('activity', {})
@@ -272,7 +275,6 @@ def snapshot(window=3600, sections=None):
         first = db.execute('SELECT MIN(ts) FROM samples').fetchone()[0]
         bucket = max(10, min(window, now-first if first else window) // 240)
         rows = db.execute('SELECT id, ts, read_bps, write_bps, used_pct, latency_ms FROM samples WHERE ts >= ? ORDER BY id, ts', (now-window,)).fetchall()
-        first = db.execute('SELECT MIN(ts) FROM samples').fetchone()[0]
         capacity=db.execute('SELECT id,ts,free_bytes,size_bytes FROM capacity_samples WHERE ts>=? ORDER BY id,ts',(now-300,)).fetchall()
     estimates={key:exhaustion_estimate([row[1:] for row in capacity if row[0]==key],now) for key, *_ in DISKS}
     histories = aggregate_history(rows, bucket)
@@ -316,6 +318,7 @@ def cached_snapshot(window=3600, max_age=12, sections=None):
     window = next((w for w in WINDOWS if w >= int(window)), WINDOWS[-1])  # a fixed set, so requests can't fan out
     sec_key = parse_sections(sections)
     now = time.time()
+    snap_to_project = None
     with _snap_lock:
         _wanted[window] = now
         hit = _snap.get(window)
@@ -327,11 +330,17 @@ def cached_snapshot(window=3600, max_age=12, sections=None):
                 cached_part = entry[2].get(sec_key)
                 if cached_part is not None:
                     return cached_part
-                part = json.dumps(project_snapshot(entry[1], sec_key)).encode('utf-8')
+                snap_to_project = (entry[0], entry[1])
+    if snap_to_project is not None:
+        stamp, snap_obj = snap_to_project
+        part = json.dumps(project_snapshot(snap_obj, sec_key)).encode('utf-8')
+        with _snap_lock:
+            entry = _snap_data.get(window)
+            if entry and entry[0] == stamp:
                 if len(entry[2]) >= _PARTS_CAP:
                     entry[2].clear()
                 entry[2][sec_key] = part
-                return part
+        return part
     data = snapshot(window)
     body = json.dumps(data).encode('utf-8')
     stamp = time.time()

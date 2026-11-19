@@ -77,6 +77,13 @@ class StorageCacheTests(unittest.TestCase):
             self.assertIn('recovery', rec_nightly['activity'])
             self.assertNotIn('history', rec_nightly['activity'])
 
+            rec_only = json.loads(sm.cached_snapshot(3600, sections='recovery'))
+            self.assertIn('recovery', rec_only['activity'])
+            self.assertEqual(rec_only['activity']['nightly']['status'], 'complete')
+            self.assertEqual(rec_only['activity']['nightly']['findings_count'], 2)
+            self.assertNotIn('groups', rec_only['activity']['nightly']['evidence'])
+            self.assertNotIn('findings', rec_only['activity']['nightly'])
+
             # All three section projections served from the single snapshot build.
             self.assertEqual(calls, [3600])
             # Repeat call hits the part cache by identity.

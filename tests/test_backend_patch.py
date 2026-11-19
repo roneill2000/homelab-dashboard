@@ -15,7 +15,7 @@ import qwen_proxy as real_qwen_proxy
 from backend_patch import (patch_widget_more, patch_widget_strata, patch_widget_dns, patch_widget_cloud, patch_backend,
                            patch_compression, patch_fonts, patch_hardening, patch_widget, patch_ai_live, patch_ai_queue,
                            patch_inline_safe, patch_jellyfin_auth, patch_speedtest_latest_completed, patch_speedtest_time,
-                           patch_gzip_json, patch_storage_sections)
+                           patch_gzip_json, patch_storage_sections, patch_audit_fixes)
 
 FIXTURE = '''
 import time
@@ -322,7 +322,7 @@ class HardeningTests(unittest.TestCase):
         req = self.serve()
         for host in ('192.168.0.2', '192.168.0.2:80', 'home.lan', 'homepage', 'localhost:8799', '127.0.0.1'):
             self.assertEqual(req('GET', '/', host)[0].status, 200, host)
-        for host in ('evil.example', 'attacker.com:80', '8.8.8.8', 'home.lan.evil.example'):
+        for host in ('evil.example', 'attacker.com:80', '8.8.8.8', 'home.lan.evil.example', '[abc', '[::1'):
             self.assertEqual(req('GET', '/', host)[0].status, 421, host)
             self.assertEqual(req('POST', '/api/action/x', host)[0].status, 421, host)
 
@@ -1045,6 +1045,72 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
             patch_gzip_json('class DashboardHandler(object):\n    pass\n')
         with self.assertRaises(ValueError):
             patch_storage_sections('class DashboardHandler(object):\n    pass\n')
+
+    def test_audit_fixes_woff2_skip_and_gzip_concurrency(self):
+        import gzip
+        patched = patch_audit_fixes(patch_storage_sections(patch_gzip_json(patch_compression(self.SRC))))
+        self.assertEqual(patch_audit_fixes(patched), patched)
+        ns = {}
+        exec(compile(patched, 'audit-fixes', 'exec'), ns)
+        # Concurrent _dashboard_gzip across >16 etags must never raise KeyError.
+        errors = []
+        def worker(i):
+            try:
+                for j in range(30):
+                    tag = f'"t{(i + j) % 24}"'
+                    out = ns['_dashboard_gzip'](b'x' * 2048, etag=tag)
+                    self.assertEqual(gzip.decompress(out), b'x' * 2048)
+            except Exception as exc:
+                errors.append(exc)
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+
+        # _dashboard_send must not gzip font/woff2 even when > 1024 bytes.
+        sent = {}
+        class Dummy(ns['DashboardHandler']):
+            def __init__(self):
+                self.headers = {'Accept-Encoding': 'gzip'}
+                self.wfile = io.BytesIO()
+                self._h = []
+            def send_response(self, code): sent['code'] = code
+            def send_header(self, k, v): self._h.append((k, v))
+            def end_headers(self): pass
+        d = Dummy()
+        d._dashboard_send(b'wOF2' * 500, 'font/woff2', 'public, max-age=31536000, immutable')
+        self.assertNotIn(('Content-Encoding', 'gzip'), d._h)
+        self.assertEqual(d.wfile.getvalue(), b'wOF2' * 500)
+
+    def test_widget_recognizes_strata_coder_and_uses_cached_recovery(self):
+        import sys
+        from unittest.mock import mock_open
+        ai = types.ModuleType('ai_monitor')
+        ai.snapshot = lambda: {
+            'desktop': {'online': True, 'last_success_at': 995, 'models': []},
+            'strata': {'online': True, 'last_success_at': 995, 'loaded': False},
+            'coder': {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'qwen3.8-coder'},
+        }
+        ai._pc_gpu = {'latest': None}
+        ai.pc_gpu_poll = lambda t: None
+        sm = types.ModuleType('storage_monitor')
+        cached_calls = []
+        sm.cached_snapshot = lambda w, sections=None: (
+            cached_calls.append((w, sections)) or
+            json.dumps({'activity': {'recovery': {'backup': {'latest': {'status': 'OK'}}}}}).encode()
+        )
+        sm.snapshot = lambda w: (_ for _ in ()).throw(AssertionError('uncached snapshot called'))
+        ns = {'BaseHTTPRequestHandler': object}
+        src = patch_audit_fixes(patch_widget_more(patch_widget_strata(patch_widget_dns(patch_widget(WidgetTests.SRC)))))
+        exec(compile(src, 'widget-coder', 'exec'), ns)
+        ns['TELEMETRY'].update({'updated_at': 990, 'services': {'router': True, 'last_success_at': 990}})
+        up = types.ModuleType('update_proxy'); up.status = lambda: None
+        with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), patch('builtins.open', mock_open(read_data='["router"]')):
+            s = ns['_dashboard_widget_summary'](now=1000)
+        self.assertEqual((s['pc']['state'], s['pc']['model']), ('model_loaded', 'qwen3.8-coder'))
+        self.assertEqual(cached_calls, [(3600, 'recovery')])
 
 
 if __name__ == '__main__':
