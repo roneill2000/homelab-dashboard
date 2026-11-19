@@ -1585,13 +1585,84 @@ def patch_network_map_rows(source):
     return ''.join(lines)
 
 
-def patch_gzip_json(source):
-    """Gzip every JSON response and index.html when the client sends Accept-Encoding: gzip.
-    Extends _dashboard_send to accept an optional status code and compress any non-empty JSON or HTML
-    payload regardless of size, then routes the core server's raw JSON replies (/api/telemetry, /api/widget,
-    /api/ai/live, /api/ai/queue, and POST action JSON replies) through _dashboard_send."""
-    marker = '# HOMELAB_GZIP_JSON_V1'
+STATIC_ASSETS_ROUTE = r'''        elif self.path.startswith("/static/app."):
+            import re, os
+            m = re.fullmatch(r"/static/app\.([a-f0-9]{12})\.(js|css)", self.path)
+            if not m:
+                self.send_error(404, "Not Found")
+                return
+            static_dir = os.environ.get("HOMELAB_STATIC_DIR", "/opt/homelab-dashboard/static")
+            fpath = os.path.join(static_dir, "app.%s.%s" % (m.group(1), m.group(2)))
+            if os.path.isfile(fpath):
+                with open(fpath, "rb") as f:
+                    body = f.read()
+                self._dashboard_send(body, "application/javascript; charset=utf-8" if m.group(2) == "js" else "text/css; charset=utf-8",
+                                     "public, max-age=31536000, immutable", _dashboard_etag(body))
+                return
+            self.send_error(404, "Not Found")
+            return
+'''
+
+
+def patch_static_assets(source):
+    """Serve the hashed build bundles (static/app.<hash>.js / .css) from /opt/homelab-dashboard/static/ with a
+    strict allowlist (anything else under /static/app. is a 404, traversal included) and immutable caching, so
+    repeat GET / transfers only the small telemetry HTML. Applied after patch_fonts (the fonts route keeps its
+    place ahead of the react bundles). Idempotent."""
+    marker = '# HOMELAB_STATIC_ASSETS_V1'
     if marker in source:
+        return source
+    target = '        elif self.path in ("/static/react.js", "/static/react-dom.js"):\n'
+    if source.count(target) != 1:
+        raise ValueError('static file route shape changed; static-assets patch not applied')
+    source = source.replace(target, marker + '\n' + STATIC_ASSETS_ROUTE + target, 1)
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
+# Gzip decision for _dashboard_send (Spec 1, Part C): the client must actually accept gzip (a bare substring
+# check misfires on 'gzip;q=0' and 'x-notgzip'), and the payload must be at least 256 bytes - tiny JSON gets
+# LARGER when gzipped (/api/downloads 13 to 33 B, /api/ai/queue 46 to 62 B).
+_GZIP_V2_BLOCK = (
+    "        _ae = self.headers.get('Accept-Encoding', '')\n"
+    "        _accepts_gzip = False\n"
+    "        for _part in _ae.split(','):\n"
+    "            _bits = [_b.strip() for _b in _part.split(';')]\n"
+    "            if _bits[0].lower() != 'gzip':\n"
+    "                continue\n"
+    "            _q = 1.0\n"
+    "            for _b in _bits[1:]:\n"
+    "                if _b.startswith('q='):\n"
+    "                    try:\n"
+    "                        _q = float(_b[2:])\n"
+    "                    except ValueError:\n"
+    "                        _q = 0.0\n"
+    "            if _q > 0:\n"
+    "                _accepts_gzip = True\n"
+    "        gz = _accepts_gzip and len(body) >= 256 and not content_type.startswith(('font/woff2', 'image/'))\n"
+)
+# What V1 (deployed before 19 Nov 2026) wrote: gzip every JSON/HTML payload, substring header check.
+_GZIP_V1_BLOCK = (
+    "        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
+    "not content_type.startswith(('font/woff2', 'image/')) and "
+    "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n"
+)
+
+def patch_gzip_json(source):
+    """Gzip JSON responses and index.html when the client accepts it and the payload is at least 256 bytes.
+    Extends _dashboard_send to accept an optional status code, then routes the core server's raw JSON replies
+    (/api/telemetry, /api/widget, /api/ai/live, /api/ai/queue, and POST action JSON replies) through it.
+    V2 (19 Nov 2026) replaces V1's gzip-everything with the 256-byte threshold and a real Accept-Encoding parse.
+    A live V1 source is upgraded in place."""
+    marker = '# HOMELAB_GZIP_JSON_V2'
+    if marker in source:
+        return source
+    if '# HOMELAB_GZIP_JSON_V1' in source:
+        if source.count(_GZIP_V1_BLOCK) != 1:
+            raise ValueError('v1 gzip expression drifted; gzip-json patch not applied')
+        source = source.replace(_GZIP_V1_BLOCK, _GZIP_V2_BLOCK, 1)
+        source = source.replace('# HOMELAB_GZIP_JSON_V1', marker, 1)
+        compile(source, '<dashboard>', 'exec')
         return source
     old_sig = '    def _dashboard_send(self, body, content_type, cache_control, etag=None):\n'
     old_gz = "        gz = 'gzip' in self.headers.get('Accept-Encoding', '') and len(body) > 1024\n"
@@ -1599,12 +1670,7 @@ def patch_gzip_json(source):
     if source.count(old_sig) != 1 or source.count(old_gz) != 1:
         raise ValueError('dashboard send helper shape changed; gzip-json patch not applied')
     new_sig = '    def _dashboard_send(self, body, content_type, cache_control, etag=None, status=200):\n'
-    new_gz = (
-        "        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
-        "not content_type.startswith(('font/woff2', 'image/')) and "
-        "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n"
-    )
-    source = source.replace(old_sig, new_sig, 1).replace(old_gz, new_gz, 1)
+    source = source.replace(old_sig, new_sig, 1).replace(old_gz, _GZIP_V2_BLOCK, 1)
     # Replace only the send_response(200) inside _dashboard_send
     idx = source.index(new_sig)
     end = source.find('\n    def ', idx + len(new_sig))
@@ -1814,5 +1880,26 @@ def patch_audit_fixes(source):
     source = source.replace(old_strata, new_strata, 1)
 
     source = source + '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
+def patch_http_hygiene(source):
+    """SPEC 2026-11-19 Part C: one gzip rule for every response the page serves. _dashboard_send now reuses the
+    qwen_proxy Accept-Encoding parser (gzip;q=0 is refused, not 'gzip in header') and the 256-byte threshold,
+    because gzipping smaller JSON/HTML bodies makes them LARGER (e.g. /api/downloads 13 B -> 33 B). Applied
+    after patch_gzip_json + patch_audit_fixes, which shape the line this replaces. Idempotent."""
+    marker = '# HOMELAB_HTTP_HYGIENE_V1'
+    if marker in source:
+        return source
+    old = ("        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
+           "not content_type.startswith(('font/woff2', 'image/')) and "
+           "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n")
+    new = ("        import qwen_proxy as _qp\n"
+           "        gz = _qp.accepts_gzip_header(self.headers.get('Accept-Encoding', '')) and "
+           "not content_type.startswith(('font/woff2', 'image/')) and len(body) >= 256\n")
+    if source.count(old) != 1:
+        raise ValueError('dashboard send gzip rule changed; http-hygiene patch not applied')
+    source = source.replace(old, new, 1) + '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source

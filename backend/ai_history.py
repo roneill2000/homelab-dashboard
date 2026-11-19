@@ -92,6 +92,9 @@ def median(xs):
 SESSION_GAP = 600       # requests to one model with no gap longer than this form one session (Ryan, 18 Nov 2026)
 SESSION_ITEMS = 15      # newest requests kept per session in the snapshot (the session's totals count all of them)
 SESSIONS_MAX = 12       # sessions sent to the page (newest first); it shows 8 and pages through the rest
+# Per-item fields AiHistoryPanel actually reads (19 Nov 2026 payload trim): everything else the panel
+# cannot show is dropped from the snapshot. The database keeps all columns; only the page payload shrinks.
+ITEM_KEYS = ('ts', 'ok', 'status', 'swap', 'swap_s', 'wall_s', 'prompt_n', 'prompt_tps', 'gen_n', 'gen_tps')
 
 
 def sessions_of(rows, gap=SESSION_GAP, items=SESSION_ITEMS, limit=SESSIONS_MAX):
@@ -111,15 +114,16 @@ def sessions_of(rows, gap=SESSION_GAP, items=SESSION_ITEMS, limit=SESSIONS_MAX):
                         failed=len(rs) - len(ok), gen_tps=median(r['gen_tps'] for r in ok),
                         prompt_max=max(reads) if reads else None, swaps=sum(1 for r in rs if r['swap'] and r['swap'] != 'loop'),
                         loops=sum(1 for r in rs if r['swap'] == 'loop'), wall_s=round(sum(r['wall_s'] or 0 for r in rs), 1),
-                        items=list(reversed(rs[-items:]))))
+                        items=[{k: r.get(k) for k in ITEM_KEYS} for r in reversed(rs[-items:])]))
     return out
 
 
 def snapshot(connect=connect, now=None):
+    # Trimmed on 19 Nov 2026 (Spec 1, Part D): no `daily` series and no `history_since` (the page shows neither),
+    # and per-request items carry only the fields AiHistoryPanel renders. `engines` keeps the 7-day summary.
     now = now or time.time()
     with connect() as db:
         rows = [dict(zip(COLS, r)) for r in db.execute(f'SELECT {",".join(COLS)} FROM ai_requests WHERE ts>=? ORDER BY ts', (now - 14 * 86400,))]
-        first = db.execute('SELECT MIN(ts) FROM ai_requests').fetchone()[0]
     week = [r for r in rows if r['ts'] >= now - 7 * 86400]
     engines = {}
     for e in sorted({r['engine'] for r in week}):
@@ -131,12 +135,4 @@ def snapshot(connect=connect, now=None):
                           prompt_tps=median(r['prompt_tps'] for r in ok if (r['prompt_n'] or 0) >= MIN_PROMPT),
                           ttfb_s=median(r['ttfb_s'] for r in ok), swaps=len(swaps), swap_s=median(swaps),
                           draft_pct=round(100 * sum(r['draft_ok'] or 0 for r in drafts) / sum(r['draft_n'] for r in drafts), 1) if drafts else None)
-    days = {}
-    for r in rows:
-        if not r['ok']:
-            continue
-        d = days.setdefault((time.strftime('%Y-%m-%d', time.localtime(r['ts'])), r['engine']), [])
-        d.append(r)
-    daily = [dict(date=d, engine=e, requests=len(rs), gen_tps=median(r['gen_tps'] for r in rs),
-                  prompt_tps=median(r['prompt_tps'] for r in rs if (r['prompt_n'] or 0) >= MIN_PROMPT)) for (d, e), rs in sorted(days.items())]
-    return dict(sessions=sessions_of([r for r in rows if r['ts'] >= now - 86400 * 2]), engines=engines, daily=daily, history_since=first, min_prompt=MIN_PROMPT)
+    return dict(sessions=sessions_of([r for r in rows if r['ts'] >= now - 86400 * 2]), engines=engines, min_prompt=MIN_PROMPT)

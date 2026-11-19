@@ -79,6 +79,13 @@ def start(connect):
     threading.Thread(target=loop, name='net-history', daemon=True).start()
 
 
+def _round_rate(v):
+    # 19 Nov 2026 (Spec 1, Part D): history rates are integers - a 5 s byte-counter sample has no sub-byte precision.
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+        return None
+    return int(round(v))
+
+
 def snapshot(connect, window, bucket, aggregate):
     totals = {}
     with connect() as db:
@@ -88,11 +95,17 @@ def snapshot(connect, window, bucket, aggregate):
             for key, rx, tx, n in db.execute('SELECT id, SUM(rx_bps), SUM(tx_bps), COUNT(*) FROM net_samples WHERE ts>=? GROUP BY id', (int(time.time()) - seconds,)):
                 totals.setdefault(key, {})[label] = dict(rx_bytes=(rx or 0) * 5 / 8, tx_bytes=(tx or 0) * 5 / 8, coverage=round(min(1, n * 5 / seconds), 2))
     hist = aggregate(rows, bucket, metrics=('rx_bps', 'tx_bps'))
+    for points in hist.values():
+        for point in points:
+            point['rx_bps'] = _round_rate(point.get('rx_bps'))
+            point['tx_bps'] = _round_rate(point.get('tx_bps'))
     with _lock:
         latest = {k: dict(v) for k, v in _latest.items()}
     out = []
     for key, name, *_ in HOSTS:
         item = latest.get(key, dict(id=key, name=name, online=False))
+        for field in ('rx_bps', 'tx_bps'):
+            item[field] = _round_rate(item.get(field))
         item['history'] = hist.get(key, [])
         item['totals'] = totals.get(key, {})
         out.append(item)

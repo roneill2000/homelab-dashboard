@@ -111,8 +111,8 @@ def collect():
             _previous.pop(key, None)
         used = fs.get('percent') if fs else None
         latest[key] = dict(id=key, name=name, host=host, device=device, mount=mount, description=description,
-                           online=disk is not None, sampled_at=now, read_bps=read, write_bps=write,
-                           latency_ms=latency, busy_pct=None, used_pct=used,
+                           online=disk is not None, sampled_at=now, read_bps=_round_rate(read), write_bps=_round_rate(write),
+                           latency_ms=_round2(latency), busy_pct=None, used_pct=_round2(used),
                            size_bytes=fs.get('size') if fs else None,
                            used_bytes=fs.get('used') if fs else None,
                            free_bytes=fs.get('free') if fs else None)
@@ -127,6 +127,20 @@ def collect():
     with _lock:
         _latest.clear()
         _latest.update(latest)
+
+def _round_rate(v):
+    # 19 Nov 2026 (Spec 1, Part D): 10 s counter samples have no sub-byte precision, so history and
+    # latest rates go out as integers (the #/network and storage payloads shrink without visible change).
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+        return None
+    return int(round(v))
+
+
+def _round2(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+        return None
+    return round(v, 2)
+
 
 def aggregate_history(rows, bucket, metrics=('read_bps', 'write_bps', 'used_pct', 'latency_ms')):
     """Average complete readings; explicit null points retain collection gaps."""
@@ -278,6 +292,12 @@ def snapshot(window=3600, sections=None):
         capacity=db.execute('SELECT id,ts,free_bytes,size_bytes FROM capacity_samples WHERE ts>=? ORDER BY id,ts',(now-300,)).fetchall()
     estimates={key:exhaustion_estimate([row[1:] for row in capacity if row[0]==key],now) for key, *_ in DISKS}
     histories = aggregate_history(rows, bucket)
+    for points in histories.values():
+        for point in points:
+            point['read_bps'] = _round_rate(point.get('read_bps'))
+            point['write_bps'] = _round_rate(point.get('write_bps'))
+            point['used_pct'] = _round2(point.get('used_pct'))
+            point['latency_ms'] = _round2(point.get('latency_ms'))
     for key, name, host, device, mount, desc in DISKS:
         latest.setdefault(key, dict(id=key, name=name, host=host, device=device, mount=mount, description=desc, online=False, sampled_at=None))
         latest[key]['exhaustion'] = estimates[key]

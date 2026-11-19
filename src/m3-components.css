@@ -274,7 +274,6 @@ body{margin:0;background:var(--md-sys-color-surface);color:var(--md-sys-color-on
 .m3-search-view__input{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;color:inherit;
   font:var(--md-sys-typescale-body-large-weight) var(--md-sys-typescale-body-large-size)/var(--md-sys-typescale-body-large-line-height) var(--md-sys-typescale-body-large-font)}
 .m3-search-view__input::placeholder{color:var(--md-sys-color-on-surface-variant)}
-.m3-search-view__results{flex:1;overflow-y:auto;border-top:1px solid var(--md-sys-color-outline)}
 /* ---------- Page layout helpers ---------- */
 .m3-page-header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;margin:8px 0 24px}
 .m3-page-header__title{margin:0;color:var(--md-sys-color-on-surface);font:var(--md-sys-typescale-headline-medium-weight) var(--md-sys-typescale-headline-medium-size)/var(--md-sys-typescale-headline-medium-line-height) var(--md-sys-typescale-headline-medium-font)}

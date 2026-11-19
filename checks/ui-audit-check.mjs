@@ -30,8 +30,11 @@ try{
   await p.close()});
 
  await test('gpu: an empty reading says Unavailable (no Invalid Date, no NaN)',async()=>{
-  const setup=async p=>p.route('**/api/storage*',async r=>{const res=await r.fetch();const d=await res.json();
+  const setup=async p=>{
+   p.route('**/api/ai/live*',r=>r.fulfill({json:{}}));  // pin the 2 s live feed too: the result must not depend on the PC
+   p.route('**/api/storage*',async r=>{const res=await r.fetch();const d=await res.json();
    d.pc_gpu={latest:{},history:[]};await r.fulfill({response:res,json:d})});
+  };
   const p=await open(1440,900,'#/ai/gpus',setup);
   const panel=p.locator('.gpu-section.pc-gpu');
   await expect(panel).toContainText('Unavailable',{timeout:8000});

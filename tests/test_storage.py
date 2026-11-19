@@ -16,6 +16,33 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(monitor.rates(a,b,100),(None,None,None))
         self.assertEqual(monitor.rates(None,b,10),(None,None,None))
 
+    def test_payload_rounding_helpers(self):
+        # Spec 1, Part D: history and latest rates go out as integers, percentages and ms to 2 decimals.
+        self.assertEqual(monitor._round_rate(1234.6), 1235)
+        self.assertEqual(monitor._round_rate(1234.4), 1234)
+        self.assertEqual(monitor._round_rate(0), 0)
+        self.assertIsNone(monitor._round_rate(None))
+        self.assertIsNone(monitor._round_rate(float('nan')))
+        self.assertIsNone(monitor._round_rate(True))
+        self.assertEqual(monitor._round2(12.344), 12.34)
+        self.assertEqual(monitor._round2(12.346), 12.35)
+        self.assertEqual(monitor._round2(100), 100)
+        self.assertIsNone(monitor._round2(None))
+        self.assertIsNone(monitor._round2(float('nan')))
+
+    def test_snapshot_rounds_history_and_latest(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(monitor, 'DB', folder + '/metrics.sqlite3'):
+            monitor.initialize()
+            now = int(time.time())
+            with monitor.connect() as db:
+                db.execute('INSERT INTO samples VALUES (?,?,?,?,?,?)', ('array', now, 100.6, 200.2, 60.123, 3.456))
+            result = monitor.snapshot(3600)
+            disk = next(d for d in result['disks'] if d['id'] == 'array')
+            # No live collector in this process: latest is the empty placeholder; the DB history is rounded.
+            self.assertEqual(len(disk['history']), 1)
+            point = disk['history'][0]
+            self.assertEqual((point['read_bps'], point['write_bps'], point['used_pct'], point['latency_ms']), (101, 200, 60.12, 3.46))
+
     def test_unknown_is_not_idle(self):
         self.assertEqual(monitor.rates({}, {}, 10), (None,None,None))
         a = dict(read_bytes_gauge=0,write_bytes_gauge=0)

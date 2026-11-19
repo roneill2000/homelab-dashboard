@@ -1,6 +1,7 @@
 """Local preview; all control actions are disabled."""
 import gzip
 import os
+import re
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import json
@@ -12,9 +13,19 @@ import sys
 sys.path.insert(0, str(BASE / 'backend'))
 (BASE / '.preview').mkdir(exist_ok=True)
 os.environ['HOMELAB_METRICS_DB'] = str(BASE / '.preview/metrics.sqlite3')
+import qwen_proxy
 import storage_monitor
 storage_monitor.activity_monitor.TELEMETRY = 'http://192.168.0.2/api/telemetry'
 storage_monitor.start()
+
+# Read-only GET routes the app polls, proxied to the live dashboard (SPEC 2026-11-19 Part C.3): previews then
+# work across all tabs with zero 404 banners. POST stays 405 for everything (do_POST below).
+LIVE_PROXY_PATHS = {'/api/fleet', '/api/updates', '/api/events', '/api/maintenance', '/api/qwen',
+                    '/api/ai/live', '/api/ai/queue', '/api/downloads', '/api/debrid', '/api/nightly-fine'}
+LIVE_BASE = 'http://192.168.0.2'
+FONT_NAME = re.compile(r'[a-z0-9-]+\.woff2')
+STATIC_APP = re.compile(r'app\.[a-f0-9]{12}\.(js|css)')
+
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -30,17 +41,34 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 body = storage_monitor.cached_snapshot(window, sections=sections)
                 content_type = 'application/json'
+            elif path.path in LIVE_PROXY_PATHS:
+                with urllib.request.urlopen(LIVE_BASE + path.path + ('?' + path.query if path.query else ''), timeout=15) as response:
+                    body = response.read(1048576)
+                    content_type = response.headers.get('Content-Type') or 'application/json'
+            elif path.path.startswith('/api/media/poster/'):
+                with urllib.request.urlopen(LIVE_BASE + path.path, timeout=15) as response:
+                    body = response.read(1048576)
+                    content_type = response.headers.get('Content-Type') or 'image/jpeg'
             elif path.path.startswith('/static/fonts/'):
                 fname = path.path[len('/static/fonts/'):]
                 fpath = BASE / 'fonts' / fname
-                if fpath.is_file():
+                if FONT_NAME.fullmatch(fname) and fpath.is_file():
                     body = fpath.read_bytes()
                     content_type = 'font/woff2'
                 else:
                     self.send_error(404)
                     return
+            elif path.path.startswith('/static/app.'):
+                name = path.path[len('/static/app.'):]
+                fpath = BASE / 'static' / ('app.' + name)
+                if STATIC_APP.fullmatch('app.' + name) and fpath.is_file():
+                    body = fpath.read_bytes()
+                    content_type = 'application/javascript; charset=utf-8' if name.endswith('.js') else 'text/css; charset=utf-8'
+                else:
+                    self.send_error(404)
+                    return
             elif path.path in ('/api/telemetry', '/api/widget', '/static/react.js', '/static/react-dom.js', '/icon.svg', '/manifest.json'):
-                with urllib.request.urlopen('http://192.168.0.2' + path.path, timeout=10) as response:
+                with urllib.request.urlopen(LIVE_BASE + path.path, timeout=10) as response:
                     body = response.read()
                     content_type = response.headers.get('Content-Type')
             elif path.path == '/':
@@ -50,8 +78,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             ct = content_type or ''
-            gz = ('gzip' in self.headers.get('Accept-Encoding', '').lower()
-                  and len(body) > 0 and ('json' in ct or 'text/html' in ct))
+            # Same rule as the live server: gzip only from 256 B (smaller bodies grow) and only when the client
+            # names gzip with a quality above zero (gzip;q=0 is refused).
+            gz = qwen_proxy.accepts_gzip_header(self.headers.get('Accept-Encoding', '')) and len(body) >= 256 and \
+                ('json' in ct or 'text/html' in ct or ct.startswith('application/javascript') or ct.startswith('text/css'))
             if gz:
                 body = gzip.compress(body, compresslevel=6, mtime=0)
             self.send_response(200)

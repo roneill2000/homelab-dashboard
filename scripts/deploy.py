@@ -1,12 +1,27 @@
 """Deploy via Proxmox SSH. Existing credentials never leave LXC 104."""
 from pathlib import Path
 import json
+import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent  # repo root (this script lives in scripts/)
 BACKEND = ROOT / 'backend'
+
+# The modules homelab-gpu-broker.service loads (systemd/homelab-gpu-broker.service). A deploy that
+# changes none of them must not restart the broker: the restart kills every active pi/Pocket/Open WebUI
+# stream and resets the GPU session queue (zero-disruption deploys, SPEC 2026-11-19 Part A).
+BROKER_MODULES = ('gpu_broker.py', 'ai_monitor.py', 'ai_history.py', 'pc_net.py')
+
+
+def needs_broker_restart(before_hashes, after_hashes):
+    """Pure change-detection for the broker restart: True when any broker module's staged hash differs from
+    the on-disk hash, or the file did not exist yet. Keys are module names (BROKER_MODULES); None means absent."""
+    for name, staged in after_hashes.items():
+        if before_hashes.get(name) != staged:
+            return True
+    return False
 REMOTE = r"""
-import ast, base64, datetime, hashlib, json, os, pathlib, shutil, subprocess, time, urllib.request
+import ast, base64, datetime, hashlib, json, os, pathlib, re, shutil, subprocess, time, urllib.request
 payload = json.loads(PAYLOAD)
 backend = pathlib.Path('/usr/local/bin/homelab-dashboard.py')
 source = backend.read_text(encoding='utf-8')
@@ -61,6 +76,7 @@ updated = patch_namespace['patch_pihole_vip'](updated)
 updated = patch_namespace['patch_m3_brand'](updated)
 updated = patch_namespace['patch_compression'](updated)
 updated = patch_namespace['patch_fonts'](updated)
+updated = patch_namespace['patch_static_assets'](updated)
 updated = patch_namespace['patch_inline_safe'](updated)
 updated = patch_namespace['patch_hardening'](updated)
 updated = patch_namespace['patch_widget'](updated)
@@ -79,6 +95,7 @@ updated = patch_namespace['patch_network_map_rows'](updated)
 updated = patch_namespace['patch_gzip_json'](updated)
 updated = patch_namespace['patch_storage_sections'](updated)
 updated = patch_namespace['patch_audit_fixes'](updated)
+updated = patch_namespace['patch_http_hygiene'](updated)
 compile(updated, str(backend), 'exec')
 compile(payload['storage_monitor.py'], 'storage_monitor.py', 'exec')
 compile(payload['activity_monitor.py'], 'activity_monitor.py', 'exec')
@@ -116,13 +133,36 @@ for target, content in targets.items():
 (backup/'manifest.json').write_text(json.dumps(manifest))
 if hashlib.sha256(backend.read_bytes()).hexdigest() != original_sha:
     raise RuntimeError('Backend changed during staging; no files installed')
+# Broker restart decision (SPEC 2026-11-19 Part A): only restart homelab-gpu-broker when one of the modules
+# it loads changed or is new; a CSS/JS/dashboard-only deploy must not kill active model sessions.
+broker_targets = {'gpu_broker.py': '/usr/local/bin/gpu_broker.py', 'ai_monitor.py': '/usr/local/bin/ai_monitor.py', 'ai_history.py': '/usr/local/bin/ai_history.py', 'pc_net.py': '/usr/local/bin/pc_net.py'}
+def _disk_sha(path):
+    try:
+        return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+before_hashes = {name: _disk_sha(target) for name, target in broker_targets.items()}
+after_hashes = {name: hashlib.sha256(payload[name].encode('utf-8')).hexdigest() for name in broker_targets}
+broker_restart = any(before_hashes.get(name) != digest for name, digest in after_hashes.items())
+static_dir = pathlib.Path('/opt/homelab-dashboard/static')
+static_dir.mkdir(parents=True, exist_ok=True)
+keep = set()
+for name, content in payload.get('static_assets', {}).items():
+    if not re.fullmatch(r'app\.[a-f0-9]{12}\.(js|css)', name):
+        continue
+    keep.add(name)
+    fp = static_dir / name
+    fp.write_text(content)
+    os.chmod(fp, 0o644)
 try:
     for target in targets:
         p = pathlib.Path(target)
         os.replace(p.with_name(p.name+'.new'), p)
     subprocess.run(['systemctl','restart','homelab-dashboard'], check=True)
-    # The GPU broker (systemd/homelab-gpu-broker.service) shares ai_monitor; restart it only where it is installed.
-    subprocess.run(['systemctl','try-restart','homelab-gpu-broker'], check=False)
+    # The GPU broker (systemd/homelab-gpu-broker.service) shares ai_monitor; restart it only where it is installed
+    # AND only when one of its modules changed (see broker_restart above).
+    if broker_restart:
+        subprocess.run(['systemctl','try-restart','homelab-gpu-broker'], check=False)
     for attempt in range(25):
         try:
             with urllib.request.urlopen('http://127.0.0.1/api/storage', timeout=2) as response:
@@ -132,13 +172,17 @@ try:
         except Exception:
             if attempt == 24: raise
             time.sleep(1)
+    # Stale hashed bundles go only after the new ones are in place and the service is healthy (Part B).
+    for old in static_dir.glob('app.*'):
+        if old.name not in keep:
+            old.unlink()
 except Exception:
     for target, existed in manifest.items():
         if existed: shutil.copy2(backup/pathlib.Path(target).name, target)
         else: pathlib.Path(target).unlink(missing_ok=True)
     subprocess.run(['systemctl','restart','homelab-dashboard'], check=True)
     raise RuntimeError('Deployment failed; previous files restored') from None
-print(json.dumps({'backup':str(backup),'status':'healthy','backend_sha256':hashlib.sha256(backend.read_bytes()).hexdigest()}))
+print(json.dumps({'backup':str(backup),'status':'healthy','broker_restarted':broker_restart,'backend_sha256':hashlib.sha256(backend.read_bytes()).hexdigest()}))
 """
 
 
@@ -173,6 +217,13 @@ if __name__ == '__main__':
     }
     data = {name:((BACKEND if name.endswith('.py') else ROOT)/name).read_text(encoding='utf-8') for name in ('index.html','catalog.json','storage_monitor.py','activity_monitor.py','log_monitor.py','backend_patch.py','qwen_proxy.py','update_proxy.py','pc_net.py','gpu_monitor.py','energy_monitor.py','maintenance.py','ai_history.py','net_monitor.py','ai_monitor.py','gpu_broker.py','download_proxy.py')}
     data['fonts'] = fonts_payload
+    static_payload = {}
+    static_folder = ROOT / 'static'
+    if static_folder.is_dir():
+        for p in static_folder.glob('app.*'):
+            if re.fullmatch(r'app\.[a-f0-9]{12}\.(js|css)', p.name):
+                static_payload[p.name] = p.read_text(encoding='utf-8')
+    data['static_assets'] = static_payload
     script = REMOTE.replace('json.loads(PAYLOAD)', 'json.loads('+repr(json.dumps(data))+')')
     subprocess.run(['ssh','-o','BatchMode=yes','root@192.168.0.3','pct','exec','104','--','python3','-'], input=script, text=True, check=True)
     push_to_n100()

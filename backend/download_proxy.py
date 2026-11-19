@@ -2861,6 +2861,7 @@ def handle(handler, post=False):
         try:
             kind, body = poster(m.group(1))
             handler.send_response(200); handler.send_header('Content-Type', kind)
+            handler.send_header('X-Content-Type-Options', 'nosniff'); handler.send_header('X-Frame-Options', 'DENY')  # SPEC 2026-11-19 Part C
             handler.send_header('Cache-Control', 'private, max-age=86400'); handler.send_header('Content-Length', str(len(body)))
             handler.end_headers(); handler.wfile.write(body)
         except Exception:

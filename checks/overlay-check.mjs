@@ -47,7 +47,7 @@ try{
   await expect(chat.getByRole('heading',{name:'Qwen3.8 Flash'})).toHaveCount(1,{timeout:8000});
   const row=chat.locator('.ai-model').filter({has:p.getByRole('heading',{name:'Qwen3.8 Flash'})});
   const link=row.getByRole('link',{name:/Open chat/});
-  if(await link.count())expect(await link.getAttribute('href')).toBe('http://192.168.0.16:3000/?model=qwen3.8-flash-next-iq3_xxs');
+  if(await link.count())expect(await link.getAttribute('href')).toBe('https://ai.lan/?model=qwen3.8-flash-next-iq3_xxs');  // catalog URL via serviceUrl() (19 Nov 2026)
   await expect(p.getByRole('group',{name:'GPU engine'})).toHaveCount(0);
   await expect(chat.getByRole('link',{name:/^Strata/})).toHaveCount(0);await p.close()});  // one chat app: Open WebUI
 

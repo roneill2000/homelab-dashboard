@@ -8,6 +8,8 @@ const URL = process.env.DASHBOARD_URL || 'http://127.0.0.1:8799/';
 const label = process.argv[2] || 'now';
 const only = process.argv.slice(3);
 const VIEWS = ['Overview', 'All services', 'Local AI', 'Media & downloads', 'Network & DNS', 'Hosts & containers', 'Storage', 'Operations'];
+// Sub-tabs captured after the parent view (direct PageTabs clicks - no legacy #/infra or #/updates routes, 19 Nov 2026).
+const SUBTABS = {'Local AI': ['GPUs', 'History'], 'Hosts & containers': ['Updates'], 'Operations': ['Energy', 'Logs & review', 'Timeline']};
 const WIDTHS = [[412, 915, true], [768, 1024, true], [1440, 900, false]];
 const dir = `.preview/shots/${label}`; mkdirSync(dir, { recursive: true });
 const slug = s => s.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '');
@@ -36,6 +38,11 @@ for (const [w, h, mobile] of WIDTHS) for (const theme of ['dark', 'light']) {
     await page.locator('nav').getByRole('button', { name }).filter({ visible: true }).first().click({ timeout: 5000 }).catch(e => console.log('NAV FAIL', w, theme, view, e.message.split('\n')[0]));
     await page.waitForTimeout(700); await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: `${dir}/${w}-${theme}-${slug(view)}.png`, fullPage: true });
+    for (const tab of (SUBTABS[view] || [])) {
+      await page.getByRole('tab', { name: tab, exact: true }).first().click({ timeout: 5000 }).catch(e => console.log('TAB FAIL', w, theme, view, tab, e.message.split('\n')[0]));
+      await page.waitForTimeout(700); await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: `${dir}/${w}-${theme}-${slug(view)}-${slug(tab)}.png`, fullPage: true });
+    }
   }
   await page.close();
 }

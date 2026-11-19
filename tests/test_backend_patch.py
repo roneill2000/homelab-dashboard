@@ -962,6 +962,9 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
         '            self.send_header("Cache-Control", "no-store")\n'
         '            self.end_headers()\n'
         '            self.wfile.write(payload)\n'
+        '        if self.path == "/api/big":\n'
+        '            self._dashboard_send(json.dumps({"pad": "x" * 300}).encode("utf-8"), "application/json", "no-store")\n'
+        '            return\n'
         '        elif self.path in ("/static/react.js", "/static/react-dom.js"):\n'
         '            if True:\n'
         '                body = b"var x=1;" * 300\n'
@@ -996,32 +999,57 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
             return r, r.read()
         return get
 
-    def test_gzip_every_json_and_index_html(self):
+    def test_gzip_threshold_and_accept_encoding_parse(self):
         import gzip
         get = self.serve()
+        # Small payloads (< 256 B) stay raw: gzipped they would be LARGER (Spec 1, Part C).
         for path in ('/', '/api/telemetry', '/api/widget', '/api/storage?window=3600'):
             r, body = get(path, **{'Accept-Encoding': 'gzip, deflate'})
             self.assertEqual(r.status, 200, path)
-            self.assertEqual(r.getheader('Content-Encoding'), 'gzip', path)
-            self.assertEqual(r.getheader('Vary'), 'Accept-Encoding', path)
-            raw = gzip.decompress(body)
+            self.assertIsNone(r.getheader('Content-Encoding'), path)
             if path == '/':
-                self.assertEqual(raw.decode(), '<html><body>hi</body></html>')
+                self.assertEqual(body.decode(), '<html><body>hi</body></html>')
             else:
-                self.assertIsInstance(json.loads(raw), dict)
-            # Without Accept-Encoding: gzip -> uncompressed
-            r2, body2 = get(path)
-            self.assertEqual(r2.status, 200, path)
-            self.assertIsNone(r2.getheader('Content-Encoding'), path)
-            self.assertEqual(body2, raw)
+                self.assertIsInstance(json.loads(body), dict)
+        # A >= 256 B payload is gzipped when the client accepts gzip.
+        r, body = get('/api/big', **{'Accept-Encoding': 'gzip, deflate'})
+        self.assertEqual(r.getheader('Content-Encoding'), 'gzip')
+        self.assertEqual(json.loads(gzip.decompress(body)), {'pad': 'x' * 300})
+        # A fractional q-value still counts as accepting.
+        r, body = get('/api/big', **{'Accept-Encoding': 'br, gzip;q=0.5, deflate'})
+        self.assertEqual(r.getheader('Content-Encoding'), 'gzip')
+        # gzip;q=0 (and q=0.0) must be refused: no Content-Encoding, raw body.
+        for ae in ('gzip;q=0', 'gzip;q=0.0', 'br;q=1, gzip;q=0'):
+            r, body = get('/api/big', **{'Accept-Encoding': ae})
+            self.assertIsNone(r.getheader('Content-Encoding'), ae)
+            self.assertEqual(json.loads(body), {'pad': 'x' * 300})
+        # Without Accept-Encoding at all -> uncompressed.
+        r, body = get('/api/big')
+        self.assertIsNone(r.getheader('Content-Encoding'))
+        self.assertEqual(json.loads(body), {'pad': 'x' * 300})
+
+    def test_v1_source_is_upgraded_to_v2_in_place(self):
+        import backend_patch
+        v1 = patch_gzip_json(patch_compression(self.SRC))
+        self.assertIn('# HOMELAB_GZIP_JSON_V2', v1)
+        self.assertNotIn(backend_patch._GZIP_V1_BLOCK, v1)
+        # Simulate a live source still running V1: swap the expression and marker back.
+        v1_live = v1.replace(backend_patch._GZIP_V2_BLOCK, backend_patch._GZIP_V1_BLOCK, 1) \
+                    .replace('# HOMELAB_GZIP_JSON_V2', '# HOMELAB_GZIP_JSON_V1', 1)
+        self.assertIn('# HOMELAB_GZIP_JSON_V1', v1_live)
+        upgraded = patch_gzip_json(v1_live)
+        self.assertIn('# HOMELAB_GZIP_JSON_V2', upgraded)
+        self.assertIn(backend_patch._GZIP_V2_BLOCK, upgraded)
+        self.assertEqual(patch_gzip_json(upgraded), upgraded)  # idempotent after the upgrade
 
     def test_storage_sections_route(self):
         import gzip
         get = self.serve()
+        # Small response: raw even with Accept-Encoding: gzip (below the 256-byte floor, Spec 1, Part C).
         r, body = get('/api/storage?window=3600&sections=summary', **{'Accept-Encoding': 'gzip'})
         self.assertEqual(r.status, 200)
-        self.assertEqual(r.getheader('Content-Encoding'), 'gzip')
-        self.assertEqual(json.loads(gzip.decompress(body)), {'window': 3600, 'sections': ['summary']})
+        self.assertIsNone(r.getheader('Content-Encoding'))
+        self.assertEqual(json.loads(body), {'window': 3600, 'sections': ['summary']})
         r2, body2 = get('/api/storage?window=3600&sections=disks,ai')
         self.assertEqual(json.loads(body2), {'window': 3600, 'sections': ['ai', 'disks']})
         r3, _ = get('/api/storage?window=3600&sections=bogus')
@@ -1035,10 +1063,32 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
                                   send_response=lambda c: None,
                                   send_header=lambda k, v: headers_sent.append((k, v)),
                                   end_headers=lambda: None)
-        real_qwen_proxy.send_json(h, 200, {'hello': 'world'})
+        big = {'hello': 'world', 'pad': 'x' * 300}  # >= 256 B: gzipped
+        real_qwen_proxy.send_json(h, 200, big)
         self.assertIn(('Content-Encoding', 'gzip'), headers_sent)
         self.assertIn(('Vary', 'Accept-Encoding'), headers_sent)
-        self.assertEqual(json.loads(gzip.decompress(out.getvalue())), {'hello': 'world'})
+        self.assertEqual(json.loads(gzip.decompress(out.getvalue())), big)
+        # Tiny JSON (18 B) grows when gzipped, so it goes out raw with the same security headers (Spec 1, Part C).
+        headers_sent = []
+        out = io.BytesIO()
+        h = types.SimpleNamespace(headers={'Accept-Encoding': 'gzip'}, wfile=out,
+                                  send_response=lambda c: None,
+                                  send_header=lambda k, v: headers_sent.append((k, v)),
+                                  end_headers=lambda: None)
+        real_qwen_proxy.send_json(h, 200, {'hello': 'world'})
+        self.assertNotIn(('Content-Encoding', 'gzip'), headers_sent)
+        self.assertIn(('X-Content-Type-Options', 'nosniff'), headers_sent)
+        self.assertIn(('X-Frame-Options', 'DENY'), headers_sent)
+        self.assertEqual(json.loads(out.getvalue()), {'hello': 'world'})
+        # gzip;q=0 is refused even for a big payload.
+        headers_sent = []
+        out = io.BytesIO()
+        h = types.SimpleNamespace(headers={'Accept-Encoding': 'gzip;q=0'}, wfile=out,
+                                  send_response=lambda c: None,
+                                  send_header=lambda k, v: headers_sent.append((k, v)),
+                                  end_headers=lambda: None)
+        real_qwen_proxy.send_json(h, 200, big)
+        self.assertNotIn(('Content-Encoding', 'gzip'), headers_sent)
 
     def test_patches_refuse_drifted_source(self):
         with self.assertRaises(ValueError):

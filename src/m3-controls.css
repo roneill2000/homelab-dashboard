@@ -35,7 +35,7 @@
 }
 .ai-model .secondary-button{align-self:flex-start;margin-top:auto;min-height:44px}
 @media(max-width:760px){
-  .ai-model .secondary-button,.ai-local-model .secondary-button{width:100%;justify-content:center}
+  .ai-model .secondary-button{width:100%;justify-content:center}
   .local-ai-section .section-heading .text-button{min-height:44px}
 }
 .issue-chip{display:inline-flex;align-items:center;font-weight:550;cursor:pointer}
@@ -302,10 +302,6 @@ html.m3-scroll-locked body{overscroll-behavior:none}
 .chart-legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 8px;color:var(--md-sys-color-on-surface-variant);font:var(--md-sys-typescale-label-medium-weight) var(--md-sys-typescale-label-medium-size)/var(--md-sys-typescale-label-medium-line-height) var(--md-sys-typescale-label-medium-font)}
 .chart-legend span{display:inline-flex;align-items:center;gap:8px}
 .chart-legend i{width:16px;height:4px;border-radius:2px;display:inline-block}
-/* Nightly review: coverage caveat sits under the result, neutral tone (missing logs are unknown, not a problem). */
-.ov-status__note{display:flex;gap:8px;align-items:flex-start;margin:0 8px 4px;color:var(--md-sys-color-on-surface-variant);font:var(--md-sys-typescale-body-small-weight) var(--md-sys-typescale-body-small-size)/var(--md-sys-typescale-body-small-line-height) var(--md-sys-typescale-body-small-font)}
-.ov-status__note .material-symbols-rounded,.ov-status__note svg{flex-shrink:0;margin-top:1px}
-.ov-status__note b{color:var(--md-sys-color-on-surface);font-weight:500}
 /* Manual-update exception: a route to where the update is done. */
 .update-detail__link{display:flex;width:fit-content;align-items:center;gap:4px;margin-top:4px;color:var(--md-sys-color-primary);font-weight:500;min-height:32px}
 /* What changed filter: always its own row under the description, every label whole, nothing scrolls. Phones get a
@@ -548,7 +544,7 @@ details[open]>summary:not(:has(.material-symbols-rounded))::after{transform:rota
 
 /* 16 Nov UI audit: phone touch targets (48 px), wrapping strips, chat-history fade, Markdown tables and code, energy axis */
 @media (max-width:599px){
-  .m3-segment,.section-jump{min-height:48px;height:auto}
+  .m3-segment{min-height:48px;height:auto}
   .dl-row--result .m3-btn,.m3-dialog__actions .m3-btn{min-width:48px}
   details>summary{min-height:48px;box-sizing:border-box}
   .qwen-homelab,button.dl-filter,button.m3-chip{position:relative}

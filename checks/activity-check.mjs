@@ -14,7 +14,7 @@ await go('media');
 const readings=p.locator('.activity-readings');
 await expect(readings.locator('div').filter({has:p.getByText('SABnzbd',{exact:true})})).toContainText('—');
 await expect(readings.locator('div').filter({has:p.getByText('Debrid',{exact:true})})).toContainText('0MB/s');
-await go('infra');
+await go('ops/backups'); // direct sub-tab route, not the legacy #/infra redirect
 const backup=p.locator('.recovery-card').filter({hasText:'Proxmox backup jobs'});
 const parity=p.locator('.recovery-card').filter({hasText:'Unraid parity'});
 await expect(backup.locator('.badge')).toHaveText('Check job');await expect(backup).toContainText('24 h ago');

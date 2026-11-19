@@ -263,7 +263,6 @@
 :root[data-theme=light] .ov-status--bad{background:var(--md-sys-color-tertiary-fixed);color:var(--md-sys-color-on-tertiary-fixed)}
 .ov-status__head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 8px}
 .ov-status__head h3{margin:0;font:var(--md-sys-typescale-title-medium-weight) var(--md-sys-typescale-title-medium-size)/var(--md-sys-typescale-title-medium-line-height) var(--md-sys-typescale-title-medium-font)}
-.ov-status__body{margin:8px 8px 4px;color:var(--md-sys-color-on-surface-variant);font:var(--md-sys-typescale-body-medium-weight) var(--md-sys-typescale-body-medium-size)/var(--md-sys-typescale-body-medium-line-height) var(--md-sys-typescale-body-medium-font)}
 .ov-status .m3-list{padding:4px 0}
 .ov-status .m3-list-item{min-height:56px;padding:8px}
 .ov-status .m3-list-item.is-ok>.material-symbols-rounded{color:var(--md-custom-green)}
@@ -587,14 +586,6 @@ h2 .count,h3 .count,.section-heading .count{border:0;background:none;padding:0 0
 .summary-tile strong{font:500 var(--md-sys-typescale-headline-small-size)/var(--md-sys-typescale-headline-small-line-height) var(--md-ref-typeface-brand)}
 .summary-tile small{color:var(--md-sys-color-on-surface-variant);font-size:var(--md-sys-typescale-body-small-size)}
 @media (max-width:599px){.page-summary{padding:16px;margin-bottom:24px}}
-.infra-summary{display:grid;gap:16px;margin:0 0 16px;align-items:stretch}
-@media (min-width:840px){.infra-summary{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
-.infra-summary>*{margin:0}
-.section-jumps{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 32px}
-.section-jump{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px 0 12px;border:1px solid var(--md-sys-color-outline-variant);border-radius:var(--md-sys-shape-corner-small);
-  background:transparent;color:var(--md-sys-color-on-surface-variant);cursor:pointer;font:var(--md-sys-typescale-label-large-weight) var(--md-sys-typescale-label-large-size)/1 var(--md-sys-typescale-label-large-font)}
-.section-jump .material-symbols-rounded{color:var(--md-sys-color-primary)}
-.section-jump:hover{background:color-mix(in srgb,var(--md-sys-color-on-surface) 8%,transparent)}
 .section-jump:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:2px}
 .infra-section{scroll-margin-top:88px;margin:0 0 16px}
 .infra-section:focus{outline:none}
@@ -661,7 +652,6 @@ button.disk-row:focus-visible{outline:2px solid var(--md-sys-color-primary);outl
 /* Infrastructure: summaries keep their natural height; local backup, off-site backup and parity share one group
    (three across from 1200px), restore evidence directly beneath. Recovery cards stretch to equal heights with
    footers pinned to the bottom. */
-.infra-summary{align-items:start}
 .recovery-section .two-grid{align-items:stretch}
 .recovery-section .two-grid>.recovery-card{display:flex;flex-direction:column}
 .recovery-card>.host-footer{margin-top:auto}

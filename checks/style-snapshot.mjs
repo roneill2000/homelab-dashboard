@@ -24,7 +24,9 @@ if (process.argv[2] === '--diff') {
 const out = process.argv[2] || '.preview/styles.json';
 const FIX = '.preview/style-fixtures.json';
 const fixtures = existsSync(FIX) ? JSON.parse(readFileSync(FIX, 'utf8')) : {};
-const VIEWS = ['overview', 'services', 'ai', 'media', 'network', 'fleet', 'storage', 'infra', 'updates'];
+// Direct sub-tab routes: the legacy #/infra and #/updates redirects are gone from the coverage list (19 Nov 2026).
+const VIEWS = ['overview', 'services', 'ai', 'ai/gpus', 'ai/history', 'media', 'network', 'fleet', 'fleet/updates', 'storage',
+  'ops/backups', 'ops/energy', 'ops/logs', 'ops/timeline'];
 const browser = await chromium.launch();
 const result = {};
 for (const [w, h] of [[412, 915], [1000, 800], [1440, 900]]) for (const theme of ['dark', 'light']) {

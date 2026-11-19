@@ -74,6 +74,28 @@ class AiHistoryTests(unittest.TestCase):
             h.record(dict(ts=later, engine='llama', ok=1), connect, later)  # retention prunes the old rows
             self.assertEqual(connect().execute('SELECT COUNT(*) FROM ai_requests').fetchone()[0], 1)
 
+    def test_snapshot_trims_daily_history_since_and_item_fields(self):
+        # Spec 1, Part D: the page shows neither the daily series nor history_since, and each request row
+        # carries only the fields AiHistoryPanel renders. The DB keeps every column; only the payload shrinks.
+        with tempfile.TemporaryDirectory() as folder:
+            connect = lambda: sqlite3.connect(Path(folder) / 'm.db')
+            h.initialize(connect)
+            now = 1_800_000_000
+            h.record(dict(ts=now - 60, engine='strata', model='swift', ok=1, status=200, swap='unload-llama+load-strata',
+                          swap_s=40.0, ttfb_s=14.0, wall_s=20, prompt_n=2857, cache_n=0, prompt_tps=210.0, gen_n=165,
+                          gen_tps=60.0, draft_n=100, draft_ok=80, client='192.168.0.21', queued_s=3.5), connect, now)
+            s = h.snapshot(connect, now)
+            self.assertNotIn('daily', s)
+            self.assertNotIn('history_since', s)
+            self.assertEqual(set(s), {'sessions', 'engines', 'min_prompt'})
+            item = s['sessions'][0]['items'][0]
+            self.assertEqual(set(item), set(h.ITEM_KEYS))
+            self.assertEqual((item['ts'], item['swap_s'], item['prompt_tps']), (now - 60, 40.0, 210.0))
+            for gone in ('engine', 'model', 'cache_n', 'draft_n', 'draft_ok', 'client', 'queued_s', 'ttfb_s'):
+                self.assertNotIn(gone, item)
+            # The engine summary still uses the full columns it needs (drafts, ttfb).
+            self.assertEqual((s['engines']['strata']['draft_pct'], s['engines']['strata']['ttfb_s']), (80.0, 14.0))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -38,19 +38,43 @@ ACTION_BODY_CAPS={
 }
 
 
+def accepts_gzip_header(ae):
+    """True when the Accept-Encoding list names gzip with a quality above zero. Handles comma-separated
+    encodings, rejects gzip;q=0 / gzip;q=0.0 and a malformed q, and ignores unrelated encodings (the old
+    substring check answered True for 'x-notgzip')."""
+    for part in str(ae or '').split(','):
+        params = [p.strip() for p in part.split(';')]
+        if not params or params[0].lower() != 'gzip':
+            continue
+        quality = 1.0
+        for param in params[1:]:
+            if param.startswith('q='):
+                try:
+                    quality = float(param[2:])
+                except ValueError:
+                    return False
+        if quality > 0:
+            return True
+    return False
+
+
 def accepts_gzip(handler):
     hdrs = getattr(handler, 'headers', None) or {}
     ae = hdrs.get('Accept-Encoding', '') or hdrs.get('accept-encoding', '')
-    return 'gzip' in str(ae).lower()
+    return accepts_gzip_header(ae)
 
 
 def send_json(handler, code, data, cache_control='no-store'):
     raw = bytes(data) if isinstance(data, (bytes, bytearray)) else json.dumps(data).encode('utf-8')
-    gz = accepts_gzip(handler) and len(raw) > 0
+    # 256-byte floor (SPEC 2026-11-19 Part C): below it gzip makes tiny JSON larger (13 B -> 33 B).
+    gz = accepts_gzip(handler) and len(raw) >= 256
     if gz:
         raw = gzip.compress(raw, compresslevel=6, mtime=0)
     handler.send_response(code)
     handler.send_header('Content-Type', 'application/json')
+    # Security headers on every proxy reply, not just the page (SPEC 2026-11-19 Part C).
+    handler.send_header('X-Content-Type-Options', 'nosniff')
+    handler.send_header('X-Frame-Options', 'DENY')
     if cache_control:
         handler.send_header('Cache-Control', cache_control)
     handler.send_header('Vary', 'Accept-Encoding')

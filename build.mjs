@@ -1,5 +1,5 @@
-import { build } from 'esbuild';
-import { readFile, writeFile } from 'node:fs/promises';
+import { build, transform } from 'esbuild';
+import { readFile, writeFile, mkdir, readdir, unlink } from 'node:fs/promises';
 // m3-tokens.mjs is bundled first: @material/material-color-utilities 0.4.0 cannot be imported by plain Node.
 const tokensJs = (await build({entryPoints:['m3-tokens.mjs'],bundle:true,platform:'node',format:'esm',write:false})).outputFiles[0].text;
 const { m3TokensCss } = await import('data:text/javascript;base64,' + Buffer.from(tokensJs).toString('base64'));
@@ -142,11 +142,24 @@ const tokensCss = m3TokensCss();
 // 0.4.0 (a Windows build on 27 Oct shipped 0 of 106 roles: every surface lost its background). Fail instead.
 const roleCount = (tokensCss.match(/--md-sys-color-[a-z-]+:#/g) || []).length;
 if (roleCount < 100) throw new Error(`Build failed: only ${roleCount} --md-sys-color roles generated (expected about 106). Run npm ci; build on the Mac or Proxmox.`);
-const css = fontsCss + tokensCss + m3ShapesCss() + processedCss;
-const js = result.outputFiles[0].text.replaceAll('</script','<\\/script');
-const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#091613"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg">${preloads}<title>Homelab · Control room</title><style>${css}</style><script src="/static/react.js"></script><script src="/static/react-dom.js"></script><script>/*__INITIAL_TELEMETRY_SLOT__*/</script></head><body><div id="root"></div><noscript>This dashboard needs JavaScript to display live telemetry.</noscript><script>${js}</script></body></html>`;
+// Minify the assembled CSS after hover-wrapping (the wrap/check above stays byte-identical); fontsCss keeps its
+// place inline in <head> next to the font preloads so fonts-check still measures zero font swap at DOMContentLoaded.
+const appCss = (await transform(tokensCss + m3ShapesCss() + processedCss, { loader: 'css', minify: true })).code;
+const js = result.outputFiles[0].text;
+// Hashed immutable bundles (SPEC 2026-11-19 Part B): 12-char SHA-256 of each minified bundle. GET / then only
+// re-sends the small telemetry HTML; the bundles are cached a year. Stale hashes are pruned here and again on deploy.
+const jsHash = crypto.createHash('sha256').update(js).digest('hex').slice(0, 12);
+const cssHash = crypto.createHash('sha256').update(appCss).digest('hex').slice(0, 12);
+await mkdir('static', { recursive: true });
+await writeFile(`static/app.${jsHash}.js`, js);
+await writeFile(`static/app.${cssHash}.css`, appCss);
+for (const name of await readdir('static')) {
+  if (/^app\.[a-f0-9]{12}\.(js|css)$/.test(name) && name !== `app.${jsHash}.js` && name !== `app.${cssHash}.css`) await unlink('static/' + name);
+}
+const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#091613"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg">${preloads}<title>Homelab · Control room</title><style>${fontsCss}</style><link rel="stylesheet" href="/static/app.${cssHash}.css"><script src="/static/react.js"></script><script src="/static/react-dom.js"></script><script>/*__INITIAL_TELEMETRY_SLOT__*/</script></head><body><div id="root"></div><noscript>This dashboard needs JavaScript to display live telemetry.</noscript><script src="/static/app.${jsHash}.js"></script></body></html>`;
 await writeFile('index.html',html);
 // Service ids for the server's /api/widget, so it counts exactly the services the app counts.
 const { catalogRows } = await import('./src/catalog.mjs');
 await writeFile('catalog.json', JSON.stringify(catalogRows.map(row => row[0])) + '\n');
-console.log(`Built index.html (${Math.round(html.length/1024)} KiB)`);
+const fs = await import('node:fs');
+console.log(`Built index.html (${Math.round(html.length/1024)} KiB), static/app.${jsHash}.js (${Math.round(fs.statSync(`static/app.${jsHash}.js`).size/1024)} KiB), static/app.${cssHash}.css (${Math.round(fs.statSync(`static/app.${cssHash}.css`).size/1024)} KiB)`);
