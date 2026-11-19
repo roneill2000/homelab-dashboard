@@ -45,6 +45,16 @@ class Handler(BaseHTTPRequestHandler):
                 with urllib.request.urlopen(LIVE_BASE + path.path + ('?' + path.query if path.query else ''), timeout=15) as response:
                     body = response.read(1048576)
                     content_type = response.headers.get('Content-Type') or 'application/json'
+            elif path.path == '/api/agents':
+                # The live dashboard only answers this once the Proxmox-side probe is deployed (SPEC 2026-11-19
+                # Part 3); until then the preview serves the same graceful 'unavailable' body the app renders.
+                try:
+                    with urllib.request.urlopen(LIVE_BASE + '/api/agents', timeout=10) as response:
+                        body = response.read(1048576)
+                        content_type = response.headers.get('Content-Type') or 'application/json'
+                except Exception:
+                    body = json.dumps(dict(ok=False, available=False)).encode()
+                    content_type = 'application/json'
             elif path.path.startswith('/api/media/poster/'):
                 with urllib.request.urlopen(LIVE_BASE + path.path, timeout=15) as response:
                     body = response.read(1048576)

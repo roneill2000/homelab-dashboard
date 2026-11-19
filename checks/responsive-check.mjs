@@ -19,7 +19,9 @@ for(const [width,height] of [[360,800],[412,915],[448,998],[998,448],[1440,1000]
   } else if(width >= 600 && width <= 760){
     await page.getByRole('button',{name:'Open navigation',exact:true}).click();
   }
-  await page.getByRole('button',typeof view==='string'?{name:view,exact:true}:{name:view}).click();
+  // Scope the click to the nav containers: a page card (e.g. the Overview 'Storage' row while its
+  // supporting text is still a skeleton) can share the exact name and make the locator ambiguous.
+  await page.locator('.m3-nav-drawer,.m3-nav-bar,.m3-nav-rail,.m3-xrail').getByRole('button',typeof view==='string'?{name:view,exact:true}:{name:view}).first().click();
   await page.evaluate(()=>document.fonts.ready);
   const overflow=await page.evaluate(()=>{
    const bad=[...document.querySelectorAll('.panel,.service-card,.fleet-row,.summary-stat')].filter(e=>e.scrollWidth>e.clientWidth+2).map(e=>({class:e.className,width:e.clientWidth,scroll:e.scrollWidth}));

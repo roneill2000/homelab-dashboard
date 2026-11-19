@@ -14,6 +14,26 @@ TARGET='root@192.168.0.3'
 CACHE={'at':0,'body':None};LOCK=threading.Lock()
 FLEET={'at':0,'body':None};FLEET_LOCK=threading.Lock()
 EVENTS={'at':0,'body':None};EVENTS_LOCK=threading.Lock()
+AGENTS={'at':0,'body':None};AGENTS_LOCK=threading.Lock()
+
+
+def agents(force=False):
+    """GET /api/agents: the agent fleet status (pi-queue jobs, agent systemd units, recent change-log entries)
+    from Proxmox's homelab-update agents probe. 30 s cache. Before the Proxmox-side probe is deployed (or when
+    either agent host is unreachable) this answers {ok: false, available: false} - never an error to the app."""
+    with AGENTS_LOCK:
+        if not force and AGENTS['body'] is not None and time.time()-AGENTS['at']<30:
+            return AGENTS['body']
+        try:
+            body=remote('agents',timeout=20)
+        except Exception:
+            body=None
+        if not isinstance(body,dict) or body.get('observed_at') is None:
+            body=dict(ok=False,available=False)
+        else:
+            body=dict(ok=True,available=True,**body)
+        AGENTS.update(at=time.time(),body=body)
+        return body
 
 
 def remote(command,timeout=15):
@@ -185,6 +205,52 @@ def handle(handler,post=False):
         try:raw=json.dumps(fleet()).encode();code=200
         except Exception:raw=json.dumps(dict(error='Fleet health unavailable.')).encode();code=503
         qwen_proxy.send_json(handler,code,raw);return True
+    if path=='/api/agents' and not post:
+        try:qwen_proxy.send_json(handler,200,agents())
+        except Exception:qwen_proxy.send_json(handler,503,dict(ok=False,available=False,error='Agent status unavailable.'))
+        return True
+    if path=='/api/action/ai-queue-release' and post:
+        def answer(code,data):
+            qwen_proxy.send_json(handler,code,data)
+        if not qwen_proxy.same_origin(handler,'X-Dashboard-Action'):
+            answer(403,dict(ok=False,error='Use the homepage to run this action.'));return True
+        if not qwen_proxy.check_action_body(handler):return True
+        try:
+            length=int(handler.headers.get('Content-Length','0'))
+            body=handler.rfile.read(length) if 0<length<=512 else (b'' if length==0 else None)
+            if body is None:raise ValueError()
+        except (ValueError,TypeError):
+            answer(400,dict(ok=False,error='Invalid request body.'));return True
+        code,data=qwen_proxy.queue_release(body)
+        answer(code,data);return True
+    if path=='/api/action/ai-pause' and post:
+        def answer(code,data):
+            qwen_proxy.send_json(handler,code,data)
+        if not qwen_proxy.same_origin(handler,'X-Dashboard-Action'):
+            answer(403,dict(ok=False,error='Use the homepage to run this action.'));return True
+        if not qwen_proxy.check_action_body(handler):return True
+        import ai_monitor
+        try:
+            length=int(handler.headers.get('Content-Length','0'))
+            body=json.loads(handler.rfile.read(length)) if 0<length<=256 else ({} if length==0 else None)
+            if body is None:raise ValueError()
+            paused=body.get('paused') if isinstance(body,dict) else None
+            if not isinstance(paused,bool):raise ValueError()
+        except (ValueError,TypeError):
+            answer(400,dict(ok=False,error='Send {"paused": true} or {"paused": false}.'));return True
+        try:
+            state=ai_monitor.set_manual_pause(paused)
+        except OSError:
+            answer(503,dict(ok=False,error='The pause state could not be saved.'));return True
+        if paused:
+            # A sleep countdown must not put the PC to sleep under a game that is about to start.
+            threading.Thread(target=lambda: sleep_pc(command='cancel'),daemon=True).start()
+            try:
+                unloaded=ai_monitor.unload_all_engines()
+            except Exception:
+                unloaded={'error':'The engines could not be unloaded; the pause is on regardless.'}
+            answer(200,dict(ok=True,paused=True,since=state['since'],unloaded=unloaded));return True
+        answer(200,dict(ok=True,paused=False));return True
     if path!='/api/updates':return False
     def reply(code,data):
         qwen_proxy.send_json(handler,code,data)

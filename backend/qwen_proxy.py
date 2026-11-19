@@ -30,6 +30,8 @@ ACTION_BODY_CAPS={
     '/api/updates': 256,
     '/api/action/maintenance': 256,
     '/api/action/sleep-pc': 256,
+    '/api/action/ai-pause': 256,
+    '/api/action/ai-queue-release': 512,
     '/api/action/ai-engine': 256,
     '/api/action/nightly-fine': 4096,
     '/api/action/nightly-fine-remove': 4096,
@@ -110,6 +112,48 @@ def check_action_body(handler):
         return True
     send_json(handler, code, {'ok': False, 'error': message})
     return False
+
+
+# The broker's own release endpoint (same LXC, loopback only): an empty body releases a done/waiting holder,
+# {"session": key} releases that holder. The dashboard never talks to :8000 directly - this is the one door.
+BROKER_RELEASE_URL = 'http://127.0.0.1:8000/queue/release'
+
+
+def queue_release(body):
+    """Validate and forward a GPU-lease release to the broker. Returns (code, payload) - the broker's own
+    answers pass through: 200 {released, was, now_holder}, 409 holder mid-turn, 502 when the broker is down.
+    Body rules: JSON object; session (if present, non-null) a non-empty string <= 128 chars; force (if present)
+    a bool; force=true requires session (a stale tap must not kill a different session that took the GPU
+    meanwhile)."""
+    try:
+        data = json.loads(body) if body else {}
+    except (ValueError, AttributeError):
+        return 400, dict(ok=False, error='Body must be a JSON object: {} or {"session": key, "force": true}.')
+    if not isinstance(data, dict):
+        return 400, dict(ok=False, error='Body must be a JSON object: {} or {"session": key, "force": true}.')
+    session = data.get('session')
+    if session is not None and (not isinstance(session, str) or not session or len(session) > 128):
+        return 400, dict(ok=False, error='session must be a string of at most 128 characters.')
+    force = data.get('force')
+    if force is not None and not isinstance(force, bool):
+        return 400, dict(ok=False, error='force must be true or false.')
+    if force and not session:
+        return 400, dict(ok=False, error='force requires the session key to release.')
+    request = urllib.request.Request(BROKER_RELEASE_URL, data=json.dumps({'session': session}).encode() if session else b'{}',
+                                     method='POST', headers={'Content-Type': 'application/json',
+                                                              'X-Dashboard-Action': '1', 'Host': '127.0.0.1'})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            raw = response.read(65536)
+            return 200, json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(2048)
+        try:
+            return exc.code, json.loads(raw)
+        except ValueError:
+            return exc.code, dict(ok=False, error='The GPU broker refused the release.')
+    except Exception:
+        return 502, dict(ok=False, error='The GPU broker is not reachable.')
 
 
 def pihole_toggle_body_ok(payload):

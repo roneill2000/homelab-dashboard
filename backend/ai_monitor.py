@@ -4,6 +4,7 @@ import contextlib
 import copy
 import fcntl
 import json
+import os
 from pathlib import Path
 import threading
 import socket
@@ -73,9 +74,9 @@ def live_snapshot():
     # Small payload for the Local AI page's 2 s ping: GPU readings, chart history and the generation speed.
     with _lock:
         d = copy.deepcopy(_latest.get('desktop', {}))
-    return {'gpu': {'latest': _pc_gpu['latest'], 'history': list(_pc_gpu['history']), 'error': _pc_gpu['error']},
+    return dict(pause_snapshot(), **{'gpu': {'latest': _pc_gpu['latest'], 'history': list(_pc_gpu['history']), 'error': _pc_gpu['error']},
             'active_speed': d.get('active_speed'), 'is_active': d.get('is_active'), 'is_recent': d.get('is_recent'),
-            'active_model': d.get('active_model'), 'online': d.get('online')}
+            'active_model': d.get('active_model'), 'online': d.get('online')})
 
 
 def unload(base_url, token, model):
@@ -376,12 +377,56 @@ def start():
     t.start()
 
 
+def pause_snapshot():
+    """The manual-pause fields every summary carries (queue card, Local AI header, storage.ai):
+    manual_paused / manual_pause_since from the shared state file, game_paused from the game-watch probe.
+    The game probe is cached: it is a live TCP connect that takes 3 s against an asleep PC, and these
+    summaries are read every 2 s while the Local AI page is open."""
+    p = pause_state() or {}
+    paused = p.get('paused') is True
+    return {'manual_paused': paused, 'manual_pause_since': p.get('since') if paused else None,
+            'game_paused': game_paused_cached()}
+
+
 def snapshot():
     with _lock:
         result = copy.deepcopy(_latest)
         if _switch:
             result['switch'] = dict(_switch)
-        return result
+        return dict(pause_snapshot(), **result)
+
+
+# Manual pause (gaming mode, SPEC 2026-11-19 Part 2): the broker and the dashboard run as separate processes, so the
+# pause state lives in a small file both read on every request. Writing it here (LXC 104) never races Windows'
+# game-watch.ps1, which only restarts llama-server while no game runs.
+PAUSE_FILE = Path(os.environ.get('HOMELAB_AI_PAUSE_FILE', '/var/lib/homelab-dashboard/ai-paused.json'))
+_pause_lock = threading.Lock()
+
+
+def pause_state():
+    """The current pause state ({'paused': bool, 'since': int, 'reason': str}) or None when no valid file exists."""
+    try:
+        data = json.loads(PAUSE_FILE.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get('paused'), bool):
+        return None
+    since = data.get('since')
+    reason = data.get('reason')
+    return dict(paused=data['paused'],
+                since=since if isinstance(since, (int, float)) and not isinstance(since, bool) else None,
+                reason=reason if isinstance(reason, str) and reason else None)
+
+
+def set_manual_pause(paused):
+    """Write the pause state atomically (.tmp + os.replace, 0600). Returns the state just written."""
+    with _pause_lock:
+        state = dict(paused=bool(paused), since=int(time.time()), reason='manual')
+        tmp = PAUSE_FILE.with_name(PAUSE_FILE.name + '.tmp')
+        tmp.write_text(json.dumps(state))
+        tmp.chmod(0o600)
+        os.replace(tmp, PAUSE_FILE)
+    return state
 
 
 # GPU engine switch. llama-server's models and Strata cannot share the 16 GB card, so switching unloads one engine
@@ -411,6 +456,18 @@ def game_running():
         return True
     except OSError:
         return False
+
+
+_game_cached = {'at': 0.0, 'value': False}
+
+
+def game_paused_cached(max_age=15.0):
+    """game_running() at most once per max_age seconds, for the read-only summaries (queue card, /api/ai/live,
+    storage.ai). The broker's own switch decision keeps using the fresh game_running()."""
+    now = time.time()
+    if now - _game_cached['at'] >= max_age:
+        _game_cached.update(at=now, value=game_running())
+    return _game_cached['value']
 
 
 def strata_post(path, port=8088):
@@ -447,6 +504,36 @@ def unload_llama():
 def unload_kvllama():
     config = json.loads(CONFIG.read_text())
     _unload_router(KV_URL, config['token'])
+
+
+def unload_all_engines():
+    """Free the GPU across all four engines (the dashboard's Pause action). Under the shared switch lock, so it
+    cannot interleave with a broker swap. Each engine is best-effort: an unreachable server (PC asleep, a game
+    already stopped it) holds no VRAM and is reported, not an error. Returns {'llama': ..., 'kvllama': ...,
+    'strata': ..., 'coder': ...} with per-engine results."""
+    results = {}
+    with gpu_switch():
+        for name, fn in (('llama', unload_llama), ('kvllama', unload_kvllama)):
+            try:
+                fn()
+                results[name] = 'unloaded'
+            except Exception as exc:
+                # URLError is an OSError subclass: a dead network path is 'unreachable', not a failure.
+                results[name] = 'unreachable' if isinstance(exc, OSError) else 'failed'
+        for name, port in (('strata', 8088), ('coder', 8089)):
+            try:
+                st = strata(port)
+            except Exception:
+                results[name] = 'unreachable'
+                continue
+            try:
+                if st.get('loaded') is True:
+                    strata_post('/unload', port=port)
+                    wait_strata(False, timeout=120, port=port)
+                results[name] = 'unloaded' if st.get('loaded') is True else 'not-loaded'
+            except Exception:
+                results[name] = 'failed'
+    return results
 
 
 def _run_switch(target):

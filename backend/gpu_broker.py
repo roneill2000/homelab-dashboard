@@ -276,7 +276,9 @@ def lease_end(now, state, key):
 
 
 def lease_snapshot():
-    """GET /queue/status (never queued): who holds the GPU, who waits. Same small JSON the dashboard row shows."""
+    """GET /queue/status (never queued): who holds the GPU, who waits. Same small JSON the dashboard row shows.
+    manual_paused / manual_pause_since come from the shared pause file (read per call, so a dashboard toggle
+    is visible here without a restart); game_paused from the cached game-watch probe."""
     with _lease_cv:
         now = time.time()
         holder = None
@@ -285,7 +287,8 @@ def lease_snapshot():
                           hold_s=round(now - _lease['since'], 1), idle_s=round(now - _lease['last_req'], 1))
         return dict(enabled=bool(QUEUE_ENABLED), holder=holder,
                     queue=[dict(position=n + 1, session=q['key'], client=q['client'], age_s=round(now - q['first'], 1))
-                           for n, q in enumerate(_queue)])
+                           for n, q in enumerate(_queue)],
+                    **ai_monitor.pause_snapshot())
 
 
 def finish_state(tail):
@@ -302,6 +305,10 @@ def finish_state(tail):
 
 
 class GamePaused(RuntimeError):
+    pass
+
+
+class ManualPaused(RuntimeError):
     pass
 _log_lock = threading.Lock()
 
@@ -497,6 +504,10 @@ def _switch(engine):
             did.append('unload-' + other)
             unload_fn()
     if engine in STRATA and not strata_loaded(engine):
+        # The forward() gate already refuses paused requests before the queue; this is the same rule at the
+        # switch itself, so no paused request can swap the GPU even if a pause lands while it is in flight.
+        if (ai_monitor.pause_state() or {}).get('paused') is True:
+            raise ManualPaused()
         if game_running():
             raise GamePaused()
         log(f'{engine} request: loading it')
@@ -822,6 +833,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = rewrite_kv_model(body)
         if generate and engine in LLAMA:
             body = llama_body(body)
+        # Strata's chat page has its own Load button; it must free the GPU of llama models first, like a request.
+        load = engine in STRATA and self.command == 'POST' and self.path.split('?', 1)[0].rstrip('/') == '/load'
+        t0, held = time.time(), False
+        row = dict(ts=t0, engine=engine, model=ai_history.model_of(body) if generate and body else None, ok=0,
+                   status=None, client=client_ip(self.client_address[0]), queued_s=None)
+        # Manual pause (gaming mode): refuse every GPU request at once - no wake, no queue wait, no swap - and
+        # record it like the game pause does, so the history shows the refusal.
+        if (generate or load) and (ai_monitor.pause_state() or {}).get('paused') is True:
+            if generate:
+                remember(dict(row, status=503, swap='paused', wall_s=time.time() - t0))
+            return self.fail(503, 'Local AI is paused from the dashboard (gaming mode). Resume it on Local AI.')
         # Session queue: park behind the lease holder instead of swapping the engine away. Pass-through clients
         # (PASS_THROUGH) and status reads take no part; the holder's own requests ride straight through (this
         # covers side requests too: compaction summaries and retries carry the same session key).
@@ -843,6 +865,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             client=client_ip(self.client_address[0])))
                 return self.fail(503, f'The GPU is held by another session; this non-streaming request waited its '
                                       f'{QUEUE_HOLD_S} s queue hold and may try again', max(10, int(QUEUE_HOLD_S)))
+        if waited is not None:
+            row['queued_s'] = waited
         # A granted but already-committed stream must stay non-silent: undici drops a stream quiet for 300 s, and
         # waking the PC plus the engine swap can exceed that. Comments keep flowing until the first real chunk goes.
         sse_hold = threading.Event() if getattr(self, '_sse_committed', False) else None
@@ -855,12 +879,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     except OSError:
                         return  # client hung up; the drain loop's own write will end the request
             threading.Thread(target=sse_keep, daemon=True).start()
-        # Strata's chat page has its own Load button; it must free the GPU of llama models first, like a request.
-        load = engine in STRATA and self.command == 'POST' and self.path.split('?', 1)[0].rstrip('/') == '/load'
-        t0, held = time.time(), False
-        row = dict(ts=t0, engine=engine, model=ai_history.model_of(body) if generate and body else None, ok=0,
-                   status=None, client=client_ip(self.client_address[0]),
-                   queued_s=waited if generate and lease_key else None)
         if generate or load:
             try:
                 woke = ensure_awake(engine)
@@ -875,6 +893,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 row['swap'] = ensure(engine, hold=generate)
                 held = generate
+            except ManualPaused:
+                if generate:
+                    remember(dict(row, status=503, swap='paused', wall_s=time.time() - t0))
+                return self.fail(503, 'Local AI is paused from the dashboard (gaming mode). Resume it on Local AI.')
             except GamePaused:
                 if generate:
                     remember(dict(row, status=503, swap='game', wall_s=time.time() - t0))
