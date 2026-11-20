@@ -144,7 +144,8 @@ def webui():
 
 def strata(port=8088):
     result = fetch(STRATA_URL if port == 8088 else f'http://192.168.0.12:{port}/health')
-    if result.get('service') != 'strata':
+    # Basalt (the opt-in Flash engine on :8090, 20 Nov 2026) answers Strata's /health shape with service 'basalt'.
+    if result.get('service') not in ('strata', 'basalt'):
         raise ValueError('Unexpected Strata response')
     return dict(model=str(result.get('model') or '')[:80], loaded=result.get('loaded') is True,
                 context_tokens=positive(result.get('max_context')), images=result.get('images') is True)

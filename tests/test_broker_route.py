@@ -94,5 +94,22 @@ class RouteTests(unittest.TestCase):
         gpu_broker._names.update({'at': 0.0, 'strata': '', 'coder': ''})
 
 
+
+class StrataStyleHealthTests(unittest.TestCase):
+    """ai_monitor.strata() reads Strata's /health, and Basalt's (20 Nov 2026), whose reply differs in `service`."""
+
+    def test_basalts_real_health_reply_is_accepted(self):
+        # Captured from Basalt 0.5.0 on the PC, 20 Nov 2026.
+        basalt = {"status": "ok", "max_context": 131072, "model": "qwen3.8-flash-basalt", "images": False,
+                  "api_key": False, "loaded": False, "loading": False, "service": "basalt", "percent": None, "swap": None}
+        with patch.object(gpu_broker.ai_monitor, 'fetch', return_value=basalt):
+            self.assertEqual(gpu_broker.ai_monitor.strata(8090),
+                             dict(model='qwen3.8-flash-basalt', loaded=False, context_tokens=131072, images=False))
+
+    def test_other_services_are_still_refused(self):
+        with patch.object(gpu_broker.ai_monitor, 'fetch', return_value={"service": "llama", "model": "x"}):
+            with self.assertRaises(ValueError):
+                gpu_broker.ai_monitor.strata(8090)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
