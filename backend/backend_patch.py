@@ -1892,14 +1892,15 @@ def patch_http_hygiene(source):
     marker = '# HOMELAB_HTTP_HYGIENE_V1'
     if marker in source:
         return source
-    old = ("        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
-           "not content_type.startswith(('font/woff2', 'image/')) and "
-           "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n")
     new = ("        import qwen_proxy as _qp\n"
            "        gz = _qp.accepts_gzip_header(self.headers.get('Accept-Encoding', '')) and "
            "not content_type.startswith(('font/woff2', 'image/')) and len(body) >= 256\n")
-    if source.count(old) != 1:
+    if source.count(_GZIP_V1_BLOCK) == 1:
+        source = source.replace(_GZIP_V1_BLOCK, new, 1)
+    elif source.count(_GZIP_V2_BLOCK) == 1:
+        source = source.replace(_GZIP_V2_BLOCK, new, 1)
+    else:
         raise ValueError('dashboard send gzip rule changed; http-hygiene patch not applied')
-    source = source.replace(old, new, 1) + '\n' + marker + '\n'
+    source = source + '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source
