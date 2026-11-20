@@ -278,7 +278,9 @@ def lease_end(now, state, key):
 def lease_snapshot():
     """GET /queue/status (never queued): who holds the GPU, who waits. Same small JSON the dashboard row shows.
     manual_paused / manual_pause_since come from the shared pause file (read per call, so a dashboard toggle
-    is visible here without a restart); game_paused from the cached game-watch probe."""
+    is visible here without a restart); game_paused from the cached game-watch probe. Read before taking the
+    lease lock: the game probe is a TCP connect (up to 3 s against an asleep PC) and must never hold up the queue."""
+    paused = ai_monitor.pause_snapshot()
     with _lease_cv:
         now = time.time()
         holder = None
@@ -288,7 +290,7 @@ def lease_snapshot():
         return dict(enabled=bool(QUEUE_ENABLED), holder=holder,
                     queue=[dict(position=n + 1, session=q['key'], client=q['client'], age_s=round(now - q['first'], 1))
                            for n, q in enumerate(_queue)],
-                    **ai_monitor.pause_snapshot())
+                    **paused)
 
 
 def finish_state(tail):

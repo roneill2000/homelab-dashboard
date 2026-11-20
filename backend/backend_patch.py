@@ -975,7 +975,6 @@ def patch_compression(source):
 
 
 FONTS_ROUTE = r'''        elif self.path.startswith("/static/fonts/"):
-            import re, os
             m = re.fullmatch(r"/static/fonts/([a-z0-9-]+\.woff2)", self.path)
             if not m:
                 self.send_error(404, "Not Found")
@@ -1586,7 +1585,6 @@ def patch_network_map_rows(source):
 
 
 STATIC_ASSETS_ROUTE = r'''        elif self.path.startswith("/static/app."):
-            import re, os
             m = re.fullmatch(r"/static/app\.([a-f0-9]{12})\.(js|css)", self.path)
             if not m:
                 self.send_error(404, "Not Found")

@@ -459,14 +459,19 @@ def game_running():
 
 
 _game_cached = {'at': 0.0, 'value': False}
+_game_probe_lock = threading.Lock()
 
 
 def game_paused_cached(max_age=15.0):
     """game_running() at most once per max_age seconds, for the read-only summaries (queue card, /api/ai/live,
-    storage.ai). The broker's own switch decision keeps using the fresh game_running()."""
-    now = time.time()
-    if now - _game_cached['at'] >= max_age:
-        _game_cached.update(at=now, value=game_running())
+    storage.ai). The broker's own switch decision keeps using the fresh game_running(). Single-flight: while one
+    thread probes, other readers get the last value instead of each waiting on their own 3 s connect."""
+    if time.time() - _game_cached['at'] >= max_age and _game_probe_lock.acquire(blocking=False):
+        try:
+            if time.time() - _game_cached['at'] >= max_age:
+                _game_cached.update(at=time.time(), value=game_running())
+        finally:
+            _game_probe_lock.release()
     return _game_cached['value']
 
 

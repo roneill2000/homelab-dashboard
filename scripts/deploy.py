@@ -172,6 +172,15 @@ try:
         except Exception:
             if attempt == 24: raise
             time.sleep(1)
+    # The page itself must load: GET / and every static file it needs answer 200 (19 Nov: /static/react.js 500'd
+    # on every request while /api/storage was fine, and this gate passed a dashboard that could not render).
+    with urllib.request.urlopen('http://127.0.0.1/', timeout=5) as response:
+        page = response.read().decode('utf-8', 'replace')
+    for name in keep:
+        assert '/static/' + name in page, 'index.html does not reference ' + name
+    for path in ['/static/react.js', '/static/react-dom.js'] + ['/static/' + name for name in sorted(keep)]:
+        with urllib.request.urlopen('http://127.0.0.1' + path, timeout=5) as response:
+            assert response.status == 200 and response.read(1), path
     # Stale hashed bundles go only after the new ones are in place and the service is healthy (Part B).
     for old in static_dir.glob('app.*'):
         if old.name not in keep:

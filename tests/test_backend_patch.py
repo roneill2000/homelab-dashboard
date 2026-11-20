@@ -334,7 +334,9 @@ class HardeningTests(unittest.TestCase):
 
 
 class FontsTests(unittest.TestCase):
-    SRC = ('from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n'
+    # The live backend imports os and re at module level; the injected routes rely on that.
+    SRC = ('import os, re\n'
+           'from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n'
            'class DashboardHandler(BaseHTTPRequestHandler):\n'
            '    def log_message(self, format, *args):\n'
            '        pass\n'
@@ -389,6 +391,56 @@ class FontsTests(unittest.TestCase):
         self.assertEqual(patch_fonts(out), out)
         with self.assertRaises(ValueError):
             patch_fonts('class DashboardHandler: pass\n')
+
+
+class StaticRoutesShadowTests(unittest.TestCase):
+    """Regression for the 19 Nov outage: an injected route did `import re, os` inside do_GET, which made `os` a
+    local of the whole function, so the react.js branch (which uses os) raised UnboundLocalError and the page
+    never loaded React. Shape mirrors the live handler: module-level imports, react.js branch using os."""
+    SRC = ('import os, re\n'
+           'from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n'
+           'STATIC_DIR = os.environ["T_STATIC"]\n'
+           'class DashboardHandler(BaseHTTPRequestHandler):\n'
+           '    def log_message(self, format, *args):\n'
+           '        pass\n'
+           '    def _dashboard_send(self, body, ctype, cache, etag=None):\n'
+           '        self.send_response(200)\n'
+           '        self.send_header("Content-Type", ctype)\n'
+           '        self.end_headers()\n'
+           '        self.wfile.write(body)\n'
+           '    def do_GET(self):\n'
+           '        if self.path == "/x":\n'
+           '            pass\n'
+           '        elif self.path in ("/static/react.js", "/static/react-dom.js"):\n'
+           '            fpath = os.path.join(STATIC_DIR, "react.js")\n'
+           '            self._dashboard_send(open(fpath, "rb").read(), "application/javascript", "x")\n'
+           '        else:\n'
+           '            self.send_error(404)\n')
+
+    def test_patched_handler_never_shadows_module_names(self):
+        import http.client
+        from backend_patch import patch_static_assets
+        src = patch_static_assets(patch_fonts(self.SRC))
+        tree = ast.parse(src)
+        do_get = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'do_GET')
+        local_imports = [a.asname or a.name for n in ast.walk(do_get) if isinstance(n, (ast.Import, ast.ImportFrom))
+                         for a in n.names]
+        self.assertEqual(local_imports, [], 'imports inside do_GET shadow module names for the whole function')
+        with tempfile.TemporaryDirectory() as root:
+            open(os.path.join(root, 'react.js'), 'wb').write(b'REACT')
+            open(os.path.join(root, 'app.' + 'a' * 12 + '.js'), 'wb').write(b'BUNDLE')
+            env = {'T_STATIC': root, 'HOMELAB_STATIC_DIR': root, 'HOMELAB_FONTS_DIR': root}
+            with patch.dict(os.environ, env):
+                ns = {'_dashboard_etag': lambda b: '"e"'}
+                exec(compile(src, 'static', 'exec'), ns)
+                server = ns['ThreadingHTTPServer'](('127.0.0.1', 0), ns['DashboardHandler'])
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                self.addCleanup(server.shutdown)
+                for path, want in (('/static/react.js', b'REACT'), ('/static/app.' + 'a' * 12 + '.js', b'BUNDLE')):
+                    conn = http.client.HTTPConnection('127.0.0.1', server.server_address[1])
+                    conn.request('GET', path)
+                    r = conn.getresponse()
+                    self.assertEqual((r.status, r.read()), (200, want), path)
 
 
 class WidgetTests(unittest.TestCase):
