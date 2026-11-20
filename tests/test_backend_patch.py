@@ -1186,6 +1186,97 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
         self.assertNotIn(('Content-Encoding', 'gzip'), d._h)
         self.assertEqual(d.wfile.getvalue(), b'wOF2' * 500)
 
+    # A source from before the 18 Nov 2026 audit: all 6 old anchors, in the shape a deployed server had.
+    LEGACY = (
+        'import json\n'
+        '\n'
+        '_DASHBOARD_GZIP = {}\n'
+        '\n'
+        'def _dashboard_gzip(body, etag=None):\n'
+        '    import gzip\n'
+        '    if etag is None:\n'
+        '        return gzip.compress(body, compresslevel=6, mtime=0)\n'
+        '    if etag not in _DASHBOARD_GZIP:\n'
+        '        _DASHBOARD_GZIP.clear()\n'
+        '        _DASHBOARD_GZIP[etag] = gzip.compress(body, compresslevel=9, mtime=0)\n'
+        '    return _DASHBOARD_GZIP[etag]\n'
+        '\n'
+        'def _dashboard_host_ok(handler):\n'
+        "    host = (handler.headers.get('Host') or '').strip().lower()\n"
+        "    host = host[1:host.index(']')] if host.startswith('[') else host.rsplit(':', 1)[0] if host.count(':') == 1 else host\n"
+        '    return bool(host)\n'
+        '\n'
+        'def _dashboard_widget_summary():\n'
+        '    obj = lambda d: d if isinstance(d, dict) else {}\n'
+        '    import ai_monitor as _aim, storage_monitor\n'
+        "    pc = {'state': 'idle'}\n"
+        '    fresh_src = lambda s: True\n'
+        '    try:\n'
+        "        _st = obj(_aim.snapshot().get('strata'))\n"
+        "        if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:\n"
+        "            pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or 'strata')\n"
+        "        latest = obj(obj(obj(storage_monitor.snapshot(60).get('activity')).get('recovery')).get('backup')).get('latest')\n"
+        '    except Exception:\n'
+        '        pc, latest = {}, None\n'
+        '    return pc, latest\n'
+        '\n'
+        'class DashboardHandler:\n'
+        '    def _dashboard_send(self, body, content_type, cache_control):\n'
+        '        self.headers = {}\n'
+        '        gz = \'gzip\' in self.headers.get(\'Accept-Encoding\', \'\').lower() and (len(body) > 1024 or (len(body) > 0 and (\'json\' in content_type or \'text/html\' in content_type)))\n'
+        '        return gz\n'
+        '    def do_POST(self):\n'
+        "        raw = 'nope'\n"
+        '        if self.path == "/api/action/pihole-toggle":\n'
+        '            try:\n'
+        '                req_data = json.loads(raw)\n'
+        '            except Exception:\n'
+        '                req_data = {}\n'
+        '            if not qwen_proxy.pihole_toggle_body_ok(req_data):\n'
+        '                return\n'
+    )
+
+    def test_audit_fixes_apply_all_six_legacy_anchors(self):
+        patched = patch_audit_fixes(self.LEGACY)
+        self.assertIn('# HOMELAB_AUDIT_FIXES_V1', patched)
+        self.assertEqual(patch_audit_fixes(patched), patched)  # idempotent after the upgrade
+        # Every fix landed.
+        self.assertIn("_DASHBOARD_GZIP_LOCK = __import__('threading').Lock()", patched)
+        self.assertIn("not content_type.startswith(('font/woff2', 'image/'))", patched)
+        self.assertIn("        if ']' not in host:\n            return False\n", patched)
+        self.assertIn('                req_data = None\n', patched)
+        self.assertIn("json.loads(_cs(3600, sections='recovery'))", patched)
+        self.assertIn("for _ek in ('strata', 'coder'):", patched)
+        # And the shapes the fixes replace are gone.
+        self.assertNotIn("    if etag not in _DASHBOARD_GZIP:\n", patched)
+        self.assertNotIn('                req_data = {}\n', patched)
+        self.assertNotIn("storage_monitor.snapshot(60).get('activity')", patched)
+        self.assertNotIn("_st = obj(_aim.snapshot().get('strata'))", patched)
+        ns = {}
+        exec(compile(patched, 'audit-legacy', 'exec'), ns)
+        # The Host guard fix is live: a malformed IPv6 header is refused, not parsed as an empty host.
+        self.assertIs(ns['_dashboard_host_ok'](types.SimpleNamespace(headers={'Host': '[abc'})), False)
+        self.assertTrue(ns['_dashboard_host_ok'](types.SimpleNamespace(headers={'Host': 'dashboard.lan'})))
+
+    def test_audit_fixes_refuse_a_drifted_anchor_and_name_the_fix(self):
+        # The current patches already write 5 of these 6 fixes, so a drifted anchor is the case that used to
+        # fail silently: nothing was replaced, the marker was written anyway, and the fix could never apply.
+        chain = patch_widget_more(patch_widget_strata(patch_widget_dns(patch_widget(WidgetTests.SRC))))
+        self.assertFalse('# HOMELAB_AUDIT_FIXES_V1' in chain)  # not marked yet
+        drifted = chain.replace(
+            "        _cs = getattr(storage_monitor, 'cached_snapshot', None)\n"
+            "        _snap = json.loads(_cs(3600, sections='recovery')) if callable(_cs) else storage_monitor.snapshot(60)\n",
+            '        _snap = storage_monitor.snapshot(900)\n', 1)
+        with self.assertRaises(ValueError) as ctx:
+            patch_audit_fixes(drifted)
+        self.assertIn('audit fix: widget cached recovery anchor not found', str(ctx.exception))
+
+        coder_drift = chain.replace("        for _ek in ('strata', 'coder'):\n",
+                                    "        for _ek in ('strata',):\n", 1)
+        with self.assertRaises(ValueError) as ctx:
+            patch_audit_fixes(coder_drift)
+        self.assertIn('audit fix: Strata Coder state anchor not found', str(ctx.exception))
+
     def test_widget_recognizes_strata_coder_and_uses_cached_recovery(self):
         import sys
         from unittest.mock import mock_open

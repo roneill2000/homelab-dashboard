@@ -1781,7 +1781,15 @@ def patch_audit_fixes(source):
     1) Thread-safe 16-entry _DASHBOARD_GZIP cache + skip double-gzipping font/woff2 and image/*;
     2) Guard malformed IPv6 Host headers ('Host: [abc') in _dashboard_host_ok;
     3) Reject malformed JSON on POST /api/action/pihole-toggle with 400 instead of defaulting to {};
-    4) Use cached recovery projection in /api/widget and recognize loaded Strata Coder ('coder')."""
+    4) Use cached recovery projection in /api/widget and recognize loaded Strata Coder ('coder').
+
+    Anchor rule (fix 20 Nov 2026): each replacement only runs when its old anchor is there. A fix already in
+    place is recognized by its own text or by a known newer form (for example the gzip rule now ships as
+    _GZIP_V2_BLOCK). A fix whose feature is absent from this source (no _dashboard_host_ok, no pihole-toggle
+    route) is skipped. Everything else raises ValueError naming the fix, BEFORE the marker is written: the old
+    code replaced nothing, appended the marker anyway, and the fix could then never apply on a later deploy.
+    The marker gate stays, because deploy re-patches the live source, where HOMELAB_HTTP_HYGIENE_V1 has already
+    rewritten the gzip condition this patch writes."""
     marker = '# HOMELAB_AUDIT_FIXES_V1'
     if marker in source:
         return source
@@ -1814,8 +1822,6 @@ def patch_audit_fixes(source):
         "        _DASHBOARD_GZIP[etag] = comp\n"
         "        return comp\n"
     )
-    source = source.replace(old_gzip, new_gzip, 1)
-
     old_gz_cond = (
         "        gz = 'gzip' in self.headers.get('Accept-Encoding', '').lower() and "
         "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n"
@@ -1825,8 +1831,6 @@ def patch_audit_fixes(source):
         "not content_type.startswith(('font/woff2', 'image/')) and "
         "(len(body) > 1024 or (len(body) > 0 and ('json' in content_type or 'text/html' in content_type)))\n"
     )
-    source = source.replace(old_gz_cond, new_gz_cond, 1)
-
     old_host = "    host = host[1:host.index(']')] if host.startswith('[') else host.rsplit(':', 1)[0] if host.count(':') == 1 else host\n"
     new_host = (
         "    if host.startswith('['):\n"
@@ -1836,8 +1840,6 @@ def patch_audit_fixes(source):
         "    elif host.count(':') == 1:\n"
         "        host = host.rsplit(':', 1)[0]\n"
     )
-    source = source.replace(old_host, new_host, 1)
-
     old_pihole = (
         '            try:\n'
         '                req_data = json.loads(raw)\n'
@@ -1852,16 +1854,12 @@ def patch_audit_fixes(source):
         '                req_data = None\n'
         '            if not qwen_proxy.pihole_toggle_body_ok(req_data):\n'
     )
-    source = source.replace(old_pihole, new_pihole, 1)
-
     old_widget_snap = "        latest = obj(obj(obj(storage_monitor.snapshot(60).get('activity')).get('recovery')).get('backup')).get('latest')\n"
     new_widget_snap = (
         "        _cs = getattr(storage_monitor, 'cached_snapshot', None)\n"
         "        _snap = json.loads(_cs(3600, sections='recovery')) if callable(_cs) else storage_monitor.snapshot(60)\n"
         "        latest = obj(obj(obj(_snap.get('activity')).get('recovery')).get('backup')).get('latest')\n"
     )
-    source = source.replace(old_widget_snap, new_widget_snap, 1)
-
     old_strata = (
         "        _st = obj(_aim.snapshot().get('strata'))\n"
         "        if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:\n"
@@ -1875,8 +1873,28 @@ def patch_audit_fixes(source):
         "                pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)\n"
         "                break\n"
     )
-    source = source.replace(old_strata, new_strata, 1)
+    # (name, old anchor, new text, texts proving the fix is already in place, text proving the feature exists)
+    audit_fixes = (
+        ('gzip cache', old_gzip, new_gzip, (new_gzip, '_DASHBOARD_GZIP_LOCK'), '_DASHBOARD_GZIP = {}'),
+        ('gzip cache content-type skip', old_gz_cond, new_gz_cond,
+         (new_gz_cond, _GZIP_V1_BLOCK, _GZIP_V2_BLOCK), "gz = 'gzip' in "),
+        ('IPv6 Host guard', old_host, new_host, (new_host,), "handler.headers.get('Host')"),
+        ('pihole-toggle bad JSON', old_pihole, new_pihole,
+         (new_pihole, 'req_data = None'), '/api/action/pihole-toggle'),
+        ('widget cached recovery', old_widget_snap, new_widget_snap,
+         (new_widget_snap, "sections='recovery'"), 'storage_monitor.snapshot('),
+        ('Strata Coder state', old_strata, new_strata, (new_strata, "'coder'"), '_aim.snapshot()'),
+    )
+    for name, old, new, already, feature in audit_fixes:
+        if any(text in source for text in already):
+            continue                      # applied by this patch earlier, or by a newer patch
+        if feature not in source:
+            continue                      # this source does not have the feature the fix upgrades
+        if old not in source:
+            raise ValueError(f'audit fix: {name} anchor not found')
+        source = source.replace(old, new, 1)
 
+    # Reached only when every fix was applied, or was already present in an accepted form.
     source = source + '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source
