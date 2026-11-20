@@ -162,12 +162,25 @@ try{
   let telemetry=0;p.on('request',r=>{if(r.url().includes('/api/telemetry'))telemetry++});
   const release=await drag(p,206,300,560,10);await expect(p.locator('.m3-pull')).toHaveCount(1);const before=telemetry;await release();
   await p.waitForTimeout(400);expect(telemetry).toBeGreaterThan(before);await p.close()});
- for(const [w,h] of [[412,915],[1440,900]]) await test(`${w}px: Overview shortcuts deep-link to Operations tabs`,async()=>{
+ // "Read the report" used to sit on the Overview's nightly card; since the 18 Nov navigation change the card lives only on
+ // Operations -> Logs & review, and the "Logs 24h" summary link is the one-press path into it. Landing must put the review in
+ // view and move focus there (same expectation for the backups shortcut). Polls up to 4 s: page transition ~600 ms + smooth scroll.
+ const landed=async(p,check)=>{let r;for(let i=0;i<20;i++){r=await p.evaluate(check);if(r.ok)return r;await p.waitForTimeout(200)}return p.evaluate(check)};
+ for(const [w,h] of [[412,915],[1440,900]]) await test(`${w}px: Overview shortcuts deep-link to Operations tabs, land in view and focused`,async()=>{
   const p=await b.newPage({viewport:{width:w,height:h},isMobile:w<600,hasTouch:w<600});await p.goto(base);await p.waitForTimeout(900);
   const goBk=p.locator('.ov-status',{has:p.getByRole('heading',{name:'Backups'})}).getByRole('button',{name:'Backups & recovery'});
-  await goBk.scrollIntoViewIfNeeded();await goBk.click();await expect(p).toHaveURL(/#\/ops\/backups$/);
+  await goBk.scrollIntoViewIfNeeded();await goBk.click();
+  expect(await p.evaluate(()=>location.hash)).toBe('#/ops/backups');
+  let st=await landed(p,()=>{const s=document.getElementById('ops-backups');if(!s)return{ok:false,why:'no #ops-backups'};const r=s.getBoundingClientRect();
+   return{ok:r.top>=-1&&r.top<innerHeight&&document.activeElement===s,why:`section top ${Math.round(r.top)} of ${innerHeight}, focus=${document.activeElement.id||document.activeElement.tagName}`}});
+  expect(st).toEqual(expect.objectContaining({ok:true}));
   await p.goto(base);await p.waitForTimeout(700);
-  await p.locator('.ov-hero .summary-link').last().click();await expect(p).toHaveURL(/#\/ops\/logs$/);
-  await expect(p.getByRole('heading',{name:'Nightly log review'})).toBeVisible();await p.close()});
+  await p.locator('.ov-hero .summary-link').last().click();
+  expect(await p.evaluate(()=>location.hash)).toBe('#/ops/logs');
+  st=await landed(p,()=>{const h=[...document.querySelectorAll('h2')].find(x=>x.textContent.trim()==='Nightly log review');
+   if(!h)return{ok:false,why:'no Nightly log review heading'};const r=h.getBoundingClientRect(),a=document.activeElement;
+   const focus=a===h||h.closest('section')===a||document.getElementById('ops-logs')===a;
+   return{ok:r.top>=-1&&r.bottom<=innerHeight+1&&focus,why:`heading ${Math.round(r.top)}..${Math.round(r.bottom)} of ${innerHeight}, focus=${focus}, active=${a.id||a.tagName}`}});
+  expect(st).toEqual(expect.objectContaining({ok:true}));await p.close()});
 }finally{await b.close()}
 if(failures){console.log(`${failures} FAILED`);process.exit(1)}console.log('PASS: overlay and interaction regressions');
