@@ -251,15 +251,15 @@ class NtfyHeaderTests(unittest.TestCase):
 
     def test_pages_and_digest_without_key(self):
         self.assertEqual([a.page_for(k) for k in ('strata-down', 'units:memos', 'cloud-unraid', 'homepage-stale', None)],
-                         ['ai', 'fleet', 'ops/backups', 'overview', 'overview'])
+                         ['ai', 'fleet', 'infra', 'overview', 'overview'])
         h = {k.lower(): v for k, v in self.sent('info', 'Morning', 'x', 2).header_items()}
         self.assertNotIn('click', h); self.assertNotIn('x-sequence-id', h)
 
 
 class PageMapTests(unittest.TestCase):
     def test_renamed_pages_point_at_live_views(self):
-        expect = {'nightly-': 'ops/logs', 'docker:': 'fleet', 'units:': 'fleet', 'mount:': 'fleet', 'pi-': 'fleet',
-                  'cloud-': 'ops/backups', 'config-backup': 'ops/backups', 'restore-': 'ops/backups', 'updates-': 'fleet/updates'}
+        expect = {'nightly-': 'infra', 'docker:': 'fleet', 'units:': 'fleet', 'mount:': 'fleet', 'pi-': 'fleet',
+                  'cloud-': 'infra', 'config-backup': 'infra', 'restore-': 'infra', 'updates-': 'updates'}
         for prefix, page in expect.items():
             self.assertEqual(a.page_for(prefix), page)
 
@@ -272,6 +272,14 @@ class PageMapTests(unittest.TestCase):
         self.assertTrue(allowed, 'VIEWS / ANDROID_ALLOWED not found in src/app.jsx')
         for page in {p for _, p in a.PAGES} | {'overview'}:
             self.assertIn(page, allowed)
+
+    def test_every_page_the_alerts_can_open_survives_the_android_app(self):
+        # The app (homelab-android MainActivity, v1.10) passes only uri.getLastPathSegment() and only these names;
+        # 'ops/logs' would arrive as 'logs' and the tap would do nothing.
+        app_pages = {'overview', 'services', 'ai', 'media', 'network', 'fleet', 'storage', 'infra', 'updates'}
+        for page in {p for _, p in a.PAGES} | {'overview'}:
+            self.assertNotIn('/', page)
+            self.assertIn(page, app_pages)
 
 
 class CertTests(unittest.TestCase):

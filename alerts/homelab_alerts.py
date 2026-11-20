@@ -771,9 +771,12 @@ def header_text(text):
 
 
 # Dashboard page an alert opens in the Android app (tapping the ntfy notification follows homelab://view/<page>).
-PAGES = (('cloud-', 'ops/backups'), ('config-backup', 'ops/backups'), ('restore-', 'ops/backups'), ('smart-', 'storage'),
-         ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('strata-', 'ai'), ('broker-', 'ai'), ('updates-', 'fleet/updates'),
-         ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'ops/logs'))
+# One path segment only: the app (MainActivity PAGES, v1.10) takes the link's last segment and accepts only
+# overview services ai media network fleet storage infra updates. 'infra' redirects to Operations > Backups and
+# 'updates' to Hosts > Updates; Operations > Logs needs an app update (nightly alerts land on Backups until then).
+PAGES = (('cloud-', 'infra'), ('config-backup', 'infra'), ('restore-', 'infra'), ('smart-', 'storage'),
+         ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('strata-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
+         ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'))
 SNOOZE = ('http, Snooze 2 h, http://192.168.0.2/api/action/maintenance, method=POST, headers.X-Dashboard-Action=1, '
           'headers.Content-Type=application/json, body=\'{"minutes":120}\', clear=true')
 
