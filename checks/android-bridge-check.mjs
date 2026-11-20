@@ -17,10 +17,12 @@ try{
   const before=bars.at(-1);await p.locator('.theme-toggle').first().click();await p.waitForTimeout(400);
   const after=(await p.evaluate(()=>window.__calls)).filter(c=>c[0]==='bars').at(-1);expect(after[1]).not.toBe(before[1]);expect(after[3]).toBe(!before[3]);
   const meta=await p.evaluate(()=>document.querySelector('meta[name="theme-color"]').content);expect(meta).toBe(after[1]);await p.close()});
- await test('deep links open real pages only (including legacy infra/updates redirects)',async()=>{const p=await open();
+ await test('deep links open real pages only (including legacy infra/updates/hosts redirects)',async()=>{const p=await open();
   await p.evaluate(()=>window.__homelabOpen('network'));await p.waitForTimeout(800);expect(await p.evaluate(()=>location.hash)).toBe('#/network');
   await p.evaluate(()=>window.__homelabOpen('infra'));await p.waitForTimeout(600);expect(await p.evaluate(()=>location.hash)).toBe('#/ops/backups');
   await p.evaluate(()=>window.__homelabOpen('updates'));await p.waitForTimeout(600);expect(await p.evaluate(()=>location.hash)).toBe('#/fleet/updates');
+  await p.evaluate(()=>window.__homelabOpen('hosts'));await p.waitForTimeout(600);expect(await p.evaluate(()=>location.hash)).toBe('#/fleet');
+  await p.evaluate(()=>window.__homelabOpen('ops/logs'));await p.waitForTimeout(600);expect(await p.evaluate(()=>location.hash)).toBe('#/ops/logs');
   await p.evaluate(()=>window.__homelabOpen('network'));await p.waitForTimeout(600);
   for(const bad of ['../x','<script>','constructor','__proto__','']){await p.evaluate(v=>window.__homelabOpen(v),bad);await p.waitForTimeout(150);expect(await p.evaluate(()=>location.hash)).toBe('#/network')}
   await p.evaluate(()=>window.__homelabShortcut('rm -rf'));await p.waitForTimeout(300);expect(await p.evaluate(()=>location.hash)).toBe('#/network');expect(p.wakes).toBe(0);await p.close()});

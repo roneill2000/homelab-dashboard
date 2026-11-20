@@ -1,4 +1,4 @@
-import json, sys, tempfile, unittest
+import json, re, sys, tempfile, unittest
 from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
@@ -251,9 +251,27 @@ class NtfyHeaderTests(unittest.TestCase):
 
     def test_pages_and_digest_without_key(self):
         self.assertEqual([a.page_for(k) for k in ('strata-down', 'units:memos', 'cloud-unraid', 'homepage-stale', None)],
-                         ['ai', 'hosts', 'infra', 'overview', 'overview'])
+                         ['ai', 'fleet', 'ops/backups', 'overview', 'overview'])
         h = {k.lower(): v for k, v in self.sent('info', 'Morning', 'x', 2).header_items()}
         self.assertNotIn('click', h); self.assertNotIn('x-sequence-id', h)
+
+
+class PageMapTests(unittest.TestCase):
+    def test_renamed_pages_point_at_live_views(self):
+        expect = {'nightly-': 'ops/logs', 'docker:': 'fleet', 'units:': 'fleet', 'mount:': 'fleet', 'pi-': 'fleet',
+                  'cloud-': 'ops/backups', 'config-backup': 'ops/backups', 'restore-': 'ops/backups', 'updates-': 'fleet/updates'}
+        for prefix, page in expect.items():
+            self.assertEqual(a.page_for(prefix), page)
+
+    def test_every_page_the_alerts_can_open_is_allowed_by_the_app(self):
+        # ANDROID_ALLOWED is parsed out of src/app.jsx, so this fails if the alert pages and the app allowlist drift.
+        src = (Path(__file__).parent.parent / 'src' / 'app.jsx').read_text()
+        views = re.findall(r"'([a-z]+)'", re.search(r'const VIEWS=\[(.*?)\]', src).group(1))
+        extra = re.findall(r"'([^']+)'", re.search(r'const ANDROID_ALLOWED=new Set\(\[\.\.\.VIEWS,(.*?)\]\)', src).group(1))
+        allowed = set(views) | set(extra)
+        self.assertTrue(allowed, 'VIEWS / ANDROID_ALLOWED not found in src/app.jsx')
+        for page in {p for _, p in a.PAGES} | {'overview'}:
+            self.assertIn(page, allowed)
 
 
 class CertTests(unittest.TestCase):

@@ -704,7 +704,7 @@ if(typeof window!=='undefined'&&window.AndroidBridge)document.documentElement.cl
 const VIEWS=['overview','services','ai','media','network','fleet','storage','ops'];
 const SUBTABS={ops:['backups','energy','logs','timeline'],fleet:['hosts','updates'],ai:['live','gpus','history']};
 const DEFAULT_TAB={ops:'backups',fleet:'hosts',ai:'live'};
-const ANDROID_ALLOWED=new Set([...VIEWS,'infra','updates','ops/backups','ops/energy','ops/logs','ops/timeline','fleet/hosts','fleet/updates','ai/live','ai/gpus','ai/history']);
+const ANDROID_ALLOWED=new Set([...VIEWS,'infra','updates','hosts','ops/backups','ops/energy','ops/logs','ops/timeline','fleet/hosts','fleet/updates','ai/live','ai/gpus','ai/history']);
 function routeHash(view,tab){
  if(view==='ops')return '#/ops/'+(SUBTABS.ops.includes(tab)?tab:'backups');
  if(view==='fleet')return tab==='updates'?'#/fleet/updates':'#/fleet';
@@ -717,6 +717,7 @@ function parseRoute(rawHash){
  const [seg0,seg1]=clean.split('/');
  if(seg0==='infra')return {view:'ops',tab:'backups',redirect:true};
  if(seg0==='updates')return {view:'fleet',tab:'updates',redirect:true};
+ if(seg0==='hosts')return {view:'fleet',tab:'hosts',redirect:true};
  if(seg0==='ops'){
   const t=SUBTABS.ops.includes(seg1)?seg1:'backups';
   return {view:'ops',tab:t,redirect:!seg1||!SUBTABS.ops.includes(seg1)};
