@@ -523,7 +523,7 @@ function AskQwen({gpu,ai,slim=false,task=false}){
    catch{if(mounted.current&&current===version.current&&readId===checkId)setError('Model status unavailable. Checking again shortly.')}
    finally{clearTimeout(timeout);
     // Collapsed Ask AI (Spec C, Part D): one fetch on mount, then quiet until the card is expanded or a job is active.
-    if(mounted.current&&readId===checkId)timer=setTimeout(check,busyNow()?3000:(collapsedRef.current?Infinity:15000))}
+    if(mounted.current&&readId===checkId&&(busyNow()||!collapsedRef.current))timer=setTimeout(check,busyNow()?3000:15000)}
   }
   requestRef.current=()=>{clearTimeout(timer);controller?.abort();check()};check();
   const vis=()=>{if(!document.hidden&&(!collapsedRef.current||busyNow()))requestRef.current()};document.addEventListener('visibilitychange',vis);
@@ -1193,7 +1193,9 @@ function App(){
  // hidden, refreshed on visibility change.
  useEffect(()=>{let alive=true,again,inflight=false;
   async function get(){
+   // One loop only: a visibility or manual refresh must not start a second chain beside the pending timer.
    if(inflight)return;
+   clearTimeout(again);
    if(document.hidden){again=setTimeout(get,10000);return}
    inflight=true;
    try{const r=await fetch('/api/updates',{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error();
