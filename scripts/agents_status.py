@@ -36,7 +36,9 @@ CHANGE_RE = re.compile(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*\|\s*(.+?)\s*\|\s*(.
 # SVC|<runner unit state>|<paused 0/1> and JOB|<state>|<id>|<model>|<mtime>|<name>.
 QUEUE_SCRIPT = (
     'Q=%s\n'
-    'echo "SVC|$(systemctl is-active pi-queue 2>/dev/null || echo unknown)|$([ -e "$Q/PAUSED" ] && echo 1 || echo 0)"\n'
+    # is-active prints "inactive" AND exits non-zero, so an "|| echo" fallback would print a second word.
+    'S=$(systemctl is-active pi-queue 2>/dev/null)\n'
+    'echo "SVC|${S:-unknown}|$([ -e "$Q/PAUSED" ] && echo 1 || echo 0)"\n'
     'for d in running pending done failed; do\n'
     '  for f in $(ls -t "$Q/$d" 2>/dev/null | head -%d); do\n'
     '    p="$Q/$d/$f"; [ -f "$p" ] || continue\n'

@@ -66,6 +66,27 @@ class ParseQueueTests(unittest.TestCase):
         self.assertEqual(a.parse_queue('') , dict(paused=False, service='unknown', running=[], pending=[], done=[], failed=[]))
 
 
+class QueueScriptShellTests(unittest.TestCase):
+    """Runs the real QUEUE_SCRIPT under sh with a fake systemctl that behaves like the real one for a stopped
+    unit (prints "inactive", exits 3). The old "|| echo unknown" fallback printed a second word, which split
+    the SVC line and hid both the state and the PAUSED marker (a paused queue read as running/unknown)."""
+    def test_inactive_paused_queue_reads_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            q, b = Path(d) / 'queue', Path(d) / 'bin'
+            for sub in ('running', 'pending', 'done', 'failed'):
+                (q / sub).mkdir(parents=True)
+            (q / 'PAUSED').touch()
+            b.mkdir()
+            (b / 'systemctl').write_text('#!/bin/sh\necho inactive\nexit 3\n')
+            (b / 'systemctl').chmod(0o755)
+            script = a.QUEUE_SCRIPT.replace("Q=%s\n" % a.QUEUE_DIR, "Q=%s\n" % q, 1)
+            self.assertNotEqual(script, a.QUEUE_SCRIPT)
+            out = subprocess.run(['sh', '-c', script], capture_output=True, text=True,
+                                 env={'PATH': '%s:/usr/bin:/bin' % b}).stdout
+            parsed = a.parse_queue(out)
+            self.assertEqual((parsed['service'], parsed['paused']), ('inactive', True))
+
+
 class ParseUnitsTests(unittest.TestCase):
     def test_only_fleet_units_sorted_and_deduped(self):
         units = a.parse_units(UNITS_TEXT + '\n' + UNITS_TEXT)  # duplicated on purpose
