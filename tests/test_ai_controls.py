@@ -62,6 +62,34 @@ class PauseFileTests(unittest.TestCase):
         self.assertEqual(snap, dict(manual_paused=False, manual_pause_since=None, game_paused=False))
 
 
+class GameProbeCacheTests(unittest.TestCase):
+    def test_stale_value_never_blocks_the_reader(self):
+        import threading, time
+        # Another test's summary read may still have a real background probe in flight: let it finish first.
+        self.assertTrue(ai_monitor._game_probe_lock.acquire(timeout=10))
+        ai_monitor._game_probe_lock.release()
+        self.addCleanup(ai_monitor._game_cached.update, dict(ai_monitor._game_cached))
+        ai_monitor._game_cached.update(at=0.0, value=False)
+        gate, calls = threading.Event(), []
+        def slow_probe():
+            calls.append(1)
+            gate.wait(5)
+            return True
+        with patch.object(ai_monitor, 'game_running', slow_probe):
+            t0 = time.time()
+            self.assertFalse(ai_monitor.game_paused_cached())   # last value, at once
+            self.assertFalse(ai_monitor.game_paused_cached())   # second reader: no second probe
+            self.assertLess(time.time() - t0, 0.5)
+            gate.set()
+            for _ in range(100):
+                if ai_monitor._game_probe_lock.acquire(blocking=False):
+                    ai_monitor._game_probe_lock.release()
+                    break
+                time.sleep(0.02)
+            self.assertTrue(ai_monitor.game_paused_cached())    # refreshed in the background
+        self.assertEqual(len(calls), 1)
+
+
 class UnloadAllEnginesTests(unittest.TestCase):
     def test_unloads_every_loaded_engine_under_the_lock(self):
         calls = []
