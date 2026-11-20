@@ -105,7 +105,7 @@ class UnloadAllEnginesTests(unittest.TestCase):
              patch.object(ai_monitor, 'wait_strata', return_value=True), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
-        self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', strata='unloaded', coder='not-loaded'))
+        self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', strata='unloaded', coder='not-loaded', basalt='not-loaded'))
         self.assertEqual(calls[0], 'lock-begin')
         self.assertEqual(calls[-1], 'lock-end')
         self.assertIn('/unload8088', calls)
@@ -119,7 +119,7 @@ class UnloadAllEnginesTests(unittest.TestCase):
              patch.object(ai_monitor, 'strata', side_effect=OSError('no server')), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
-        self.assertEqual(result, dict(llama='unreachable', kvllama='failed', strata='unreachable', coder='unreachable'))
+        self.assertEqual(result, dict(llama='unreachable', kvllama='failed', strata='unreachable', coder='unreachable', basalt='unreachable'))
 
 
 class BrokerPauseTests(unittest.TestCase):

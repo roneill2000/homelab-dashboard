@@ -527,7 +527,7 @@ def unload_all_engines():
             except Exception as exc:
                 # URLError is an OSError subclass: a dead network path is 'unreachable', not a failure.
                 results[name] = 'unreachable' if isinstance(exc, OSError) else 'failed'
-        for name, port in (('strata', 8088), ('coder', 8089)):
+        for name, port in (('strata', 8088), ('coder', 8089), ('basalt', 8090)):
             try:
                 st = strata(port)
             except Exception:

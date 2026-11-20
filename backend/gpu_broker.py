@@ -30,8 +30,10 @@ import pc_net
 
 PC = '192.168.0.12'
 PORTS = {8080: 'llama', 8088: 'strata', 8089: 'coder', 8092: 'kvllama'}
-# The two Strata servers (one model each; the coder one starts unloaded with --lazy). Only one is ever loaded.
-STRATA = {'strata': 8088, 'coder': 8089}
+# The Strata-style servers (one model each, /health + /load + /unload; all but Flash start unloaded with --lazy). Only one
+# is ever loaded. 'basalt' (20 Nov 2026, opt-in): Basalt 0.5.0 serving the same ISTA Flash weights as model
+# 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has Strata's control API, so it is driven the same way.
+STRATA = {'strata': 8088, 'coder': 8089, 'basalt': 8090}
 # The two llama-server routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
 LLAMA = {'llama': 8080, 'kvllama': 8092}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
@@ -40,12 +42,12 @@ KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-heretic'}  # Cold F
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
 UNIFIED_PORT = 8000
-_names = {'at': 0.0, 'strata': '', 'coder': ''}
+_names = {'at': 0.0, 'strata': '', 'coder': '', 'basalt': ''}
 _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'strata': 0, 'coder': 0}
+_inflight = {'llama': 0, 'kvllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -539,9 +541,11 @@ def route(model, names=None):
     answers unknown ones itself."""
     m = (model or '').strip().lower()
     names = strata_names() if names is None else names
-    for engine in ('coder', 'strata'):
+    for engine in ('coder', 'strata', 'basalt'):
         if names.get(engine) and m == names[engine].lower():
             return engine
+    if 'basalt' in m:  # the opt-in Basalt Flash (only by its own name: Flash-Next names stay on Strata)
+        return 'basalt'
     if 'flash-next' in m or m.startswith('strata'):
         return 'coder' if 'coder' in m else 'strata'
     if m in KV_MODELS:
@@ -715,7 +719,7 @@ def _llama_models(port, label):
 
 
 def all_models():
-    """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the two Strata models."""
+    """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the Strata-style servers' models."""
     data, seen = [], set()
     for m in _llama_models(LLAMA['kvllama'], 'kvllama-server') + _llama_models(LLAMA['llama'], 'llama-server'):
         if m['id'] not in seen:
