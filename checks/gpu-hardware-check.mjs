@@ -8,6 +8,9 @@ const base=process.env.DASHBOARD_URL||'http://127.0.0.1:8799/';
 const browser=await chromium.launch({...(process.env.PW_NO_CHROME?{}:{channel:'chrome'}),headless:true});
 try{
  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ // Phones show the Engine monitor compact (speeds only) until 'Show engine detail'; this check reads the GPU card at
+ // phone widths too, so it starts with the detail open.
+ await page.addInitScript(()=>{try{localStorage.setItem('emon-more','true')}catch{}});
  const now=()=>Math.floor(Date.now()/1000);
  const HW=['pcie_gen','pcie_gen_max','pcie_width','pcie_width_max','sm_clock_mhz','mem_clock_mhz','pstate','clock_reasons'];
  const full={name:'NVIDIA GeForce RTX 5070 Ti',observed_at:now(),power_w:152.5,power_limit_w:300,temperature_c:55,

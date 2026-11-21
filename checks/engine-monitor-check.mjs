@@ -199,6 +199,13 @@ try {
   await page.goto(base);
   await page.getByRole('button', {name: 'Local AI', exact: true}).click();
   await page.waitForSelector('.emon-grid', {timeout: 20000});
+  // Phones start compact (speeds only) so the Ask box stays near the top; the button opens the rest.
+  await page.evaluate(() => { try { localStorage.removeItem('emon-more'); } catch {} });
+  await page.reload(); await page.getByRole('button', {name: 'Local AI', exact: true}).click();
+  await page.waitForSelector('.emon-grid', {timeout: 20000});
+  if (await page.locator('.emon-card--main').isVisible()) problems.push('phone: detail cards show before Show engine detail');
+  if (!(await page.locator('.emon-card--speed').isVisible())) problems.push('phone: the speed card is hidden in compact mode');
+  await page.getByRole('button', {name: 'Show engine detail'}).click();
   await page.locator('.emon-card--main .emon-tabs button', {hasText: 'Requests'}).click();
   await page.waitForTimeout(300);
   const phoneCols = (await page.locator('.emon-grid').evaluate(el => getComputedStyle(el).gridTemplateColumns)).split(' ').length;
@@ -209,6 +216,7 @@ try {
   const overflowing = await page.evaluate(() => [...document.querySelectorAll('.emon-card')].filter(c => c.scrollWidth > c.clientWidth + 2).map(c => c.className.replace('m3-card m3-card--outlined panel ', '')));
   if (overflowing.length) problems.push(`phone: cards overflow their column: ${overflowing.join(', ')}`);
   if (!(await page.locator('.emon-card--main .table-scroll').evaluate(el => el.scrollWidth > el.clientWidth + 2))) problems.push('phone: the request table is not scrollable');
+  await page.getByRole('button', {name: 'Show less'}).click();   // back to compact for later runs
   await page.setViewportSize({width: 1280, height: 900});
   if (page.url().includes('view=ai') && (await page.locator('.emon-grid').count()) !== 1) problems.push('wide: the monitor grid disappeared');
 } finally {

@@ -528,12 +528,12 @@ function EmExpertsCard({ex}){
   {ex.totals&&<EmExpertTotals t={ex.totals}/>}
  </article>}
 // Basalt's Speed hero: the two live rates, each with its trace, and the last request's numbers underneath.
-function EmSpeedCard({sp}){
+function EmSpeedCard({sp,busy}){
  if(!sp)return null;
- const hero=[['Decode',sp.decode,sp.decode_hist,'var(--md-custom-orange)','var(--md-custom-amber)'],['Prefill',sp.prefill,sp.prefill_hist,'var(--md-chart-1)','var(--md-chart-2)']];
+ const hero=[['Decode',sp.decode,sp.decode_hist,'var(--md-sys-color-primary)','var(--md-sys-color-primary)'],['Prefill',sp.prefill,sp.prefill_hist,'var(--md-chart-2)','var(--md-chart-2)']];   // orange is kept for warnings (21 Nov 2026)
  return <article className="m3-card m3-card--outlined panel emon-card emon-card--speed">
   <div className="emon-hero">{hero.map(([label,x,series,c1,c2])=><div key={label}>
-   <small>{label}</small><strong className={valid(x)?'is-live':''}>{num(x,1)}<em>tok/s</em></strong>
+   <small>{label}</small><strong className={busy&&valid(x)?'is-live':''} style={busy&&valid(x)?{color:c1}:undefined}>{num(x,1)}<em>tok/s</em></strong>
    <Spark values={series||[]} color={c1}/></div>)}</div>
   <p className="emon-hfoot"><span>{sp.prefill_note||'Last request'}</span>
    {valid(sp.prompt)&&<span>Prompt {num(sp.prompt)} tok{valid(sp.prompt_ms)?` · ${durMs(sp.prompt_ms)}`:''}</span>}
@@ -662,18 +662,21 @@ const emonLabel=m=>({generating:'Generating',reading:'Reading prompt',loading:'L
 // The panel itself. One payload from GET /api/ai/monitor; every card hides when its data is absent, so an older
 // exporter, an engine with no monitor page, or an asleep gaming PC still renders a clean panel.
 function EngineMonitorPanel({m}){
+ // Phones get the speeds only until asked: the whole panel stacked is ~2,200 px and buried the Ask box (21 Nov 2026).
+ const [more,setMore]=useStored('emon-more',false);
  if(!m)return null;
  if(m.error&&!m.gpu&&!m.speed)return <section className="emon"><div className="section-heading"><div><h2>Engine monitor</h2><p>Readings from the engine and the gaming PC, refreshed by the dashboard server.</p></div><Badge state={null} label="No data"/></div>
   <p className="emon-empty">No data yet: {m.error}. The panel updates by itself within a few seconds.</p></section>;
- return <section className="emon"><div className="section-heading"><div><h2>Engine monitor</h2>
+ return <section className={'emon'+(more?'':' emon--compact')}><div className="section-heading"><div><h2>Engine monitor</h2>
    <p>{[m.model,m.host&&`on ${m.host}`,m.version&&`engine ${m.version}`].filter(Boolean).join(' · ')||'No model loaded on the GPU'}</p></div>
   <Badge state={emonBadge(m.state)} label={emonLabel(m)}/></div>
   <div className="emon-grid">
    <div className="emon-side"><EmGpuCard gpu={m.gpu}/><EmSystemCard sys={m.system}/><EmExpertsCard ex={m.experts}/></div>
-   <EmSpeedCard sp={m.speed}/>
+   <EmSpeedCard sp={m.speed} busy={m.state==='generating'||m.state==='reading'}/>
    <EmMainCard m={m}/>
    <EmLogsCard m={m}/>
   </div>
+  <button type="button" className="emon-more" aria-expanded={more} onClick={()=>setMore(!more)}>{more?'Show less':'Show engine detail'}</button>
   {m.error&&<p className="emon-note">{m.error}</p>}
  </section>}
 function PcGpuPanel({live,history:h,ranges}){

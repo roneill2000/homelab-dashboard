@@ -754,7 +754,7 @@ h1{font-size:36px}
 .emon-hd{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:14px 18px 0;font-size:13px;
  color:var(--md-sys-color-on-surface-variant)}
 .emon-hd>b{font-size:14.5px;font-weight:600;color:var(--md-sys-color-on-surface);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.emon-hd>span{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.emon-hd>span{font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* A hardware card's reading rows: the name on the left, the number on the right, its trace underneath (Basalt's .sb-gpu rows). The VRAM meter is the first row of the GPU card, as in Basalt's vramRow. */
 .emon-rows{display:flex;flex-direction:column;gap:12px;padding:12px 18px 16px;margin:0;min-width:0}
 .emon-rows>.meter{padding:0}
@@ -774,7 +774,7 @@ h1{font-size:36px}
  font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface-variant)}
 .emon-hw-warn{font-style:normal;color:var(--md-custom-amber)}
 .emon-note{padding:0 18px 14px;font-size:13px;color:var(--md-sys-color-on-surface-variant)}
-.emon-foot{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;color:var(--md-sys-color-on-surface-variant);overflow:hidden;text-overflow:ellipsis}
+.emon-foot{font-size:11.5px;color:var(--md-sys-color-on-surface-variant);overflow:hidden;text-overflow:ellipsis}
 /* Basalt's expert legend (drawSide): one bar per tier in its order (VRAM, Peer, CPU, SSD) with the share beside it. */
 .emon-tiers{display:flex;flex-direction:column;gap:12px;padding:12px 18px 16px}
 .emon-tierbar{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px;background:var(--md-sys-color-surface-variant)}
@@ -783,7 +783,7 @@ h1{font-size:36px}
 .emon-tierleg>div{display:grid;grid-template-columns:8px auto 1fr;column-gap:7px;align-items:center;white-space:nowrap}
 .emon-tierleg>div::before{content:"";width:8px;height:8px;border-radius:2px;background:var(--c)}
 .emon-tierleg span{font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
-.emon-tierleg b{grid-column:3;justify-self:end;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13.5px;
+.emon-tierleg b{grid-column:3;justify-self:end;font-variant-numeric:tabular-nums;font-size:13.5px;
  font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface)}
 /* Experts read from the SSD is a warning, so the card and its legend turn amber (Basalt's .spill). */
 .emon-card--experts.is-warn{border-color:color-mix(in srgb,var(--md-custom-amber) 55%,transparent)}
@@ -794,23 +794,28 @@ h1{font-size:36px}
 .emon-hero>div+div{border-left:1px solid var(--md-sys-color-outline-variant)}
 .emon-hero small{font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
 .emon-hero strong{margin-top:8px;font-size:40px;font-weight:600;line-height:1;letter-spacing:-.02em;
- font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface-variant)}
-.emon-hero strong.is-live{color:var(--md-custom-orange)}
+ font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface)}
+.emon-hero strong.is-live{color:var(--md-sys-color-primary)}   /* the inline style sets each rate to its own trace colour */
 .emon-hero strong em{font-style:normal;font-size:13px;font-weight:400;color:var(--md-sys-color-on-surface-variant);margin-left:7px}
 .emon-hero .emon-spark{flex:1 1 auto;height:auto;min-height:62px;margin-top:14px}
 .emon-hfoot{display:flex;flex-wrap:wrap;gap:4px 16px;border-top:1px solid var(--md-sys-color-outline-variant);
  padding:12px 18px;margin:0;font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
 .emon-hfoot span{font-variant-numeric:tabular-nums;white-space:nowrap}
 /* Detail card: the tabs, then one pane (Basalt's .tabs and .pane). */
-.emon-tabs{display:flex;gap:4px;padding:10px 12px;border-bottom:1px solid var(--md-sys-color-outline-variant)}
-.emon-tabs button{padding:6px 14px;border-radius:6px;font-size:13.5px;font-weight:500;color:var(--md-sys-color-on-surface-variant)}
-@media (hover:hover){.emon-tabs button:hover{color:var(--md-sys-color-on-surface)}}
-.emon-tabs button[aria-selected="true"]{background:var(--md-sys-color-surface-container);color:var(--md-sys-color-on-surface)}
+.emon-tabs{display:flex;flex-wrap:wrap;gap:8px;padding:12px 14px;border-bottom:1px solid var(--md-sys-color-outline-variant)}
+/* M3 filter chips (the browser's own button box showed through on phones: grey fill, thick border). */
+.emon-tabs button{appearance:none;-webkit-appearance:none;margin:0;display:inline-flex;align-items:center;min-height:36px;padding:0 16px;
+ border:1px solid var(--md-sys-color-outline-variant);border-radius:18px;background:transparent;font:inherit;font-size:14px;
+ font-weight:500;letter-spacing:.1px;color:var(--md-sys-color-on-surface-variant);box-shadow:none}
+@media (hover:hover){.emon-tabs button:hover{background:color-mix(in srgb,var(--md-sys-color-on-surface) 8%,transparent);color:var(--md-sys-color-on-surface)}}
+.emon-tabs button:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:2px}
+.emon-tabs button[aria-selected="true"]{border-color:transparent;background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container)}
+@media (pointer:coarse){.emon-tabs button{min-height:40px}}
 .emon-pane{display:flex;flex-direction:column;gap:14px;padding:14px 0 16px;min-width:0}
 .emon-tbl{width:100%;border-collapse:collapse}
 .emon-tbl th,.emon-tbl td{padding:6px 18px;font-size:12.5px;line-height:1.5;white-space:nowrap;border-bottom:1px solid var(--md-sys-color-surface-container)}
 .emon-tbl th{font-weight:400;text-align:left;color:var(--md-sys-color-on-surface-variant)}
-.emon-tbl td{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface)}
+.emon-tbl td{font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface)}
 .emon-tbl tr:last-child td{border-bottom:0}
 .emon-tbl .r{text-align:right}
 .emon-tbl tr.is-bad td{color:var(--md-custom-orange)}
@@ -833,8 +838,8 @@ h1{font-size:36px}
 .emon-ctx-chart svg{position:absolute;left:0;top:0;width:calc(100% - 44px);height:100%;overflow:visible}
 .emon-ctx-base{stroke:var(--md-sys-color-outline-variant)}
 .emon-ctx-mid{stroke:var(--md-sys-color-outline-variant);stroke-dasharray:2 4}
-.emon-ctx-p{fill:var(--md-chart-2);opacity:.55}
-.emon-ctx-g{fill:var(--md-custom-orange)}
+.emon-ctx-p{fill:var(--md-chart-2);opacity:.7}
+.emon-ctx-g{fill:var(--md-sys-color-primary)}
 .emon-ctx-tk{position:absolute;right:0;transform:translateY(-50%);font-size:10px;font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface-variant)}
 .emon-ctx-xl{position:absolute;left:0;bottom:-16px;width:calc(100% - 44px);display:flex;justify-content:space-between;font-size:10px;color:var(--md-sys-color-on-surface-variant)}
 .emon-totals,.emon-holder,.emon-empty{font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
@@ -848,8 +853,15 @@ h1{font-size:36px}
 .emon-mem{padding:0}
 .emon-logs .is-warn{color:var(--md-custom-amber)}
 .emon-logs .is-error{color:var(--md-custom-orange)}
+.emon-logs .emon-empty{padding:2px 0;font-family:var(--md-ref-typeface-plain);font-size:13px;line-height:1.5}
 /* Basalt's own breakpoints, adapted to our page width: sidebar plus two columns, then sidebar plus one, then stacked. */
 @media (max-width:1200px){.emon-grid{grid-template-columns:minmax(0,300px) minmax(0,1fr);grid-template-areas:"side hero" "side main" "side logs"}}
+.emon-more{display:none}
+@media (max-width:760px){
+ .emon--compact .emon-card--main,.emon--compact .emon-card--logs,.emon--compact .emon-side{display:none}
+ .emon-more{appearance:none;-webkit-appearance:none;display:flex;align-items:center;justify-content:center;width:100%;min-height:48px;margin:12px 0 0;
+  border:1px solid var(--md-sys-color-outline-variant);border-radius:24px;background:transparent;font:inherit;font-size:14px;font-weight:500;
+  color:var(--md-sys-color-primary)}}
 @media (max-width:760px){.emon-grid{grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "main" "logs" "side"}
  .emon-hero{grid-template-columns:minmax(0,1fr)}
  .emon-hero>div+div{border-left:0;border-top:1px solid var(--md-sys-color-outline-variant)}
