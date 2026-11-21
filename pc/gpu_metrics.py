@@ -9,6 +9,11 @@ clock_reasons, the driver's clocks-event bitmask (NVML nvmlClocksEventReason*, e
 no throttling). Every hardware field is optional: a value NVML cannot provide is left out of the body, never an
 error and never a zero. clock_reasons comes from nvmlDeviceGetCurrentClocksEventReasons, or from the older
 nvmlDeviceGetCurrentClocksThrottleReasons when that newer symbol is missing.
+System detail (added 21 Nov 2026, for the Engine monitor's System card): cpu_pct, ram_used_mib, ram_total_mib and
+disk_read_mb - the same four numbers Basalt's own monitor page shows (MIT, Jesus Gulfo). They read through PDH like
+the CPU energy counters: Processor(_Total) percent processor time, Memory Available MBytes and PhysicalDisk(_Total)
+Disk Read Bytes/sec, with the total RAM from kernel32 GetPhysicallyInstalledSystemMemory. The disk rate counter
+needs two collections before it reports, so the first read leaves it out, like the package watts.
 Reads NVIDIA's driver library (nvml.dll) and Windows' own CPU energy counters (PDH API, pdh.dll) directly through
 ctypes: microseconds per read, no process launched, nothing runs between requests. The CPU fields come from
 \Energy Meter(RAPL_Package0_PKG)\Energy and \Power: cpu_energy_j is the cumulative package energy in joules
@@ -229,6 +234,76 @@ class Rapl:
         return self.lib.PdhGetFormattedCounterValue(handle, fmt, None, ctypes.byref(out)) == 0 and out.status == 0
 
 
+def _installed_memory_mib():
+    """Installed RAM in whole MiB. GetPhysicallyInstalledSystemMemory reports kilobytes; None off Windows or on a
+    failing call (the panel then shows RAM used without a total)."""
+    try:
+        out = ctypes.c_ulonglong()
+        if ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(out)) == 0:
+            return None
+        return int(out.value // 1024)
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _read_round(ok, value, digits):
+    """Round a counter value that was read successfully; None when the read failed."""
+    return round(value, digits) if ok else None
+
+
+class Counters:
+    """Windows CPU, memory and disk counters for the Engine monitor's System card (21 Nov 2026). PDH in the same
+    style as Rapl: one open query, read once per /gpu refresh under the 2 s cache, no thread, no timer. The English
+    counter names are used so the reading does not depend on the system language. Returns
+    (cpu_pct, ram_used_mib, ram_total_mib, disk_read_mb); a value PDH will not give right now is None, so the caller
+    leaves the field out instead of sending a wrong number. Disk Read Bytes/sec is a rate counter: like the package
+    watts it needs a second collect before it reports."""
+
+    def __init__(self):
+        self.lib = _load_pdh()
+        if self.lib is None:
+            raise OSError('pdh.dll unavailable')
+        self.query = ctypes.c_void_p()
+        if self.lib.PdhOpenQueryW(None, 0, ctypes.byref(self.query)) != 0:
+            raise OSError('PdhOpenQueryW failed')
+        self.cpu = self._counter(r'\Processor(_Total)\% Processor Time')
+        self.avail = self._counter(r'\Memory\Available MBytes')
+        self.disk = self._counter(r'\PhysicalDisk(_Total)\Disk Read Bytes/sec')
+        if not (self.cpu or self.avail or self.disk):
+            self.lib.PdhCloseQuery(self.query)
+            raise OSError('no CPU, memory or disk counter')
+        self.lib.PdhCollectQueryData(self.query)   # first sample; the disk rate needs a second collect to read
+        self.total_mib = _installed_memory_mib()
+        self.reads = 0
+
+    def _counter(self, path):
+        handle = ctypes.c_void_p()
+        if self.lib.PdhAddEnglishCounterW(self.query, path, 0, ctypes.byref(handle)) != 0:
+            return None
+        return handle
+
+    def _get(self, handle, fmt, out):
+        """One formatted counter read; True when the call and the counter status are valid. Separate so tests can
+        supply canned values on Linux, where pdh.dll cannot load."""
+        return self.lib.PdhGetFormattedCounterValue(handle, fmt, None, ctypes.byref(out)) == 0 and out.status == 0
+
+    def read(self):
+        try:
+            if self.lib.PdhCollectQueryData(self.query) not in (0, 1):
+                return None, None, None, None
+            self.reads += 1
+            dbl = _FormattedDouble()
+            cpu = _read_round(self._get(self.cpu, _PDH_DOUBLE, dbl), dbl.value, 1) if self.cpu else None
+            large = _FormattedLarge()
+            avail = int(large.value) if (self.avail and self._get(self.avail, _PDH_LARGE, large)) else None
+            rate = _FormattedDouble()
+            disk = _read_round(self._get(self.disk, _PDH_DOUBLE, rate), rate.value / 1_000_000.0, 2) if (self.disk and self.reads >= 2) else None
+        except Exception:
+            return None, None, None, None
+        used = max(self.total_mib - avail, 0) if (self.total_mib is not None and avail is not None) else None
+        return cpu, used, self.total_mib, disk
+
+
 _lock = threading.Lock()
 _cache = {'at': 0.0, 'body': b'{}'}
 try:
@@ -239,6 +314,10 @@ try:
     _rapl = Rapl()
 except Exception:
     _rapl = None
+try:
+    _counters = Counters()
+except Exception:
+    _counters = None
 
 
 def snapshot():
@@ -250,6 +329,12 @@ def snapshot():
                 data['source'] = 'nvml' if _nvml else 'nvidia-smi'
             except Exception:
                 data = {'error': 'GPU reading failed'}
+            if _counters:
+                cpu_pct, ram_used_mib, ram_total_mib, disk_read_mb = _counters.read()
+                for key, value in (('cpu_pct', cpu_pct), ('ram_used_mib', ram_used_mib),
+                                   ('ram_total_mib', ram_total_mib), ('disk_read_mb', disk_read_mb)):
+                    if value is not None:
+                        data[key] = value
             if _rapl:
                 cpu_energy_j, cpu_pkg_w = _rapl.read()
                 data['cpu_energy_j'] = cpu_energy_j

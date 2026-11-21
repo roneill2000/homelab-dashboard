@@ -22,6 +22,8 @@ class FakeLib:
         return 0
 
     def PdhAddEnglishCounterW(self, *args):
+        # The real call writes a non-null counter handle into the caller's out argument.
+        ctypes.cast(args[3], ctypes.POINTER(ctypes.c_void_p))[0] = 0x1000
         return 0
 
     def PdhCloseQuery(self, *args):
@@ -313,6 +315,95 @@ class RaplTests(unittest.TestCase):
     def test_module_loads_without_pdh_on_linux(self):
         self.assertIsNone(g._rapl)  # pdh.dll cannot load here; the endpoint simply omits the cpu fields
         self.assertIsNone(g._nvml)
+        self.assertIsNone(g._counters)
+        self.assertIsNone(g._installed_memory_mib())   # no kernel32 off Windows
+
+
+# --- The System card counters (21 Nov 2026): CPU %, RAM, disk read. ---
+class StubCounters(g.Counters):
+    """A Counters whose formatted reads are canned: % Processor Time, Available MBytes and Disk Read Bytes/sec."""
+
+    def __init__(self, cpu=72.6, avail_mb=1024, disk_bytes=395276315.0, total_mib=32768, disk=True):
+        self.lib = FakeLib()
+        self.query = ctypes.c_void_p(0x100)
+        # distinct, non-null: a NULL counter handle reads as False, and the code must not treat it as 'no counter'
+        self.cpu, self.avail = ctypes.c_void_p(1), ctypes.c_void_p(2)
+        self.disk = ctypes.c_void_p(3) if disk else None
+        self.reads = 0
+        self.total_mib = total_mib
+        self.values = (cpu, avail_mb, disk_bytes)
+
+    def _get(self, handle, fmt, out):
+        cpu, avail, disk = self.values
+        if handle is self.cpu:
+            out.status, out.value = 0, cpu
+        elif handle is self.avail:
+            out.status, out.value = 0, avail
+        else:
+            out.status, out.value = 0, disk
+        return True
+
+
+class CountersTests(unittest.TestCase):
+    def test_init_primes_the_query(self):
+        with patch.object(g, '_load_pdh', return_value=FakeLib()), patch.object(g, '_installed_memory_mib', return_value=32768):
+            c = g.Counters()
+        self.assertEqual(c.reads, 0)          # the priming collect is not a read
+        self.assertEqual(c.total_mib, 32768)  # 32 GiB, whole MiB
+
+    def test_first_read_has_no_disk_rate_yet(self):
+        c = StubCounters()
+        cpu, used, total, disk = c.read()
+        self.assertEqual(cpu, 72.6)
+        self.assertEqual((used, total), (31744, 32768))   # total minus Available MBytes
+        self.assertIsNone(disk)                            # a rate counter needs two collects
+
+    def test_second_read_reports_disk_read_in_mb_per_s(self):
+        c = StubCounters()
+        c.read()
+        self.assertEqual(c.read()[3], 395.28)              # 395,276,315 B/s -> 395.28 MB/s
+
+    def test_failed_collection_returns_no_values_not_zeros(self):
+        c = StubCounters()
+        c.read()
+        c.lib.collect_status = 2
+        self.assertEqual(c.read(), (None, None, None, None))
+
+    def test_no_total_ram_leaves_used_out(self):
+        c = StubCounters(total_mib=None)
+        cpu, used, total, disk = c.read()
+        self.assertEqual(cpu, 72.6)
+        self.assertIsNone(used)
+        self.assertIsNone(total)
+
+    def test_a_missing_counter_is_left_out_not_zero(self):
+        c = StubCounters(disk=False)
+        c.read()
+        self.assertEqual(c.read()[3], None)
+
+    def test_used_ram_is_never_negative(self):
+        # Available MBytes above the installed total (a counter quirk on a machine with a RAM disk) must not read as
+        # negative RAM used.
+        self.assertEqual(StubCounters(avail_mb=40000, total_mib=32768).read()[1], 0)
+
+    def test_snapshot_adds_the_system_fields_to_the_gpu_body(self):
+        with patch.object(g, '_nvml', nvml_reader(FakeNvml())), patch.object(g, '_rapl', None), \
+             patch.object(g, '_counters', StubCounters()):
+            g._cache.update(at=0.0, body=b'{}')
+            body = json.loads(g.snapshot())
+        self.assertEqual(body['cpu_pct'], 72.6)
+        self.assertEqual(body['ram_used_mib'], 31744)
+        self.assertEqual(body['ram_total_mib'], 32768)
+        self.assertNotIn('disk_read_mb', body)     # the first read has no rate yet
+        self.assertEqual(body['utilization_pct'], 84)   # the GPU readings are untouched
+
+    def test_snapshot_omits_them_when_pdh_is_unavailable(self):
+        with patch.object(g, '_nvml', nvml_reader(FakeNvml())), patch.object(g, '_rapl', None), \
+             patch.object(g, '_counters', None):
+            g._cache.update(at=0.0, body=b'{}')
+            body = json.loads(g.snapshot())
+        for key in ('cpu_pct', 'ram_used_mib', 'ram_total_mib', 'disk_read_mb'):
+            self.assertNotIn(key, body)
 
 
 if __name__ == '__main__':

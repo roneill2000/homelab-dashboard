@@ -1297,6 +1297,35 @@ def patch_ai_queue(source):
     return source
 
 
+def patch_ai_monitor(source):
+    """GET /api/ai/monitor: the Engine monitor payload for the panel at the top of Local AI (21 Nov 2026). The
+    ai_monitor collector loop builds it (at most every 2 s, only while the Local AI page is open), so this route
+    only says someone is watching and returns the cached payload: it never fetches from the gaming PC on the
+    request path, and it cannot load a model, wake the PC or touch the GPU queue."""
+    marker = '# HOMELAB_AI_MONITOR_V1'
+    if marker in source:
+        return source
+    route = (f'        {marker}\n'
+             '        if self.path == "/api/ai/monitor":\n'
+             '            import ai_monitor\n'
+             '            ai_monitor.request_live()\n'
+             '            body = json.dumps(ai_monitor.monitor_snapshot()).encode("utf-8")\n'
+             '            self.send_response(200)\n'
+             '            self.send_header("Content-Type", "application/json")\n'
+             '            self.send_header("Cache-Control", "no-store")\n'
+             '            self.end_headers()\n'
+             '            self.wfile.write(body)\n'
+             '            return\n')
+    route_at = '        if self.path.startswith("/api/telemetry"):\n'
+    if source.count(route_at) != 1:
+        raise ValueError('dashboard handler shape changed; ai-monitor patch not applied')
+    source = source.replace(route_at, route + route_at)
+    compile(source, '<dashboard>', 'exec')
+    if marker + '\n' + route_at not in source:
+        raise ValueError('ai-monitor patch must leave the telemetry route uncommented')
+    return source
+
+
 def patch_storage_fast(source):
     """/api/storage from the collector's in-memory snapshot (rebuilt every 10 s), gzipped: about 0.4 s became a few ms,
     so the Overview's activity and backup rows are there as soon as the app or site opens."""

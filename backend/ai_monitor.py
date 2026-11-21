@@ -46,6 +46,10 @@ _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
 GPU_KEYS = ('power_w', 'power_limit_w', 'temperature_c', 'utilization_pct', 'memory_util_pct', 'vram_used_mib',
             'vram_total_mib', 'fan_pct', 'clock_mhz', 'pcie_gen', 'pcie_gen_max', 'pcie_width', 'pcie_width_max',
             'sm_clock_mhz', 'mem_clock_mhz', 'pstate', 'clock_reasons')
+# The System card of the Engine monitor (21 Nov 2026): the same four numbers Basalt's own monitor page shows, read
+# by the PC exporter from Windows' own counters. Kept out of GPU_KEYS: they are not GPU readings and are not stored
+# in the GPU history.
+SYSTEM_KEYS = ('cpu_pct', 'ram_used_mib', 'ram_total_mib', 'disk_read_mb')
 
 
 def request_live(seconds=30):
@@ -63,12 +67,13 @@ def pc_gpu_poll(now):
         raw = fetch(PC_GPU_URL)
         if not isinstance(raw, dict) or raw.get('error'):
             raise ValueError('GPU reading failed')
-        sample = {k: raw.get(k) for k in GPU_KEYS if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool)}
+        sample = {k: raw.get(k) for k in GPU_KEYS + SYSTEM_KEYS if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool)}
         sample['name'] = raw.get('name') if isinstance(raw.get('name'), str) else None
         sample['observed_at'] = int(now)
         _pc_gpu['latest'] = sample
         _pc_gpu['error'] = None
-        _pc_gpu['history'] = (_pc_gpu['history'] + [{'ts': int(now), **{k: sample.get(k) for k in ('power_w', 'temperature_c', 'utilization_pct', 'vram_used_mib')}}])[-150:]
+        point = {'ts': int(now), **{k: sample.get(k) for k in ('power_w', 'temperature_c', 'utilization_pct', 'vram_used_mib')}}
+        _pc_gpu['history'] = (_pc_gpu['history'] + [point])[-150:]
     except Exception:
         _pc_gpu['error'] = 'GPU metrics unavailable'
 
@@ -90,9 +95,11 @@ def unload(base_url, token, model):
         return response.status
 
 
-def fetch(url, token=None):
+def fetch(url, token=None, timeout=4):
+    """GET a JSON body. The Engine monitor uses its own 2 s timeout: a sleeping or half-awake PC must not hold a
+    2 s poll open for 4 s (and a monitor poll runs every 2 s)."""
     headers = {'Authorization': 'Bearer ' + token} if token else {}
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=4) as response:
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
         raw = response.read(262145)
     if len(raw) > 262144:
         raise ValueError('AI response exceeds limit')
@@ -201,6 +208,17 @@ def apply_strata_speed(result, now):
             return
 
 
+def _decoded_count(slot):
+    """How many tokens the active slot has decoded. llama-server sends next_token as a list of per-slot entries,
+    older builds as one dict; 0 when the slot reports none."""
+    tok = (slot or {}).get('next_token')
+    if isinstance(tok, list) and tok:
+        return int(tok[0].get('n_decoded') or 0)
+    if isinstance(tok, dict):
+        return int(tok.get('n_decoded') or 0)
+    return 0
+
+
 def _poll_llama(v1_url, token, state, poll_gpu=False):
     # 1. Fetch model list
     model_list = models(fetch(v1_url + '/models', token))
@@ -227,14 +245,14 @@ def _poll_llama(v1_url, token, state, poll_gpu=False):
                 # Watchdog: a slot that stays "processing" with no new tokens for STUCK_SECONDS is stuck; unload the
                 # model so the GPU stops working (the router reloads it on the next request).
                 if active_slot:
-                    tok = active_slot.get('next_token')
-                    dec = tok[0].get('n_decoded', 0) if isinstance(tok, list) and tok else (tok or {}).get('n_decoded', 0) if isinstance(tok, dict) else 0
+                    dec = _decoded_count(active_slot)
                     key = (loaded_model, active_slot.get('id_task'))
                     if state['stuck'] and state['stuck']['key'] == key and state['stuck']['decoded'] == dec:
                         if now - state['stuck']['since'] >= STUCK_SECONDS:
                             try:
                                 unload(base_url, token, loaded_model)
-                                state['watchdog'] = dict(action='unloaded', model=loaded_model, at=int(now), stuck_seconds=int(now - state['stuck']['since']))
+                                state['watchdog'] = dict(action='unloaded', model=loaded_model, at=int(now),
+                                                         stuck_seconds=int(now - state['stuck']['since']))
                             except Exception:
                                 state['watchdog'] = dict(action='unload_failed', model=loaded_model, at=int(now))
                             state['stuck'] = None
@@ -245,10 +263,7 @@ def _poll_llama(v1_url, token, state, poll_gpu=False):
                 if active_slot:
                     is_active = True
                     is_recent = False
-                    decoded = 0
-                    tokens = active_slot.get('next_token')
-                    if isinstance(tokens, list) and tokens:
-                        decoded = tokens[0].get('n_decoded', 0)
+                    decoded = _decoded_count(active_slot)
                     task_id = active_slot.get('id_task')
 
                     # Reset buffer if new task or counter rolled backwards
@@ -376,6 +391,10 @@ def start():
                 collect(min_interval=1.0)
             except Exception:
                 pass
+            try:
+                monitor_collect()   # the Engine monitor payload; gated on request_live() and its own 2 s interval
+            except Exception:
+                pass
             time.sleep(1.2)
     t = threading.Thread(target=loop, name='ai-speed-collector', daemon=True)
     t.start()
@@ -482,7 +501,8 @@ def game_paused_cached(max_age=15.0):
 
 
 def strata_post(path, port=8088):
-    req = urllib.request.Request((STRATA_BASE if port == 8088 else f'http://192.168.0.12:{port}') + path, data=b'{}', method='POST', headers={'Content-Type': 'application/json'})
+    base = STRATA_BASE if port == 8088 else f'http://192.168.0.12:{port}'
+    req = urllib.request.Request(base + path, data=b'{}', method='POST', headers={'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=SWITCH_TIMEOUT) as response:
         return response.status
 
@@ -586,3 +606,436 @@ def switch_engine(target, start=True):
     if start:
         threading.Thread(target=_run_switch, args=(target,), daemon=True).start()
     return True, state
+
+
+# ---- Engine monitor (21 Nov 2026) -----------------------------------------------------------------------
+# The Engine monitor panel at the top of Local AI copies Basalt's own monitor page (MIT, Jesus Gulfo), so it reads
+# the same numbers from the same places. While Basalt (:8090) is the loaded engine: its GET /metrics (engine, live,
+# requests, best, totals, hardware, history), GET /slots and GET /api/logs?after=n. For every other engine: what
+# this module already measures (the loaded model, live tok/s), the broker's GET /queue/status, the recorded request
+# log (ai_history) and the PC's own exporter for the GPU and System readings. Fetched at most every
+# MONITOR_INTERVAL, only while the Local AI page is open (request_live()), and only after an engine answered: an
+# asleep PC is not probed, no request reaches the GPU broker's queue or a model endpoint, and Basalt's /slots is
+# polled no faster than its own page polls it. The GPU and System cards always prefer the PC's own exporter
+# (:9835), which also reports the fan, clocks, P-state and throttle reasons Basalt does not send.
+BASALT_BASE = 'http://192.168.0.12:8090'
+BASALT_METRICS = BASALT_BASE + '/metrics'
+BASALT_SLOTS = BASALT_BASE + '/slots'
+BASALT_LOGS = BASALT_BASE + '/api/logs'
+BROKER_QUEUE_URL = 'http://127.0.0.1:8000/queue/status'
+MONITOR_INTERVAL = 2.0     # the same 2 s the GPU exporter and the live feed use
+MONITOR_TIMEOUT = 2.0
+MONITOR_HIST = 60          # one chart window: the last 60 seconds
+MONITOR_REQUESTS = 12      # Basalt's own /metrics request list is 12 rows
+MONITOR_LOG_LINES = 120    # the log window kept for the panel
+MONITOR_REQUEST_HOURS = 24 # the request list and best rates of an engine with no monitor API of its own
+# engine id -> key in _latest, in the order the panel prefers when more than one could be described
+MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('strata', 'strata'), ('coder', 'coder'))
+_monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}
+
+
+def monitor_num(value):
+    """A number the panel can show: int or float, never a bool, never NaN."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value else None
+
+
+def monitor_mib(value):
+    """Bytes to whole MiB: Basalt reports VRAM and RAM in bytes, the exporter and the panel use MiB."""
+    n = monitor_num(value)
+    return int(round(n / 1048576)) if n is not None else None
+
+
+def monitor_series(values, count=MONITOR_HIST):
+    """A chart series: the last `count` values, None where the engine reported none, padded to `count` so a card
+    keeps its shape (Basalt's tail(), MIT, Jesus Gulfo)."""
+    out = [monitor_num(v) for v in values][-count:] if isinstance(values, list) else []
+    return [None] * (count - len(out)) + out
+
+
+def monitor_history(now):
+    """The GPU chart series from the exporter's own samples, the last MONITOR_HIST seconds. Empty when the exporter
+    is not answering, so the panel can fall back to the engine's own samples."""
+    with _lock:
+        samples = [s for s in _pc_gpu['history'] if monitor_num(s.get('ts')) is not None and s['ts'] >= now - MONITOR_HIST]
+    return {'load': [s.get('utilization_pct') for s in samples], 'power': [s.get('power_w') for s in samples],
+            'temp': [s.get('temperature_c') for s in samples]}
+
+
+def basalt_gpu(metrics):
+    """Basalt's hardware.gpus[0], in the exporter's own field names, so one card reads either source."""
+    g = next((x for x in ((metrics.get('hardware') or {}).get('gpus') or []) if isinstance(x, dict)), {})
+    s = next((x for x in ((metrics.get('hardware_static') or {}).get('gpus') or []) if isinstance(x, dict)), {})
+    return {'name': s.get('name') if isinstance(s.get('name'), str) else None,
+            'utilization_pct': monitor_num(g.get('util')), 'temperature_c': monitor_num(g.get('temp')),
+            'power_w': monitor_num(g.get('power')), 'power_limit_w': monitor_num(g.get('power_limit')),
+            'vram_used_mib': monitor_mib(g.get('mem_used')), 'vram_total_mib': monitor_mib(g.get('mem_total')),
+            'pcie_gen': monitor_num(g.get('pcie_gen')), 'pcie_gen_max': monitor_num(g.get('pcie_gen_max')),
+            'pcie_width': monitor_num(g.get('pcie_width'))}
+
+
+def basalt_system(metrics):
+    """Basalt's hardware block (CPU %, RAM, disk read) plus its static CPU and driver line."""
+    hw, st = metrics.get('hardware') or {}, metrics.get('hardware_static') or {}
+    text = lambda k: st.get(k) if isinstance(st.get(k), str) else (str(st[k]) if st.get(k) is not None else None)
+    return {'cpu_pct': monitor_num(hw.get('cpu')), 'ram_used_mib': monitor_mib(hw.get('ram_used')),
+            'ram_total_mib': monitor_mib(hw.get('ram_total')), 'disk_read_mb': monitor_num(hw.get('disk_read_mb')),
+            'cpu_name': text('cpu_name'), 'cores': monitor_num(st.get('cores')),
+            'driver': text('driver'), 'cuda': text('cuda')}
+
+
+def basalt_context(metrics, slots):
+    """One slot's window, used against the window size (Basalt's contextPane, MIT, Jesus Gulfo)."""
+    slot = slots[0] if slots and isinstance(slots[0], dict) else {}
+    used, window = monitor_num(slot.get('ctx_used')), monitor_num(slot.get('n_ctx'))
+    window = window or monitor_num((metrics.get('engine') or {}).get('context'))
+    return {'used': used, 'max': window, 'pct': int(round(used / window * 100)) if (used is not None and window) else None}
+
+
+def basalt_requests(metrics):
+    """The newest finished requests, as Basalt reports them (id, endpoint, output, rate, duration, prompt, reused)."""
+    out = []
+    for r in (metrics.get('requests') or [])[:MONITOR_REQUESTS]:
+        if not isinstance(r, dict):
+            continue
+        out.append({'id': r.get('id') if isinstance(r.get('id'), str) else None,
+                    'time': monitor_num(r.get('time')), 'path': r.get('path') if isinstance(r.get('path'), str) else None,
+                    'out': monitor_num(r.get('output_tokens')), 'tps': monitor_num(r.get('decode_tok_s')),
+                    'dur': monitor_num(r.get('duration_s')), 'prompt': monitor_num(r.get('prompt_tokens')),
+                    'reused': monitor_num(r.get('reused')), 'prompt_ms': monitor_num(r.get('prompt_ms')),
+                    'ttfb': monitor_num(r.get('ttft_s')), 'hit': monitor_num(r.get('hit_rate')),
+                    'pcie_share': monitor_num(r.get('pcie_share')), 'ssd_share': monitor_num(r.get('ssd_share')),
+                    'finish': r.get('finish') if isinstance(r.get('finish'), str) else None})
+    return out
+
+
+def basalt_speed(metrics, requests):
+    """The Speed card, copied from Basalt's drawHero (MIT, Jesus Gulfo): the live rate while the engine runs,
+    otherwise the newest finished request that has one. The charts are the engine's own 60 one-second samples."""
+    live, hist, best = metrics.get('live') or {}, metrics.get('history') or {}, metrics.get('best') or {}
+    generating, reading = live.get('state') == 'generating', live.get('state') == 'reading'
+    live_dec = monitor_num(live.get('tok_s')) if generating else None
+    last_dec = next((r['tps'] for r in requests if r['tps'] is not None), None)
+    read_of = lambda r: (r['prompt'] or 0) - min(r['reused'] or 0, r['prompt'] or 0)
+    last_pre = next((read_of(r) / (r['prompt_ms'] / 1000) for r in requests
+                     if r['prompt_ms'] and read_of(r) > 0), None)
+    live_pre = monitor_num(live.get('prefill_tok_s_mean')) if reading else None
+    last = requests[0] if requests else {}
+    chip = None
+    conv = metrics.get('conversation')
+    if isinstance(conv, dict) and monitor_num(conv.get('parked')) and conv['parked'] >= 1 and not generating:
+        chip = f"{conv['parked']} chat{'s' if conv['parked'] > 1 else ''} cached · {monitor_mib(conv.get('bytes')) or 0} GiB"
+
+    def best_of(block):
+        block = block if isinstance(block, dict) else {}
+        return {'tps': monitor_num(block.get('tok_s')), 'id': block.get('id') if isinstance(block.get('id'), str) else None,
+                'tokens': monitor_num(block.get('output_tokens')) or monitor_num(block.get('read_tokens')),
+                'time': monitor_num(block.get('time'))}
+    return {'decode': live_dec if live_dec is not None else last_dec,
+            'decode_note': 'Decode' if live_dec is not None else ('Decode · Last request' if last_dec is not None else 'Decode'),
+            'decode_hist': monitor_series(hist.get('tok_s')),
+            'prefill': live_pre if live_pre else last_pre,
+            'prefill_note': 'Prefill' if live_pre else ('Prefill · Last request' if last_pre is not None else 'Prefill'),
+            'prefill_hist': monitor_series(hist.get('prefill_tok_s_mean')),
+            'prompt': last.get('prompt'), 'prompt_ms': last.get('prompt_ms'), 'reused': last.get('reused'),
+            'hit_pct': int(round(last['reused'] / last['prompt'] * 100)) if (last.get('prompt') and last.get('reused') is not None) else None,
+            'best_decode': best_of(best.get('decode')), 'best_prefill': best_of(best.get('prefill')),
+            'window': 'since the engine started', 'chip': chip}
+
+
+def basalt_experts(metrics, requests):
+    """The Experts card, copied from Basalt's drawSide and drawWeights (MIT, Jesus Gulfo): where the last request's
+    routed experts came from, or for a dense model where its weights sit. Fractions for experts, bytes for weights."""
+    eng = metrics.get('engine') or {}
+    req = requests[0] if requests else {}
+    spill = eng.get('spill') if isinstance(eng.get('spill'), dict) else None
+    if monitor_num(eng.get('host_weight_bytes')) is not None:      # a dense model: no experts, weights only
+        b = lambda v: monitor_num(v) if (monitor_num(v) or 0) > 0 else 0
+        ram = b(eng.get('host_weight_bytes')) + b(eng.get('host_embedding_bytes')) + b(eng.get('host_vision_bytes'))
+        gpu = monitor_num(eng.get('gpu_weight_bytes'))
+        tiers = [['VRAM', gpu if gpu is not None else 0], ['RAM', ram]]
+        if spill:
+            tiers.append(['SSD', b(spill.get('bytes'))])
+        off = (gpu or 0) + ram + (b(spill.get('bytes')) if spill else 0)
+        note = 'SSD in use' if (spill and b(spill.get('bytes'))) else ('RAM in use' if ram else 'On the GPU')
+        return {'kind': 'weights', 'unit': 'bytes', 'note': note, 'tiers': tiers,
+                'warn': (f'{round(spill["bytes"] / 1073741824, 1)} GiB of weights on SSD' if (spill and b(spill.get('bytes')))
+                         else (f'{round(ram / 1073741824, 1)} GiB of weights in RAM' if ram else None)) if off else None}
+    total, resident = monitor_num(eng.get('expert_total')), monitor_num(eng.get('expert_slots'))
+    holds = bool(resident is not None and total and resident >= total)
+    hit = 1 if holds else (monitor_num(req.get('hit')) if req.get('hit') is not None else None)
+    peer = monitor_num(req.get('pcie_share')) if req.get('pcie_share') else None
+    ssd = (monitor_num(req.get('ssd_share')) if req.get('ssd_share') is not None else (None if hit is None else 0)) if spill else 0
+    tiers = [['VRAM', None if hit is None else hit * (1 - (peer or 0))]]
+    if peer is not None:
+        tiers.append(['Peer', peer])
+    tiers.append(['CPU', None if hit is None else max(0, (1 - hit) * (1 - (peer or 0)) - (ssd or 0))])
+    if spill:
+        tiers.append(['SSD', ssd])
+    return {'kind': 'experts', 'unit': 'fraction',
+            'note': 'SSD in use' if spill else ('All in VRAM' if holds else 'Last request'), 'tiers': tiers,
+            'spill': {'experts': monitor_num(spill.get('experts')), 'bytes': monitor_num(spill.get('bytes'))} if spill else None,
+            'warn': None}
+
+
+def basalt_totals(metrics):
+    t = metrics.get('totals') if isinstance(metrics.get('totals'), dict) else {}
+    return {k: monitor_num(t.get(k)) for k in ('requests', 'prompt', 'reused', 'written', 'prompt_ms', 'decode_ms', 'since')}
+
+
+def basalt_state(metrics):
+    """The state word, copied from Basalt's stateWord and draw (MIT, Jesus Gulfo): the phase names a single running
+    request (Thinking, Answering, Tool call), a queue is counted, an engine with no model loaded says so."""
+    live = metrics.get('live') or {}
+    models = [m for m in (metrics.get('models') or []) if isinstance(m, dict)]
+    state = str(live.get('state') or 'idle')
+    def status(m):
+        s = m.get('status') if isinstance(m.get('status'), dict) else {}
+        return s.get('value')
+    load = live.get('load') if (state == 'loading' and isinstance(live.get('load'), dict)) else None
+    weights = bool(load and load.get('kind') != 'wake')
+    none = bool(models) and not any(status(m) in ('loaded', 'loading') for m in models)
+    label, phase = state.capitalize(), live.get('phase')
+    if state == 'generating' and (live.get('slots') or {}).get('active') == 1 and isinstance(phase, str):
+        if phase in ('thinking', 'answering'):
+            label = phase.capitalize()
+        elif phase.startswith('writing a tool call') or phase == 'tool call complete':
+            label = 'Tool call'
+    if weights:
+        label = 'Loading'
+    elif load:
+        label = 'Waking up'
+    elif (monitor_num(live.get('queued')) or 0) > 0:
+        label = f'{label} · {live["queued"]} queued'
+    elif none:
+        label = 'Load failed' if any(status(m) == 'failed' for m in models) else 'No model'
+    return {'state': state, 'label': label, 'phase': phase if isinstance(phase, str) else None,
+            'load_percent': monitor_num((load or {}).get('percent')) if weights else None,
+            'queued': monitor_num(live.get('queued')) or 0}
+
+
+def monitor_logs(now, running):
+    """New engine log lines (Basalt's GET /api/logs?after=n, MIT, Jesus Gulfo). The cursor moving backwards means the
+    engine restarted: the window is cleared and one note is left in its place. Asked only while Basalt is the
+    monitor engine; the window is cleared when it is not."""
+    if not running:
+        with _lock:
+            _monitor.update(logs=[], log_last=0, logs_reset=None)
+        return []
+    with _lock:
+        after, kept, reset = _monitor['log_last'], list(_monitor['logs']), _monitor['logs_reset']
+    try:
+        payload = fetch(f'{BASALT_LOGS}?after={after}', timeout=MONITOR_TIMEOUT)
+    except Exception:
+        return kept
+    if not isinstance(payload, dict):
+        return kept
+    last = monitor_num(payload.get('last'))
+    lines = [l for l in (payload.get('lines') or []) if isinstance(l, dict)]
+    if last is not None and last < after:
+        kept, reset, after = [], int(now), 0
+    else:
+        kept += [{'t': monitor_num(l.get('t')), 'lvl': l.get('lvl') if isinstance(l.get('lvl'), str) else 'info',
+                  'src': l.get('src') if isinstance(l.get('src'), str) else None,
+                  'msg': l.get('msg') if isinstance(l.get('msg'), str) else ''} for l in lines][-MONITOR_LOG_LINES:]
+        if last is not None:
+            after = int(last)
+        if lines:
+            reset = None
+    with _lock:
+        _monitor.update(logs=kept, log_last=after, logs_reset=reset)
+    return kept
+
+
+def engine_requests():
+    """The newest finished requests of an engine with no request list of its own, read from the dashboard's own
+    request log (ai_history, written by the GPU broker). Nothing is asked of the engine or the broker."""
+    try:
+        import ai_history
+        rows = ai_history.recent(limit=MONITOR_REQUESTS, hours=MONITOR_REQUEST_HOURS)
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        out.append({'id': None, 'time': monitor_num(r.get('ts')), 'path': '/v1/chat/completions',
+                    'out': monitor_num(r.get('gen_n')), 'tps': monitor_num(r.get('gen_tps')),
+                    'dur': monitor_num(r.get('wall_s')), 'prompt': monitor_num(r.get('prompt_n')),
+                    'reused': monitor_num(r.get('cache_n')), 'prompt_ms': None, 'prompt_tps': monitor_num(r.get('prompt_tps')),
+                    'ttfb': monitor_num(r.get('ttfb_s')), 'finish': 'stop' if r.get('ok') else 'error',
+                    'client': r.get('client') if isinstance(r.get('client'), str) else None,
+                    'queued': monitor_num(r.get('queued_s')), 'swap': r.get('swap') if isinstance(r.get('swap'), str) else None})
+    return out
+
+
+def broker_queue():
+    """The GPU session-lease queue (GET /queue/status on the broker, localhost, never GPU work), shaped like
+    Basalt's own queue rows so the Queue tab reads one shape. Prompt sizes are not part of a lease."""
+    try:
+        data = fetch(BROKER_QUEUE_URL, timeout=MONITOR_TIMEOUT)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    row = lambda d: {'api': d.get('client') or d.get('session') or 'client', 'prompt_tokens': None,
+                     'waited_s': monitor_num(d.get('age_s'))}
+    holder = data.get('holder') if isinstance(data.get('holder'), dict) else None
+    rows = [row(q) for q in (data.get('queue') or []) if isinstance(q, dict)][:MONITOR_REQUESTS]
+    return {'count': len(rows), 'rows': rows, 'note': 'GPU lease queue',
+            'holder': ({'api': holder.get('client') or holder.get('session') or 'client',
+                        'state': holder.get('state') if isinstance(holder.get('state'), str) else None,
+                        'held_s': monitor_num(holder.get('hold_s'))} if holder else None)}
+
+
+def monitor_engine(prior):
+    """Which engine the panel describes: the one holding a model on the GPU. llama-server first (it answers the
+    dashboard's own chats), then the KV router, then Strata, then the Coder. (None, None) when nothing is loaded."""
+    for key, latest_key in MONITOR_ENGINES:
+        st = prior.get(latest_key) or {}
+        if not st.get('online'):
+            continue
+        if key in ('llama', 'kvllama'):
+            if any(m.get('state') == 'loaded' for m in (st.get('models') or []) if isinstance(m, dict)):
+                return key, st
+        elif st.get('loaded') is True:
+            return key, st
+    return None, None
+
+
+def engine_speed(requests, live_speed, generating):
+    """Decode and prefill for an engine with no speed history of its own: the live rate the normal polling already
+    measures, else the newest recorded request that has a rate. 'Best' is the best of the last 24 hours."""
+    rates = [r['tps'] for r in requests if r['tps'] is not None]
+    live = monitor_num(live_speed) if generating else None
+    last = rates[0] if rates else None
+    pre = next((r['prompt_tps'] for r in requests if r.get('prompt_tps')), None)
+    return {'decode': live if live is not None else last,
+            'decode_note': 'Decode' if live is not None else ('Decode · Last request' if last is not None else 'Decode'),
+            'decode_hist': [], 'prefill': pre,
+            'prefill_note': 'Prefill · Last request' if pre is not None else 'Prefill', 'prefill_hist': [],
+            'prompt': requests[0].get('prompt') if requests else None, 'prompt_ms': None,
+            'reused': requests[0].get('reused') if requests else None,
+            'hit_pct': (int(round(requests[0]['reused'] / requests[0]['prompt'] * 100))
+                        if (requests and requests[0].get('prompt') and requests[0].get('reused') is not None) else None),
+            'best_decode': {'tps': max(rates) if rates else None, 'id': None, 'tokens': None, 'time': None},
+            'best_prefill': {'tps': max((r['prompt_tps'] for r in requests if r.get('prompt_tps')), default=None),
+                             'id': None, 'tokens': None, 'time': None},
+            'window': f'last {MONITOR_REQUEST_HOURS} hours', 'chip': None}
+
+
+def engine_monitor(key, st, requests, queue):
+    """The monitor payload of an engine with no monitor page of its own. Everything here is already measured by the
+    normal polling (loaded model, live tok/s) or already recorded (requests, the lease queue); the panel asks the
+    engine for nothing extra, so it cannot load a model, wake the PC or touch the GPU queue."""
+    models = [m for m in (st.get('models') or []) if isinstance(m, dict)]
+    loaded = next((m for m in models if m.get('state') == 'loaded'), None)
+    loading = any(m.get('state') in ('loading', 'unloading') for m in models)
+    active, recent = st.get('is_active') is True, st.get('is_recent') is True
+    model = st.get('active_model') or (loaded or {}).get('id') or st.get('model') or None
+    if not st.get('online'):
+        state, label = 'offline', 'Offline'
+    elif loading:
+        state, label = 'loading', 'Loading'
+    elif active and not recent:
+        state, label = 'generating', 'Generating'
+    elif key in ('strata', 'coder') and st.get('loaded') is not True and not models:
+        state, label = 'unloaded', 'No model'
+    else:
+        state, label = 'idle', 'Idle'
+    window = (loaded or {}).get('context_tokens') or monitor_num(st.get('context_tokens'))
+    return {'engine': key, 'host': {'llama': '192.168.0.12:8080', 'kvllama': '192.168.0.12:8092',
+                                    'strata': '192.168.0.12:8088', 'coder': '192.168.0.12:8089'}[key],
+            'model': model, 'state': state, 'label': label, 'phase': None, 'load_percent': None, 'queued': 0,
+            'gpu': {}, 'system': {}, 'experts': None,
+            'speed': engine_speed(requests, st.get('active_speed'), state == 'generating'),
+            'context': {'used': None, 'max': window, 'pct': None} if window else None,
+            'totals': None, 'requests': requests,
+            'queue': queue or {'count': 0, 'rows': [], 'note': 'GPU lease queue', 'holder': None}, 'logs': []}
+
+
+def monitor_exporter(payload, sample, error, history):
+    """The GPU and System cards read the PC's own exporter first: it also reports the fan, the clocks, the P-state
+    and the throttle reasons no engine sends. A field the exporter did not send keeps the engine's own value, so a
+    missing counter never blanks a card."""
+    gpu, system = payload['gpu'], payload['system']
+    for key in GPU_KEYS:
+        if monitor_num((sample or {}).get(key)) is not None:
+            gpu[key] = sample[key]
+    for key in SYSTEM_KEYS:
+        if monitor_num((sample or {}).get(key)) is not None:
+            system[key] = sample[key]
+    if sample and sample.get('name'):
+        gpu['name'] = sample['name']
+    if any(monitor_num(v) is not None for v in history.get('load', [])) or \
+       any(monitor_num(v) is not None for v in history.get('power', [])):
+        gpu['hist'] = history
+    gpu['error'] = error
+
+
+def monitor_collect(now=None):
+    """Build the Engine monitor payload: at most every MONITOR_INTERVAL, only while the Local AI page is open
+    (request_live()), and only after an engine answered. An asleep PC is not probed and no request goes to a model
+    endpoint or the broker's queue. GET /api/ai/monitor serves the payload cached here."""
+    now = now or time.time()
+    with _lock:
+        if now >= _live_until or now - _monitor['at'] < MONITOR_INTERVAL:
+            return
+        prior = copy.deepcopy(_latest)
+    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'strata', 'coder'))
+    metrics, slots = None, []
+    if reachable:
+        # /health first (cheap, and it does not count as model activity, like the :8088 probe). Only when Basalt
+        # answers and holds a model do we ask it for /metrics, /slots and the log window - no faster than its own
+        # monitor page polls the same three.
+        try:
+            if strata(8090).get('loaded'):
+                got = fetch(BASALT_METRICS, timeout=MONITOR_TIMEOUT)
+                if isinstance(got, dict):
+                    metrics = got
+                    slots = fetch(BASALT_SLOTS, timeout=MONITOR_TIMEOUT)
+                    if not isinstance(slots, list):
+                        slots = []
+        except Exception:
+            metrics, slots = None, []
+    pc_gpu_poll(now)
+    with _lock:
+        sample, error = copy.deepcopy(_pc_gpu['latest']), _pc_gpu['error']
+    logs = monitor_logs(now, running=bool(metrics))
+    if metrics:
+        requests = basalt_requests(metrics)
+        live = metrics.get('live') or {}
+        payload = {'engine': 'basalt', 'host': '192.168.0.12:8090',
+                   'model': (metrics.get('engine') or {}).get('model') or None,
+                   'version': (metrics.get('engine') or {}).get('version') if isinstance((metrics.get('engine') or {}).get('version'), str) else None,
+                   **basalt_state(metrics),
+                   'gpu': dict(basalt_gpu(metrics), hist={'load': [], 'power': [], 'temp': []}),
+                   'system': basalt_system(metrics), 'experts': basalt_experts(metrics, requests),
+                   'speed': basalt_speed(metrics, requests), 'context': basalt_context(metrics, slots),
+                   'totals': basalt_totals(metrics), 'requests': requests,
+                   'queue': {'count': monitor_num(live.get('queued')) or 0,
+                             'rows': [{**{k: monitor_num(q.get(k)) for k in ('prompt_tokens', 'waited_s')},
+                                       'api': q.get('api') if isinstance(q.get('api'), str) else None}
+                                      for q in (live.get('queue') or []) if isinstance(q, dict)][:MONITOR_REQUESTS],
+                             'note': None, 'holder': None},
+                   'logs': logs, 'logs_reset': _monitor['logs_reset'], 'slots': slots}
+    else:
+        key, st = monitor_engine(prior)
+        if not key:
+            payload = {'engine': None, 'host': None, 'model': None, 'state': 'offline', 'label': 'No engine loaded',
+                       'phase': None, 'load_percent': None, 'queued': 0,
+                       'gpu': {}, 'system': {}, 'experts': None, 'speed': None, 'context': None, 'totals': None,
+                       'requests': [], 'queue': None, 'logs': [], 'logs_reset': None, 'slots': []}
+        else:
+            payload = engine_monitor(key, st, engine_requests(), broker_queue())
+            payload.update(logs=[], logs_reset=None, slots=[])
+    monitor_exporter(payload, sample, error, monitor_history(now))
+    with _lock:
+        _monitor.update(at=now, payload=payload)
+
+
+def monitor_snapshot():
+    """The cached Engine monitor payload for GET /api/ai/monitor. Nothing is fetched here: the collector loop builds
+    it while the Local AI page is open, so the request path never touches the gaming PC."""
+    with _lock:
+        payload, at = copy.deepcopy(_monitor['payload']), _monitor['at']
+    if not payload:
+        return {'at': 0, 'error': 'Waiting for the first reading'}
+    return dict(payload, at=int(at), error=None)

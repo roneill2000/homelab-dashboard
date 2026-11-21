@@ -89,6 +89,17 @@ def median(xs):
     return round(statistics.median(xs), 2) if xs else None
 
 
+def recent(limit=12, hours=24, connect=connect):
+    """The newest recorded requests, oldest first, as the Engine monitor's request list for an engine that has no
+    request list of its own (21 Nov 2026). Reads the dashboard's own log only: nothing is asked of an engine, the
+    broker or the gaming PC."""
+    limit = max(1, min(int(limit), 100))
+    with connect() as db:
+        rows = db.execute(f'SELECT {",".join(COLS)} FROM ai_requests WHERE ts<? ORDER BY ts DESC LIMIT ?',
+                          (time.time() - hours * 3600, limit)).fetchall()
+    return [dict(zip(COLS, r)) for r in reversed(rows)]
+
+
 SESSION_GAP = 600       # requests to one model with no gap longer than this form one session (Ryan, 18 Nov 2026)
 SESSION_ITEMS = 15      # newest requests kept per session in the snapshot (the session's totals count all of them)
 SESSIONS_MAX = 12       # sessions sent to the page (newest first); it shows 8 and pages through the rest
