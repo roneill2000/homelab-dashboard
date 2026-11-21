@@ -661,10 +661,16 @@ const emonBadge=state=>({offline:false,idle:null,unloaded:'warn',loading:'warn',
 const emonLabel=m=>({generating:'Generating',reading:'Reading prompt',loading:'Loading',unloaded:'No engine loaded',idle:'Idle',offline:'Asleep'}[m.state]||m.label||'Unknown');
 // The panel itself. One payload from GET /api/ai/monitor; every card hides when its data is absent, so an older
 // exporter, an engine with no monitor page, or an asleep gaming PC still renders a clean panel.
+// The last panel payload, kept across tab switches: the panel used to start empty on every visit to Live/GPUs and pop in
+// above the cards once the first reply came back (Ryan's phone recording, 21 Nov 2026). A reading younger than
+// EMON_KEEP_MS is shown at once and replaced by the next 2 s poll; an older one is dropped (it would show a stale state).
+const EMON_KEEP_MS=60000,emonCache={data:null,at:0};
+const EMON_LOADING={loading:true};
 function EngineMonitorPanel({m}){
  // Phones get the speeds only until asked: the whole panel stacked is ~2,200 px and buried the Ask box (21 Nov 2026).
  const [more,setMore]=useStored('emon-more',false);
  if(!m)return null;
+ if(m.loading)return <section className="emon emon--loading" aria-busy="true"><div className="section-heading"><div><h2>Engine monitor</h2><p>Reading the engine and the gaming PC…</p></div></div></section>;
  if(m.error&&!m.gpu&&!m.speed)return <section className="emon"><div className="section-heading"><div><h2>Engine monitor</h2><p>Readings from the engine and the gaming PC, refreshed by the dashboard server.</p></div><Badge state={null} label="No data"/></div>
   <p className="emon-empty">No data yet: {m.error}. The panel updates by itself within a few seconds.</p></section>;
  return <section className={'emon'+(more?'':' emon--compact')}><div className="section-heading"><div><h2>Engine monitor</h2>
@@ -1444,11 +1450,12 @@ function App(){
  // touches 192.168.0.12 itself, so no model is loaded and no lease is touched by looking at the panel.
  useEffect(()=>{
   if(view!=='ai'||tab==='history'){setEmon(null);return}
+  setEmon(emonCache.data&&Date.now()-emonCache.at<EMON_KEEP_MS?emonCache.data:EMON_LOADING);
   let alive=true,controller,inflight=false;
   async function get(){
    if(inflight)return;
    inflight=true;controller=new AbortController();const t=setTimeout(()=>controller.abort(),15000);
-   try{const r=await fetch('/api/ai/monitor',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();if(alive)setEmon(await r.json())}
+   try{const r=await fetch('/api/ai/monitor',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const d=await r.json();emonCache.data=d;emonCache.at=Date.now();if(alive)setEmon(d)}
    catch{if(alive&&!(controller.signal.aborted&&document.hidden))setEmon(null)}
    finally{clearTimeout(t);inflight=false}
   }

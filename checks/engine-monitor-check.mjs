@@ -192,6 +192,24 @@ try {
     }
     if (order[0] !== 'emon' || order.length < 2) problems.push(`tab ${tab}: sections read ${order.join(', ')}; the Engine monitor must be first, above that tab's own content`);
   }
+  // History -> GPUs must show the last reading at once, not pop the panel in above the cards when the next reply
+  // lands (Ryan's phone recording, 21 Nov 2026). The next reply is held back 3 s here so only the kept copy can show.
+  {
+    const tabs = page.locator('.page-tabs[aria-label="Local AI sections"]');
+    await tabs.getByRole('tab', {name: 'Live & Ask', exact: true}).click();
+    await page.waitForSelector('.emon-grid', {timeout: 20000});
+    await tabs.getByRole('tab', {name: 'History', exact: true}).click();
+    await page.waitForTimeout(300);
+    await page.unroute('**/api/ai/monitor*');
+    await page.route('**/api/ai/monitor*', async r => { await new Promise(res => setTimeout(res, 3000)); await r.fulfill({contentType: 'application/json', body: JSON.stringify(mon)}).catch(() => {}); });
+    await tabs.getByRole('tab', {name: 'GPUs', exact: true}).click();
+    await page.waitForTimeout(150);
+    const first = await page.evaluate(() => (document.querySelector('#root section')?.className || '').split(' ')[0]);
+    const grid = await page.locator('.emon-grid').count();
+    if (first !== 'emon' || !grid) problems.push(`History -> GPUs: 150 ms after the tap the first section is "${first}" (grid ${grid}); the kept reading must show at once`);
+    await page.unroute('**/api/ai/monitor*');
+    await page.route('**/api/ai/monitor*', r => r.fulfill({contentType: 'application/json', body: JSON.stringify(mon)}));
+  }
 
   // A phone: one column, nothing wider than its column, and the request table still scrollable.
   await page.setViewportSize({width: 412, height: 800});
