@@ -741,6 +741,101 @@ h1{font-size:36px}
 .gpu-hw>small{font-size:12px;letter-spacing:.06em;text-transform:uppercase}
 .gpu-hw>span{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .gpu-hw .gpu-hw__warn{font-style:normal;color:var(--md-custom-amber)}
+/* Engine monitor (21 Nov 2026). Layout, spacing and type scale copied from Basalt's own monitor page (Basalt 0.5.0,
+   MIT, Jesus Gulfo; the reference copy is /mnt/share/homelab/design/basalt-monitor-20261120/). The grid below is
+   Basalt's .lay: a hardware sidebar, Speed across the top of the right column, then the detail card and the log
+   side by side. Colours are our M3 tokens; the orange on live numbers is Basalt's --accent (our --md-custom-orange). */
+.emon-grid{display:grid;gap:14px;align-items:start;grid-template-columns:minmax(0,320px) minmax(0,1.3fr) minmax(0,1fr);
+ grid-template-areas:"side hero hero" "side main logs"}
+.emon-side{grid-area:side;display:flex;flex-direction:column;gap:14px;min-width:0}
+.emon-card--speed{grid-area:hero}.emon-card--main{grid-area:main}.emon-card--logs{grid-area:logs}
+.emon-card{padding:0;display:flex;flex-direction:column;min-width:0}
+.emon>.section-heading{margin-top:18px}
+.emon-hd{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:14px 18px 0;font-size:13px;
+ color:var(--md-sys-color-on-surface-variant)}
+.emon-hd>b{font-size:14.5px;font-weight:600;color:var(--md-sys-color-on-surface);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.emon-hd>span{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* A hardware card's reading rows: the name on the left, the number on the right, its trace underneath (Basalt's .sb-gpu rows). The VRAM meter is the first row of the GPU card, as in Basalt's vramRow. */
+.emon-rows{display:flex;flex-direction:column;gap:12px;padding:12px 18px 16px;margin:0;min-width:0}
+.emon-rows>.meter{padding:0}
+.emon-met{display:flex;flex-direction:column;gap:6px;min-width:0}
+.emon-row{display:flex;align-items:baseline;gap:12px;line-height:1}
+.emon-k{font-size:13px;color:var(--md-sys-color-on-surface-variant)}
+.emon-v{margin-left:auto;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface)}
+.emon-v span{font-size:12px;font-weight:400;color:var(--md-sys-color-on-surface-variant);margin-left:5px}
+/* Basalt's spark(): a 34 px trace with no axes and a filled area under the line (see Spark in app.jsx). */
+.emon-spark{display:block;height:auto;margin:0}
+.emon-spark svg{height:34px;width:100%;overflow:visible}
+.emon-spark-line{fill:none;stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-linecap:butt}
+.emon-spark-fill{stroke:none;opacity:.12}
+.emon-spark--empty{height:auto;font-size:12px;color:var(--md-sys-color-on-surface-variant)}
+.emon-hw{margin:0;padding:10px 18px;border-radius:0;background:var(--md-sys-color-surface-container);
+ display:flex;flex-wrap:wrap;gap:4px 14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;
+ font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface-variant)}
+.emon-hw-warn{font-style:normal;color:var(--md-custom-amber)}
+.emon-note{padding:0 18px 14px;font-size:13px;color:var(--md-sys-color-on-surface-variant)}
+.emon-foot{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;color:var(--md-sys-color-on-surface-variant);overflow:hidden;text-overflow:ellipsis}
+/* Basalt's expert legend (drawSide): one bar per tier in its order (VRAM, Peer, CPU, SSD) with the share beside it. */
+.emon-tiers{display:flex;flex-direction:column;gap:12px;padding:12px 18px 16px}
+.emon-tierbar{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px;background:var(--md-sys-color-surface-variant)}
+.emon-tierbar i{display:block;height:100%}
+.emon-tierleg{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));column-gap:18px;row-gap:8px}
+.emon-tierleg>div{display:grid;grid-template-columns:8px auto 1fr;column-gap:7px;align-items:center;white-space:nowrap}
+.emon-tierleg>div::before{content:"";width:8px;height:8px;border-radius:2px;background:var(--c)}
+.emon-tierleg span{font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
+.emon-tierleg b{grid-column:3;justify-self:end;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13.5px;
+ font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface)}
+/* Experts read from the SSD is a warning, so the card and its legend turn amber (Basalt's .spill). */
+.emon-card--experts.is-warn{border-color:color-mix(in srgb,var(--md-custom-amber) 55%,transparent)}
+.emon-tierleg.is-warn b{color:var(--md-custom-amber)}
+/* Speed card: Basalt's .trio (decode wide, prefill narrow) with its .hfoot bar under both. */
+.emon-hero{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.emon-hero>div{padding:16px 18px 18px;min-width:0;display:flex;flex-direction:column}
+.emon-hero>div+div{border-left:1px solid var(--md-sys-color-outline-variant)}
+.emon-hero small{font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
+.emon-hero strong{margin-top:8px;font-size:40px;font-weight:600;line-height:1;letter-spacing:-.02em;
+ font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface-variant)}
+.emon-hero strong.is-live{color:var(--md-custom-orange)}
+.emon-hero strong em{font-style:normal;font-size:13px;font-weight:400;color:var(--md-sys-color-on-surface-variant);margin-left:7px}
+.emon-hero .emon-spark{flex:1 1 auto;height:auto;min-height:62px;margin-top:14px}
+.emon-hfoot{display:flex;flex-wrap:wrap;gap:4px 16px;border-top:1px solid var(--md-sys-color-outline-variant);
+ padding:12px 18px;margin:0;font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
+.emon-hfoot span{font-variant-numeric:tabular-nums;white-space:nowrap}
+/* Detail card: the tabs, then one pane (Basalt's .tabs and .pane). */
+.emon-tabs{display:flex;gap:4px;padding:10px 12px;border-bottom:1px solid var(--md-sys-color-outline-variant)}
+.emon-tabs button{padding:6px 14px;border-radius:6px;font-size:13.5px;font-weight:500;color:var(--md-sys-color-on-surface-variant)}
+@media (hover:hover){.emon-tabs button:hover{color:var(--md-sys-color-on-surface)}}
+.emon-tabs button[aria-selected="true"]{background:var(--md-sys-color-surface-container);color:var(--md-sys-color-on-surface)}
+.emon-pane{display:flex;flex-direction:column;gap:14px;padding:14px 0 16px;min-width:0}
+.emon-tbl{width:100%;border-collapse:collapse}
+.emon-tbl th,.emon-tbl td{padding:6px 18px;font-size:12.5px;line-height:1.5;white-space:nowrap;border-bottom:1px solid var(--md-sys-color-surface-container)}
+.emon-tbl th{font-weight:400;text-align:left;color:var(--md-sys-color-on-surface-variant)}
+.emon-tbl td{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface)}
+.emon-tbl tr:last-child td{border-bottom:0}
+.emon-tbl .r{text-align:right}
+.emon-tbl tr.is-bad td{color:var(--md-custom-orange)}
+.emon-ctx{display:flex;flex-direction:column;gap:10px;padding:0 18px}
+.emon-ctx small{font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
+.emon-ctx strong{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+.emon-ctx strong em{font-style:normal;font-size:13px;font-weight:400;color:var(--md-sys-color-on-surface-variant);margin-left:8px}
+.emon-totals,.emon-holder,.emon-empty{font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
+.emon-totals,.emon-holder{padding:0 18px}
+.emon-holder{font-size:13px;color:var(--md-sys-color-on-surface)}
+.emon-empty{padding:14px 18px}
+/* Log card: Basalt's .logs (monospace, one line per entry, level colour). */
+.emon-logs{padding:12px 18px 16px;max-height:340px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+ font-size:12.5px;line-height:1.8;color:var(--md-sys-color-on-surface-variant);overflow-wrap:anywhere}
+.emon-logs i{font-style:normal;color:var(--md-sys-color-on-surface-variant);margin-right:8px;font-variant-numeric:tabular-nums}
+.emon-mem{padding:0}
+.emon-logs .is-warn{color:var(--md-custom-amber)}
+.emon-logs .is-error{color:var(--md-custom-orange)}
+/* Basalt's own breakpoints, adapted to our page width: sidebar plus two columns, then sidebar plus one, then stacked. */
+@media (max-width:1200px){.emon-grid{grid-template-columns:minmax(0,300px) minmax(0,1fr);grid-template-areas:"side hero" "side main" "side logs"}}
+@media (max-width:760px){.emon-grid{grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "main" "logs" "side"}
+ .emon-hero{grid-template-columns:minmax(0,1fr)}
+ .emon-hero>div+div{border-left:0;border-top:1px solid var(--md-sys-color-outline-variant)}
+ .emon-logs{max-height:260px}
+ .emon-hero strong{font-size:34px}}
 .gpu-memory{margin:24px 0 30px}
 .gpu-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:24px 0}
 .gpu-section .section-heading{flex-wrap:wrap;gap:12px}

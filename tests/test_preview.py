@@ -101,6 +101,47 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, live)
 
+    # --- /api/ai/monitor (SPEC 2026-12-02 Part B) ---
+
+    def test_ai_monitor_proxies_the_deployed_answer(self):
+        live = json.dumps({'ok': True, 'model': 'basalt'}).encode()
+        with patch('urllib.request.urlopen', return_value=_Resp(live)):
+            status, headers, body = self._get('/api/ai/monitor')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), json.loads(live))
+
+    def test_ai_monitor_refuses_the_html_shell_an_unpatched_dashboard_returns(self):
+        """An unknown /api path on the live dashboard answers 200 with the HTML shell: that is not a payload."""
+        def fake(url, timeout=None):
+            if url.endswith('/api/ai/monitor'):
+                return _Resp(b'<!doctype html><html><body>shell</body></html>', 'text/html')
+            raise AssertionError(f'the preview must not reach {url} for a monitor read')
+        with patch('urllib.request.urlopen', side_effect=fake), \
+                patch.object(self.preview.ai_monitor, 'request_live', lambda seconds=None: None), \
+                patch.object(self.preview.ai_monitor, 'monitor_collect', lambda: None), \
+                patch.object(self.preview.ai_monitor, 'monitor_snapshot', lambda: {'engine': None, 'error': 'Waiting for the first reading'}):
+            status, _, body = self._get('/api/ai/monitor')
+        self.assertEqual(status, 200)
+        self.assertNotIn(b'<!doctype', body)
+        self.assertEqual(json.loads(body)['error'], 'Waiting for the first reading')
+
+    def test_ai_monitor_builds_the_payload_locally_before_the_patch_is_deployed(self):
+        """The live dashboard 404s /api/ai/monitor until the patch ships, so the preview runs the collector here."""
+        calls = []
+        def fake(url, timeout=None):
+            if url.endswith('/api/ai/monitor'):
+                raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+            raise AssertionError(f'the preview must not reach {url} for a monitor read')
+        with patch('urllib.request.urlopen', side_effect=fake), \
+                patch.object(self.preview.ai_monitor, 'request_live', lambda seconds=None: calls.append('watch')), \
+                patch.object(self.preview.ai_monitor, 'monitor_collect', lambda: calls.append('collect')), \
+                patch.object(self.preview.ai_monitor, 'monitor_snapshot', lambda: {'engine': 'basalt', 'model': 'm'}):
+            status, headers, body = self._get('/api/ai/monitor')
+        self.assertEqual(status, 200)
+        self.assertIn('application/json', headers.get('content-type', ''))
+        self.assertEqual(json.loads(body), {'engine': 'basalt', 'model': 'm'})
+        self.assertEqual(calls, ['watch', 'collect'])   # the same 'someone is watching' gate, then one collect
+
     # --- hashed static bundles (SPEC 2026-11-19 Part B) ---
 
     def test_static_app_assets_served_and_allowlist_rejects_the_rest(self):

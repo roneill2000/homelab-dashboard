@@ -1305,8 +1305,9 @@ def patch_ai_monitor(source):
     marker = '# HOMELAB_AI_MONITOR_V1'
     if marker in source:
         return source
-    route = (f'        {marker}\n'
-             '        if self.path == "/api/ai/monitor":\n'
+    # The marker goes at the END of the inserted block, on its own line: a marker that joins the next line
+    # comments out the /api/telemetry route (the 14 Nov 2026 deploy on LXC 104).
+    route = ('        if self.path == "/api/ai/monitor":\n'
              '            import ai_monitor\n'
              '            ai_monitor.request_live()\n'
              '            body = json.dumps(ai_monitor.monitor_snapshot()).encode("utf-8")\n'
@@ -1319,7 +1320,7 @@ def patch_ai_monitor(source):
     route_at = '        if self.path.startswith("/api/telemetry"):\n'
     if source.count(route_at) != 1:
         raise ValueError('dashboard handler shape changed; ai-monitor patch not applied')
-    source = source.replace(route_at, route + route_at)
+    source = source.replace(route_at, route + marker + '\n' + route_at)
     compile(source, '<dashboard>', 'exec')
     if marker + '\n' + route_at not in source:
         raise ValueError('ai-monitor patch must leave the telemetry route uncommented')

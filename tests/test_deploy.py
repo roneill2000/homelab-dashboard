@@ -17,7 +17,8 @@ def sha(text):
 class BrokerRestartTests(unittest.TestCase):
     def setUp(self):
         self.before = {name: sha('old-' + name) for name in deploy.BROKER_MODULES}
-        self.assertEqual(set(self.before), {'gpu_broker.py', 'ai_monitor.py', 'ai_history.py', 'pc_net.py'})
+        # engine_metrics.py belongs here: the broker runs ai_monitor's collector loop, and that loop imports it.
+        self.assertEqual(set(self.before), {'gpu_broker.py', 'ai_monitor.py', 'ai_history.py', 'pc_net.py', 'engine_metrics.py'})
 
     def test_identical_hashes_never_restart(self):
         self.assertFalse(deploy.needs_broker_restart(self.before, dict(self.before)))

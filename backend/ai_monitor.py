@@ -632,6 +632,15 @@ MONITOR_REQUEST_HOURS = 24 # the request list and best rates of an engine with n
 # engine id -> key in _latest, in the order the panel prefers when more than one could be described
 MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('strata', 'strata'), ('coder', 'coder'))
 _monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}
+# The engine's own Prometheus page (Basalt's monitor_port, 8081 in the sample): the expert totals and the time to
+# first byte, the two numbers the engine keeps as counters and histograms instead of a JSON block. Read at most
+# every ENGINE_INTERVAL, separately from /metrics so the JSON poll stays 2 s. 'basalt:8081' is the same engine
+# monitor page as :8090, so it is not a second thing to wake.
+ENGINE_METRICS = {'basalt': 'http://192.168.0.12:8081/metrics'}
+ENGINE_INTERVAL = 5.0        # seconds between reads of an engine's Prometheus page
+ENGINE_MAX_ROWS = 5000       # a read stops here: a big text page must not block the loop
+ENGINE_CACHE = {}            # engine id -> {'at','sample','error'}; also holds the counters of the previous read
+ENGINE_CUM = {}              # cumulative name|engine/model -> value, from the previous read
 
 
 def monitor_num(value):
@@ -662,15 +671,19 @@ def monitor_history(now):
 
 
 def basalt_gpu(metrics):
-    """Basalt's hardware.gpus[0], in the exporter's own field names, so one card reads either source."""
+    """Basalt's hardware.gpus[0], in the exporter's own field names, so one card reads either source. The three
+    60 second sparklines are Basalt's own history.gpus[0] arrays (one sample per second, like its monitor page)."""
     g = next((x for x in ((metrics.get('hardware') or {}).get('gpus') or []) if isinstance(x, dict)), {})
     s = next((x for x in ((metrics.get('hardware_static') or {}).get('gpus') or []) if isinstance(x, dict)), {})
+    h = next((x for x in ((metrics.get('history') or {}).get('gpus') or []) if isinstance(x, dict)), {})
     return {'name': s.get('name') if isinstance(s.get('name'), str) else None,
             'utilization_pct': monitor_num(g.get('util')), 'temperature_c': monitor_num(g.get('temp')),
             'power_w': monitor_num(g.get('power')), 'power_limit_w': monitor_num(g.get('power_limit')),
             'vram_used_mib': monitor_mib(g.get('mem_used')), 'vram_total_mib': monitor_mib(g.get('mem_total')),
             'pcie_gen': monitor_num(g.get('pcie_gen')), 'pcie_gen_max': monitor_num(g.get('pcie_gen_max')),
-            'pcie_width': monitor_num(g.get('pcie_width'))}
+            'pcie_width': monitor_num(g.get('pcie_width')), 'pcie_width_max': monitor_num(g.get('pcie_width_max')),
+            'hist': {'load': monitor_series(h.get('util')), 'power': monitor_series(h.get('power')),
+                     'temp': monitor_series(h.get('temp'))}}
 
 
 def basalt_system(metrics):
@@ -781,6 +794,45 @@ def basalt_totals(metrics):
     t = metrics.get('totals') if isinstance(metrics.get('totals'), dict) else {}
     return {k: monitor_num(t.get(k)) for k in ('requests', 'prompt', 'reused', 'written', 'prompt_ms', 'decode_ms', 'since')}
 
+
+# Engines with a Prometheus metrics page of their own (engine id -> it is read by backend/engine_metrics.py). An
+# engine not listed here is skipped, so its panel costs the engine nothing.
+MONITOR_METRIC_ENGINES = ('basalt',)
+
+
+def engine_metrics(payload):
+    """Add the two readings only an engine's own Prometheus page has: the expert totals (how many experts exist,
+    where they sit, how many were routed, and how fast) and the time to first byte (mean, median, p95). Counters
+    only, read at most every ENGINE_INTERVAL, so nothing here makes an engine compute anything or loads a model."""
+    if payload.get('engine') not in MONITOR_METRIC_ENGINES:
+        return
+    try:
+        import engine_metrics
+        cached = engine_metrics.read(payload['engine'], model=payload.get('model'))
+    except Exception as exc:
+        if payload.get('experts') is not None:
+            payload['experts']['error'] = f'engine metrics: {str(exc)[:80]}'
+        return
+    sample, experts = cached.get('sample'), payload.get('experts')
+    if not sample:
+        if cached.get('error') and experts is not None:
+            experts['error'] = f"engine metrics: {cached['error']}"
+        return
+    rows = sample['experts']
+    # A row is only used when it is the model the panel describes: the expert totals of a KV router's draft model
+    # must not be shown under the name of its final model.
+    key = next((k for k, row in sorted(rows.items()) if row.get('model') and row['model'] == payload.get('model')), None)
+    if key is None and len(rows) == 1 and not payload.get('model'):
+        key = next(iter(sorted(rows)))
+    if experts is not None and key:
+        totals = dict(rows[key])
+        totals['rates_over'] = engine_metrics.ENGINE_INTERVAL     # the seconds each rate is measured over
+        totals['error'] = cached.get('error')
+        experts['totals'] = totals
+    if payload.get('speed') is not None and sample['ttft']:
+        first, *rest = sorted(sample['ttft'].items())
+        # The row key is `engine/model`, so the models the histogram covers can be listed without guessing.
+        payload['speed']['ttft'] = dict(first[1], models=sorted({key.split('/', 1)[1] for key, _ in [first] + rest if '/' in key}))
 
 def basalt_state(metrics):
     """The state word, copied from Basalt's stateWord and draw (MIT, Jesus Gulfo): the phase names a single running
@@ -964,9 +1016,11 @@ def monitor_exporter(payload, sample, error, history):
             system[key] = sample[key]
     if sample and sample.get('name'):
         gpu['name'] = sample['name']
-    if any(monitor_num(v) is not None for v in history.get('load', [])) or \
-       any(monitor_num(v) is not None for v in history.get('power', [])):
-        gpu['hist'] = history
+    kept = gpu.get('hist') or {}
+    # Basalt's own one-second arrays first; the exporter's 2 s samples fill in when the engine reports none.
+    if not any(monitor_num(v) is not None for v in kept.get('load', [])) and \
+       not any(monitor_num(v) is not None for v in kept.get('power', [])):
+        gpu['hist'] = history if any(monitor_num(v) is not None for v in history.get('load', [])) else kept
     gpu['error'] = error
 
 
@@ -1006,7 +1060,7 @@ def monitor_collect(now=None):
                    'model': (metrics.get('engine') or {}).get('model') or None,
                    'version': (metrics.get('engine') or {}).get('version') if isinstance((metrics.get('engine') or {}).get('version'), str) else None,
                    **basalt_state(metrics),
-                   'gpu': dict(basalt_gpu(metrics), hist={'load': [], 'power': [], 'temp': []}),
+                   'gpu': basalt_gpu(metrics),
                    'system': basalt_system(metrics), 'experts': basalt_experts(metrics, requests),
                    'speed': basalt_speed(metrics, requests), 'context': basalt_context(metrics, slots),
                    'totals': basalt_totals(metrics), 'requests': requests,
@@ -1026,6 +1080,7 @@ def monitor_collect(now=None):
         else:
             payload = engine_monitor(key, st, engine_requests(), broker_queue())
             payload.update(logs=[], logs_reset=None, slots=[])
+    engine_metrics(payload)
     monitor_exporter(payload, sample, error, monitor_history(now))
     with _lock:
         _monitor.update(at=now, payload=payload)

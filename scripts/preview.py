@@ -15,14 +15,19 @@ sys.path.insert(0, str(BASE / 'backend'))
 os.environ['HOMELAB_METRICS_DB'] = str(BASE / '.preview/metrics.sqlite3')
 import qwen_proxy
 import storage_monitor
+import ai_monitor   # only for the preview fallback: the deployed answer exists once the patch is live
 storage_monitor.activity_monitor.TELEMETRY = 'http://192.168.0.2/api/telemetry'
 storage_monitor.start()
 
 # Read-only GET routes the app polls, proxied to the live dashboard (SPEC 2026-11-19 Part C.3): previews then
 # work across all tabs with zero 404 banners. POST stays 405 for everything (do_POST below).
 LIVE_PROXY_PATHS = {'/api/fleet', '/api/updates', '/api/events', '/api/maintenance', '/api/qwen',
-                    '/api/ai/live', '/api/ai/queue', '/api/downloads', '/api/debrid', '/api/nightly-fine'}
+                    '/api/ai/live', '/api/ai/queue', '/api/ai/monitor', '/api/downloads', '/api/debrid',
+                    '/api/nightly-fine'}
 LIVE_BASE = 'http://192.168.0.2'
+# The live dashboard's answer for /api/ai/monitor comes from the patch on the UI. Until that patch is deployed the
+# preview builds the same payload here, with the same gating as the dashboard's collector (SPEC 2026-12-02 Part B.4).
+AI_MONITOR_LIVE_WINDOW = 30
 FONT_NAME = re.compile(r'[a-z0-9-]+\.woff2')
 STATIC_APP = re.compile(r'app\.[a-f0-9]{12}\.(js|css)')
 
@@ -40,6 +45,21 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_error(400, 'Invalid storage query')
                     return
                 body = storage_monitor.cached_snapshot(window, sections=sections)
+                content_type = 'application/json'
+            elif path.path == '/api/ai/monitor':
+                try:
+                    with urllib.request.urlopen(LIVE_BASE + path.path, timeout=15) as response:
+                        body = response.read(1048576)
+                    # An unpatched dashboard answers an unknown /api path with the HTML shell and a 200, so the
+                    # body must be checked before it is used.
+                    if not isinstance(json.loads(body.decode()), dict):
+                        body = b''
+                except Exception:
+                    body = b''
+                if not body:
+                    ai_monitor.request_live(AI_MONITOR_LIVE_WINDOW)   # the same 'someone is watching' gate
+                    ai_monitor.monitor_collect()                      # read-only: the engine and the PC exporter
+                    body = json.dumps(ai_monitor.monitor_snapshot()).encode()
                 content_type = 'application/json'
             elif path.path in LIVE_PROXY_PATHS:
                 with urllib.request.urlopen(LIVE_BASE + path.path + ('?' + path.query if path.query else ''), timeout=15) as response:

@@ -415,6 +415,218 @@ function AiHistoryPanel({history:h}){
    </details>})}</div>
   {sessions.length>shown&&<button className="m3-btn m3-btn--text m3-state text-button ai-sess__older" onClick={()=>setShown(n=>n+8)}>Show older sessions</button>}</>}
   </>}</section>}
+
+// Engine monitor (21 Nov 2026): the panel at the top of Local AI, copied from Basalt's own monitor page (Basalt
+// 0.5.0, MIT, Jesus Gulfo - /mnt/share/homelab/design/basalt-monitor-20261120/). Its card layout, spacing, type scale
+// and the orange live numbers are Basalt's; the colours are our M3 tokens. Every number comes from one GET
+// /api/ai/monitor, built by the dashboard server at most every 2 s and only while this page is open
+// (backend/ai_monitor.py): the panel asks the engines and the gaming PC for nothing itself, so it cannot load a
+// model, wake the PC or touch the GPU queue. Read-only: no load, unload or chat buttons here.
+// Basalt's spark() (basalt-app.js, Basalt 0.5.0, MIT, Jesus Gulfo): a 100x100 viewBox trace with a filled area
+// under the line, no axes, the oldest sample at the left edge and the newest at the right. A sample the engine did
+// not report leaves a hole: the line is drawn in pieces between the samples that exist, never drawn across the gap.
+// Basalt scales from zero (its spark(a, max)); we scale to the series' own range, otherwise a 52-55 °C temperature
+// trace is a flat line at the top of the box.
+function Spark({values,color='var(--md-custom-orange)',max=null}){
+ const v=(values||[]).map(x=>valid(x)?Number(x):null),n=v.length,nums=v.filter(x=>x!==null);
+ if(nums.length<2)return <p className="emon-spark emon-spark--empty">No samples yet</p>;
+ const hi=max!==null&&Number(max)>0?Number(max):Math.max(...nums),lo=Math.min(...nums),rng=(hi-lo)||1;
+ const X=i=>(i*100/Math.max(1,n-1)).toFixed(2),Y=x=>(98-96*((x-lo)/rng)).toFixed(2);
+ const pts=v.map((x,i)=>x===null?null:`${X(i)},${Y(x)}`).filter(Boolean);
+ // One polyline per run of samples that exist: a missing reading leaves a hole, the line is never drawn across it.
+ const segs=[];let run=[];
+ for(let i=0;i<n;i++){if(v[i]===null){if(run.length>1)segs.push(run.join(' '));run=[];continue}run.push(`${X(i)},${Y(v[i])}`)}
+ if(run.length>1)segs.push(run.join(' '));
+ return <span className="emon-spark" title={`${num(nums.length)} samples`}><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+  <polygon className="emon-spark-fill" points={`0,100 ${pts.join(' ')} 100,100`} fill={color}/>
+  {segs.map((s,i)=><polyline key={i} className="emon-spark-line" points={s} style={{stroke:color}}/>)}</svg></span>}
+// Durations the way Basalt writes them: whole milliseconds below a second, two decimals up to ten, then minutes.
+const durMs=ms=>{if(!valid(ms))return null;const v=Number(ms)/1000;if(v<1)return `${num(v*1000,0)} ms`;if(v<10)return `${num(v,2)} s`;if(v<90)return `${num(v,1)} s`;if(v<900)return `${num(v/60,1)} min`;return `${num(v/60,0)} min`};
+const emonClockReason=v=>{const x=clockReasonText(valid(v)?Number(v):null);return x&&x!=='none'?x:null};
+const emonTierColor=label=>({'VRAM':'var(--md-custom-purple)','Peer':'var(--md-chart-2)','CPU':'var(--md-chart-1)','RAM':'var(--md-chart-1)','SSD':'var(--md-custom-amber)'}[label]||'var(--md-chart-1)');
+// The tier split. An MoE model reports fractions of the lookups (Basalt's drawSide); a dense model reports bytes per
+// tier (its drawWeights), so the bar shows each tier's share of the weights and the legend prints GiB, never a percent.
+function EmTiers({tiers,spill,bytes}){
+ const total=bytes?tiers.reduce((s,[,x])=>s+(Number(x)||0),0):1;
+ const width=x=>bytes?(total>0?100*(Number(x)||0)/total:0):100*(Number(x)||0);
+ const text=x=>x===null||x===undefined?'-':(bytes?`${num(Number(x)/1073741824,1)} GiB`:`${num(100*x,1)}%`);
+ return <div className={"emon-tiers"+(spill?' is-warn':'')}>
+  <div className="emon-tierbar" aria-hidden="true">{tiers.map(([label,x],i)=><i key={label} style={{width:`${Math.max(0,Math.min(100,width(x)))}%`,background:emonTierColor(label)}}/>)}</div>
+  <div className={"emon-tierleg"+(spill?' is-warn':'')}>{tiers.map(([label,x])=><div key={label} style={{'--c':emonTierColor(label)}}><span>{label}</span><b>{text(x)}</b></div>)}</div></div>}
+// The Hardware line, in Basalt's order: PCIe link, SM and memory clocks, performance state, clock reason. Moved here
+// from the Gaming PC card (20 Nov rule kept): a link below the board's maximum warns only while the GPU works.
+function EmHardware({gpu}){
+ const g=gpu||{},v=k=>valid(g[k])?Number(g[k]):null,gen=v('pcie_gen');
+ const out=[];
+ if(gen!==null){
+  const width=v('pcie_width'),maxGen=v('pcie_gen_max'),maxWidth=v('pcie_width_max');
+  const below=(maxGen!==null&&gen<maxGen)||(maxWidth!==null&&width!==null&&width<maxWidth);
+  const busy=(v('pstate')!==null&&v('pstate')<=2)||(v('utilization_pct')!==null&&v('utilization_pct')>=10);
+  const maxText=`max ${maxGen!==null?maxGen.toFixed(1):gen.toFixed(1)} x${maxWidth!==null?num(maxWidth):num(width)}`;
+  out.push(<span key="pcie">PCIe {gen.toFixed(1)}{width!==null?` x${num(width)}`:''}{below?(busy?<em className="gpu-hw__warn"> ({maxText})</em>:<span> (power saving, {maxText})</span>):null}</span>);
+ }
+ const clocks=[[v('sm_clock_mhz'),'SM'],[v('mem_clock_mhz'),'Memory']].filter(([x])=>x!==null).map(([x,l])=>`${l} ${num(x)} MHz`);
+ if(clocks.length)out.push(<span key="clocks">{clocks.join(' · ')}</span>);
+ if(v('pstate')!==null&&v('pstate')<=15)out.push(<span key="pstate">P{v('pstate')}</span>);
+ const reason=emonClockReason(v('clock_reasons'));
+ if(reason)out.push(<span key="reason">Clock reason: {reason}</span>);
+ // The same markup the Gaming PC card used before (gpu-hw), so the Hardware line looks the same in both places.
+ return out.length?<div className="gpu-hw emon-hw">{out}</div>:null;}
+const rowValue=(v,kind,dp)=>v===null?null:kind==='pct'?`${num(v,dp)}%`:kind==='dur'?durMs(v*1000):kind==='bytes'?`${num(v/1073741824,1)} GiB`:`${num(v,dp)}`;
+function EmRow({label,value,unit}){
+ return <div className="emon-row"><dt className="emon-k">{label}</dt><dd className="emon-v">{value===null?'-':value}{unit&&<span>{unit}</span>}</dd></div>}
+const mibText=(used,total)=>valid(used)?`${num(used/1024,1)}${valid(total)?` / ${num(total/1024,1)}`:''} GiB`:null;   // Basalt prints GiB with two decimals
+const emonPct=v=>valid(v)?Math.max(0,Math.min(100,Number(v))):null;
+// Experts card (Basalt's drawSide and drawWeights): where the last request's routed experts came from, or for a
+// dense model where its weights sit. Fractions for experts, bytes for weights.
+function EmGpuCard({gpu}){
+ if(!gpu)return null;
+ const g=gpu,v=k=>valid(g[k])?Number(g[k]):null,name=(g.name||'').replace(/^NVIDIA (GeForce )?/,'')||'GPU';
+ const hist=g.hist||{},used=v('vram_used_mib'),total=v('vram_total_mib');
+ const rows=[['Load',v('utilization_pct'),'%',0,hist.load],['Power',v('power_w'),'W',1,hist.power],['Temp',v('temperature_c'),'°C',0,hist.temp]];
+ // No readings at all (the gaming PC is asleep, its exporter is down): say so instead of drawing empty rows.
+ if(g.error&&used===null&&!rows.some(([,x])=>x!==null))return <article className="m3-card m3-card--outlined panel emon-card emon-card--gpu"><header className="emon-hd"><b>GPUs</b></header><p className="emon-note">{g.error}</p></article>;
+ // A reading is missing or stale: keep the rest, like Basalt does, and say what is wrong.
+ return <article className="m3-card m3-card--outlined panel emon-card emon-card--gpu">
+  <header className="emon-hd"><b>{name}</b><span>{valid(g.power_limit_w)?`${num(g.power_limit_w)} W limit`:'GPU'}</span></header>
+  {g.error&&<p className="emon-note">{g.error}</p>}
+  <dl className="emon-rows">
+   <div className="emon-mem"><Meter label="VRAM" value={used!==null&&total>0?100*used/total:null} detail={mibText(used,total)} color="var(--md-custom-purple)"/></div>
+   {rows.map(([label,x,unit,dp,series])=><div key={label} className="emon-met">
+    {EmRow({label,value:rowValue(x,dp===1?'num':'num',dp)===null?null:`${num(x,dp)}${unit}`,unit:null})}
+    <Spark values={series||[]} color={label==='Temp'?'var(--md-custom-orange)':'var(--md-chart-1)'} max={label==='Load'?100:label==='Power'?v('power_limit_w'):null}/></div>)}
+  </dl>
+  <EmHardware gpu={g}/>
+ </article>}
+// The gaming PC beside the GPU: CPU load, disk reads, RAM and the driver, from the PC's own exporter
+// (pc/gpu_metrics.py). Basalt shows the same card on its sidebar (its "System" card).
+function EmSystemCard({sys}){
+ if(!sys)return null;
+ const v=k=>valid(sys[k])?Number(sys[k]):null,cpu=v('cpu_pct'),disk=v('disk_read_mb'),ramU=v('ram_used_mib'),ramT=v('ram_total_mib');
+ if(!cpu&&!disk&&!ramU&&!sys.driver&&!sys.cuda)return null;
+ return <article className="m3-card m3-card--outlined panel emon-card emon-card--system">
+  <header className="emon-hd"><b>System</b><span>{valid(sys.cores)?`${num(sys.cores)} cores`:''}</span></header>
+  <dl className="emon-rows">
+   {EmRow({label:'CPU',value:cpu===null?null:`${num(cpu,0)}%`})}
+   {EmRow({label:'Disk read',value:disk===null?null:num(disk,1),unit:'MB/s'})}
+   {ramU!==null&&<Meter label="RAM" value={ramT>0?100*ramU/ramT:null} detail={mibText(ramU,ramT)} color="var(--md-chart-1)"/>}
+  </dl>
+  {(sys.driver||sys.cuda)&&<p className="emon-foot">{[sys.driver&&`Driver ${sys.driver}`,sys.cuda&&`CUDA ${sys.cuda}`].filter(Boolean).join(' · ')}</p>}
+  {sys.cpu_name&&<p className="emon-foot">{sys.cpu_name}</p>}
+ </article>}
+const spillText=s=>valid(s?.experts)?`${num(s.experts)} experts on SSD${valid(s.bytes)?` (${num(s.bytes/1073741824,1)} GiB)`:''}`:null;
+// Basalt's Experts card: the tier split of the last request's routed lookups (its drawSide), or for a dense model
+// where its weights sit (its drawWeights). Fractions for an MoE model, bytes for a dense one, never both.
+function EmExpertsCard({ex}){
+ if(!ex||!(ex.tiers||[]).length)return null;
+ const weights=ex.kind==='weights'||ex.unit==='bytes', spill=ex.spill||null, warn=typeof ex.warn==='string'?ex.warn:null;
+ return <article className={"m3-card m3-card--outlined panel emon-card emon-card--experts"+(spill||warn?' is-warn':'')}>
+  <header className="emon-hd"><b>{weights?'Weights':'Experts'}</b><span>{ex.note||''}</span></header>
+  <EmTiers tiers={ex.tiers} spill={spill||warn} bytes={weights}/>
+  {spill&&spillText(spill)&&<p className="emon-note">{spillText(spill)}</p>}
+  {warn&&<p className="emon-note">{warn}</p>}
+  {ex.totals&&<EmExpertTotals t={ex.totals}/>}
+ </article>}
+// Basalt's Speed hero: the two live rates, each with its trace, and the last request's numbers underneath.
+function EmSpeedCard({sp}){
+ if(!sp)return null;
+ const hero=[['Decode',sp.decode,sp.decode_hist,'var(--md-custom-orange)','var(--md-custom-amber)'],['Prefill',sp.prefill,sp.prefill_hist,'var(--md-chart-1)','var(--md-chart-2)']];
+ return <article className="m3-card m3-card--outlined panel emon-card emon-card--speed">
+  <div className="emon-hero">{hero.map(([label,x,series,c1,c2])=><div key={label}>
+   <small>{label}</small><strong className={valid(x)?'is-live':''}>{num(x,1)}<em>tok/s</em></strong>
+   <Spark values={series||[]} color={c1}/></div>)}</div>
+  <p className="emon-hfoot"><span>{sp.prefill_note||'Last request'}</span>
+   {valid(sp.prompt)&&<span>Prompt {num(sp.prompt)} tok{valid(sp.prompt_ms)?` · ${durMs(sp.prompt_ms)}`:''}</span>}
+   {valid(sp.hit_pct)&&<span>Cache hit {num(sp.hit_pct)}%</span>}
+   {valid(sp.best_decode?.tps)&&<span>Best {num(sp.best_decode.tps,1)} tok/s</span>}
+   {sp.window&&<span>{sp.window}</span>}</p>
+  {sp.ttft&&<EmTtft t={sp.ttft}/>}
+  {sp.chip&&<p className="emon-note">{sp.chip}</p>}
+ </article>}
+const hitPct=r=>valid(r.hit)?Math.round(Number(r.hit)*100):(valid(r.reused)&&valid(r.prompt)&&Number(r.prompt)>0?Math.round(100*Number(r.reused)/Number(r.prompt)):null);
+// Context, Requests and Queue in one card with Basalt's own tabs (its drawMain): Slots when the engine runs more
+// than one slot, Context when a window is in use, then Requests and Queue (n).
+function EmMainCard({m}){
+ const [tab,setTab]=useState('ctx'),ctx=m.context,requests=m.requests||[],queue=m.queue,totals=m.totals,slots=m.slots||[];
+ const tabs=(slots.length>1?[['slots','Slots']]:[]).concat(ctx&&valid(ctx.max)?[['ctx','Context']]:[]).concat([['req','Requests'],['queue',`Queue (${num(queue?.count??0)})`]]);
+ const cur=tabs.some(t=>t[0]===tab)?tab:tabs[0][0];
+ return <article className="m3-card m3-card--outlined panel emon-card emon-card--main">
+  <div className="emon-tabs" role="tablist" aria-label="Engine monitor detail">{tabs.map(([id,label])=><button key={id} type="button" role="tab" aria-selected={cur===id} onClick={()=>setTab(id)}>{label}</button>)}</div>
+  <div className="emon-pane">
+   {cur==='slots'&&<TableScroll><table className="emon-tbl"><thead><tr><th>Slot</th><th>State</th><th className="r">tok/s</th><th className="r">Written</th><th className="r">Prompt</th><th className="r">Window used</th></tr></thead>
+    <tbody>{slots.map((s,i)=><tr key={s.id??i}><td>{num(s.id??i)}</td><td>{s.state||s.api||'—'}</td><td className="r">{num(s.tok_s,1)}</td><td className="r">{num(s.generated)}</td><td className="r">{num(s.prompt_tokens)}</td><td className="r">{num(s.ctx_used)}{valid(s.n_ctx)?` / ${num(s.n_ctx)}`:''}</td></tr>)}</tbody></table></TableScroll>}
+   {cur==='ctx'&&<>{ctx&&valid(ctx.max)?<div className="emon-ctx"><div><small>Context window used</small><strong>{num(ctx.used)}<em>of {num(ctx.max)} tokens</em></strong></div><Meter label="Used" value={emonPct(ctx.pct)} detail={valid(ctx.pct)?`${num(ctx.pct)}%`:null}/></div>:<p className="emon-empty">No context reading.</p>}
+    {totals&&<EmTotalsCard totals={totals} mode="context"/>}</>}
+   {cur==='req'&&<>{requests.length?<TableScroll><table className="emon-tbl"><thead><tr><th>Time</th><th>Client</th><th className="r">Read</th><th className="r">Written</th><th className="r">tok/s</th><th className="r">Duration</th><th className="r">Cache hit</th></tr></thead>
+     <tbody>{requests.map((r,i)=><tr key={r.id||((r.time||0)+'-'+i)} className={r.finish&&r.finish!=='stop'?'is-bad':''}>
+      <td>{valid(r.time)?clock(r.time,true):'—'}</td><td>{r.client||r.path||r.id||'—'}</td>
+      <td className="r">{num(r.prompt)}{valid(r.reused)&&Number(r.reused)>0?` (+${num(r.reused)})`:''}</td>
+      <td className="r">{num(r.out)}</td><td className="r">{num(r.tps,1)}</td><td className="r">{durMs(r.dur!==null&&r.dur<1000?r.dur*1000:r.dur)}</td>
+      <td className="r">{hitPct(r)!==null?`${num(hitPct(r))}%`:''}{valid(r.ttfb)?` · ${durMs(r.ttfb*1000)} first`:''}</td></tr>)}</tbody></table></TableScroll>:<p className="emon-empty">No finished request recorded yet.</p>}
+    {totals&&<EmTotalsCard totals={totals} mode="requests"/>}{m.speed?.ttft&&<EmTtft t={m.speed.ttft}/>}</>}
+   {cur==='queue'&&<>{!queue||!(queue.rows||[]).length&&!queue.holder?<p className="emon-empty">{queue?.note?`${queue.note} · nothing waiting.`:'Nothing is waiting for the GPU.'}</p>:
+     <><p className="emon-totals">{num(queue.count)} {queue.count===1?'request':'requests'} waiting{queue.note?` · ${queue.note}`:''}</p>
+      {queue.holder&&<p className="emon-totals">GPU held by {queue.holder.api}{queue.holder.state?` (${queue.holder.state})`:''}{valid(queue.holder.held_s)?` for ${durMs(queue.holder.held_s*1000)}`:''}</p>}
+      <TableScroll><table className="emon-tbl"><thead><tr><th>Client</th><th className="r">Prompt tokens</th><th className="r">Waiting</th></tr></thead>
+       <tbody>{(queue.rows||[]).map((q,i)=><tr key={(q.api||'client')+'-'+i}><td>{q.api||'—'}</td><td className="r">{num(q.prompt_tokens)}</td><td className="r">{durMs((q.waited_s||0)*1000)}</td></tr>)}</tbody></table></TableScroll></>}</>}
+  </div>
+ </article>}
+// What the engine has counted since it started, from its own metrics page: how many experts the model has, how many
+// fit where, how many it has routed, and how many of those were already in VRAM. Only an engine that reports the
+// counters gets this table, and a total is never added across two models.
+function EmExpertTotals({t}){
+ const tiers=Object.entries(t.counts||{}).filter(([label])=>label!=='experts'&&valid(t.counts[label]));
+ const rate=x=>valid(x)?` (${num(x,0)}/s over ${num(t.rates_over,0)} s)`:'';
+ return <>
+  {tiers.length>0&&<TableScroll><table className="emon-tbl"><thead><tr><th>Tier</th><th className="r">Experts</th><th className="r">Share</th></tr></thead>
+   <tbody>{tiers.map(([label,x])=><tr key={label}><td>{label}</td><td className="r">{num(x)}</td><td className="r">{num(100*(valid(t.fractions?.[label])?t.fractions[label]:0),1)}%</td></tr>)}</tbody></table></TableScroll>}
+  <p className="emon-totals">{valid(t.total)?`${num(t.total)} experts`:'Expert counters'}{valid(t.capacity)?` · ${num(t.capacity)} fit in VRAM`:''}{valid(t.resident)?` · ${num(t.resident)} resident`:''}</p>
+  {valid(t.routed)&&<p className="emon-totals">{num(t.routed)} {t.routed===1?'expert':'experts'} routed{rate(t.rates?.routed)} · {num(t.hit)} {t.hit===1?'hit':'hits'} already in VRAM{rate(t.rates?.hit)}{valid(t.hit_rate)?` · ${num(100*t.hit_rate,1)}% served from VRAM`:''}</p>}
+  {t.error&&<p className="emon-note">{t.error}</p>}
+ </>}
+// Time to first byte, from the engine's own histogram: how long a request waits before the first token arrives.
+function EmTtft({t}){
+ return <p className="emon-totals">Time to first byte: median {durMs((t.median||0)*1000)} · p95 {durMs((t.p95||0)*1000)}{(t.models||[]).length?` · ${t.models.join(', ')}`:''}{valid(t.mean)?` · mean ${durMs((t.mean||0)*1000)}`:''} · {num(t.requests)} {t.requests===1?'request':'requests'} measured</p>}
+// The session totals Basalt prints under its request table. `mode` picks the line Basalt uses for that tab.
+function EmTotalsCard({totals,mode}){
+ if(!totals)return null;
+ const n=num(totals.requests),one=Number(totals.requests)===1?'request':'requests';
+ return <p className="emon-totals">{n} {one} served · {num(totals.written)} tokens written · {num(totals.prompt)} prompt tokens read in {durMs(totals.prompt_ms)}
+  {mode==='requests'&&valid(totals.reused)?` · cache reused ${num(totals.reused)} (${num(100*totals.reused/totals.prompt,1)}%)`:''}
+  {valid(totals.decode_ms)?` · decode ${durMs(totals.decode_ms)}`:''}
+  {valid(totals.since)?` · since ${clock(totals.since)}`:''}</p>}
+// Basalt's own log window: the lines the engine wrote since it started, newest last. The dashboard keeps the last
+// 60; a restart starts the window again and says so (SPEC Part B.3).
+function EmLogsCard({m}){
+ const logs=m.logs||[];
+ return <article className="m3-card m3-card--outlined panel emon-card emon-card--logs">
+  <header className="emon-hd"><b>Log</b><span>{logs.length?`${num(logs.length)} ${logs.length===1?'line':'lines'} this session`:'idle'}</span></header>
+  <div className="emon-logs">
+   {m.logs_reset&&<p className="emon-totals">Engine restarted {clock(m.logs_reset)} - the log window started again.</p>}
+   {logs.slice(-60).map((l,i)=><div key={(l.t||0)+'-'+i} className={l.lvl==='warn'?'is-warn':(l.lvl==='error'||l.lvl==='err')?'is-error':''}>
+    <i>{valid(l.t)?clock(l.t,true):''}</i>{l.src?` ${l.src}:`:''} {l.msg||''}</div>)}
+   {!logs.length&&!m.logs_reset&&<p className="emon-empty">No log line since the engine started.</p>}
+  </div>
+ </article>}
+const emonBadge=state=>({offline:false,idle:null,unloaded:'warn',loading:'warn',generating:true,reading:true}[state]??null);
+const emonLabel=m=>({generating:'Generating',reading:'Reading prompt',loading:'Loading',unloaded:'No engine loaded',idle:'Idle',offline:'Asleep'}[m.state]||m.label||'Unknown');
+// The panel itself. One payload from GET /api/ai/monitor; every card hides when its data is absent, so an older
+// exporter, an engine with no monitor page, or an asleep gaming PC still renders a clean panel.
+function EngineMonitorPanel({m}){
+ if(!m)return null;
+ if(m.error&&!m.gpu&&!m.speed)return <section className="emon"><div className="section-heading"><div><h2>Engine monitor</h2><p>Readings from the engine and the gaming PC, refreshed by the dashboard server.</p></div><Badge state={null} label="No data"/></div>
+  <p className="emon-empty">No data yet: {m.error}. The panel updates by itself within a few seconds.</p></section>;
+ return <section className="emon"><div className="section-heading"><div><h2>Engine monitor</h2>
+   <p>{[m.model,m.host&&`on ${m.host}`,m.version&&`engine ${m.version}`].filter(Boolean).join(' · ')||'No model loaded on the GPU'}</p></div>
+  <Badge state={emonBadge(m.state)} label={emonLabel(m)}/></div>
+  <div className="emon-grid">
+   <div className="emon-side"><EmGpuCard gpu={m.gpu}/><EmSystemCard sys={m.system}/><EmExpertsCard ex={m.experts}/></div>
+   <EmSpeedCard sp={m.speed}/>
+   <EmMainCard m={m}/>
+   <EmLogsCard m={m}/>
+  </div>
+  {m.error&&<p className="emon-note">{m.error}</p>}
+ </section>}
 function PcGpuPanel({live,history:h,ranges}){
  const [metric,setMetric]=useState('power');const liveG=live?.gpu?.latest||null,serverG=h?.latest||null;
  const liveAge=liveG&&valid(liveG.observed_at)?Date.now()/1000-liveG.observed_at:null,sAge=serverG&&valid(serverG.observed_at)?Date.now()/1000-serverG.observed_at:null;
@@ -427,22 +639,8 @@ function PcGpuPanel({live,history:h,ranges}){
  // new Date(undefined*1000) prints "Last reading Invalid Date" (15 Nov audit).
  const status=fresh?'Live':valid(g?.observed_at)?`Last reading ${new Date(g.observed_at*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}`:'Unavailable';
  const tiles=[['power_w','Power','W',1],['temperature_c','Temperature','°C',0],['utilization_pct','GPU load','%',0],['fan_pct','Fan','%',0],['clock_mhz','Clock','MHz',0]];
- // Hardware block (20 Nov 2026): how the card is wired, its clocks, and why the driver holds them down. Every line
- // is optional and the whole block disappears with no hardware field, so an older exporter renders as before.
- const hw=[];
- if(valid(v('pcie_gen'))){const gen=Number(v('pcie_gen')),width=valid(v('pcie_width'))?Number(v('pcie_width')):null,
-  maxGen=valid(v('pcie_gen_max'))?Number(v('pcie_gen_max')):null,maxWidth=valid(v('pcie_width_max'))?Number(v('pcie_width_max')):null;
-  const below=(maxGen!==null&&gen<maxGen)||(maxWidth!==null&&width!==null&&width<maxWidth);
-  // An idle card drops its link to save power (seen 20 Nov: PCIe 1.0 at P8), so a lower link is only a warning while
-  // the GPU is working (P0-P2 or load >= 10 %); at idle it reads as power saving.
-  const busy=(valid(v('pstate'))&&Number(v('pstate'))<=2)||(valid(v('utilization_pct'))&&Number(v('utilization_pct'))>=10);
-  const maxText=`max ${maxGen!==null?maxGen.toFixed(1):gen.toFixed(1)} x${maxWidth!==null?num(maxWidth):num(width)}`;
-  hw.push(<span key="pcie">PCIe {gen.toFixed(1)}{width!==null?` x${num(width)}`:''}{below?(busy?<em className="gpu-hw__warn"> ({maxText})</em>:` (power saving, ${maxText})`):null}</span>)}
- const clocks=[[v('sm_clock_mhz'),'SM'],[v('mem_clock_mhz'),'Memory']].filter(([x])=>valid(x)).map(([x,l])=>`${l} ${num(x)} MHz`);
- if(clocks.length)hw.push(<span key="clocks">{clocks.join(' · ')}</span>);
- if(valid(v('pstate'))&&Number(v('pstate'))<=15)hw.push(<span key="pstate">P{Number(v('pstate'))}</span>);
- const held=clockReasonText(v('clock_reasons'));
- if(held)hw.push(<span key="reason">Clock reason: {held}</span>);
+ // The Hardware detail (PCIe link, SM/memory clocks, P-state, clock reason) moved to the Engine monitor's GPUs card
+ // on 21 Nov 2026, so it is shown once per page instead of twice.
  // Server history for the selected range; while watching, the 2 s live samples extend the newest edge (live points
  // carry the same columns) so the 15 m chart moves between 10 s collector ticks.
  const serverPts=h?.history||[],livePts=live?.gpu?.history||[],lastTs=serverPts.length?serverPts[serverPts.length-1].ts||0:0;
@@ -450,7 +648,6 @@ function PcGpuPanel({live,history:h,ranges}){
  return <section className="gpu-section pc-gpu"><div className="section-heading"><h2>Gaming PC GPU</h2>{ranges}</div><article className="m3-card m3-card--outlined panel gpu-panel">
   <header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="activity"/></span><div><h3>{name}</h3><p>{valid(v('power_limit_w'))?`${num(v('power_limit_w'))} W limit · `:''}readings recorded every 10 s, 24 h history</p></div></div><Badge state={fresh?true:null} label={status}/></header>
   {g?<><div className={'gpu-readings'+(fresh?'':' is-stale')}>{tiles.map(([k,l,u,dp])=><div key={k}><small>{l}</small><strong>{num(v(k),dp)}<em>{u}</em></strong></div>)}<div><small>Generation</small><strong>{speed!==null?num(speed,1):'—'}<em>tok/s</em></strong></div></div>
-  {hw.length>0&&<div className="gpu-hw"><small>Hardware</small>{hw}</div>}
   <div className="gpu-memory"><Meter label="VRAM" value={valid(v('vram_used_mib'))&&v('vram_total_mib')>0?100*v('vram_used_mib')/v('vram_total_mib'):null} detail={`${num(valid(v('vram_used_mib'))?v('vram_used_mib')/1024:null,1)} / ${num(valid(v('vram_total_mib'))?v('vram_total_mib')/1024:null,1)} GiB`} color="var(--md-custom-purple)"/></div>
   <div className="gpu-toolbar"><div className="segments" role="group" aria-label="Gaming PC GPU metric">{Object.entries(pcGpuMetrics).map(([k,[,l]])=><button key={k} className={metric===k?'selected':''} aria-pressed={metric===k} onClick={()=>setMetric(k)}>{l}</button>)}</div></div>
   {points.length>1?<Chart points={points} keys={[key]} colors={pcGpuColors} labels={{[key]:label}} unit={unit} divisor={1} height={200} maxValue={key==='power_w'?v('power_limit_w'):key==='vram_used_mib'?v('vram_total_mib'):null} gapSeconds={Math.max(30,(h?.bucket_seconds||10)*2.5)}/>:<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No GPU history yet. Readings are recorded every 10 seconds while the gaming PC is awake.</p>}
@@ -1190,6 +1387,23 @@ function App(){
   const vis=()=>{if(!document.hidden)get()};document.addEventListener('visibilitychange',vis);
   return()=>{alive=false;controller?.abort();clearInterval(iv);document.removeEventListener('visibilitychange',vis)}
  },[view,tab]);
+ // /api/ai/monitor (Engine monitor, 21 Nov 2026): the same 2 s beat as /api/ai/live, on the same tabs only, and only
+ // while the page is visible. Asking it is what tells the server it may poll the gaming PC; the browser never
+ // touches 192.168.0.12 itself, so no model is loaded and no lease is touched by looking at the panel.
+ useEffect(()=>{
+  if(view!=='ai'||tab==='history'){setEmon(null);return}
+  let alive=true,controller,inflight=false;
+  async function get(){
+   if(inflight)return;
+   inflight=true;controller=new AbortController();const t=setTimeout(()=>controller.abort(),15000);
+   try{const r=await fetch('/api/ai/monitor',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();if(alive)setEmon(await r.json())}
+   catch{if(alive&&!(controller.signal.aborted&&document.hidden))setEmon(null)}
+   finally{clearTimeout(t);inflight=false}
+  }
+  get();const iv=setInterval(()=>{if(!document.hidden)get()},2000);
+  const vis=()=>{if(!document.hidden)get()};document.addEventListener('visibilitychange',vis);
+  return()=>{alive=false;controller?.abort();clearInterval(iv);document.removeEventListener('visibilitychange',vis)}
+ },[view,tab]);
  // /api/ai/queue (Spec C, Part D): Local AI Live tab only - the GPUs tab doesn't render the queue card.
  useEffect(()=>{
   if(!(view==='ai'&&(tab||'live')==='live')){setAiQueue(null);return}
@@ -1208,7 +1422,7 @@ function App(){
  },[view,tab]);
  // Tells the Android splash screen the dashboard has painted.
  useEffect(()=>{requestAnimationFrame(()=>requestAnimationFrame(()=>{try{window.AndroidBridge?.ready?.()}catch{}}))},[]);
- const [aiLive,setAiLive]=useState(null),[aiQueue,setAiQueue]=useState(null),aiQueueGet=useRef(null),[upd,setUpd]=useState(null),[updData,setUpdData]=useState(null),[fleet,setFleet]=useState(()=>{try{return JSON.parse(localStorage.getItem('homelab.fleet.v1'))}catch{return null}}),[fleetError,setFleetError]=useState(false);
+ const [aiLive,setAiLive]=useState(null),[emon,setEmon]=useState(null),[aiQueue,setAiQueue]=useState(null),aiQueueGet=useRef(null),[upd,setUpd]=useState(null),[updData,setUpdData]=useState(null),[fleet,setFleet]=useState(()=>{try{return JSON.parse(localStorage.getItem('homelab.fleet.v1'))}catch{return null}}),[fleetError,setFleetError]=useState(false);
  // Fleet and backup state: the last copy shows at once (this browser's, then the server's cache), so the Overview
  // never reads green just because the ~8 s Proxmox probe hasn't answered. An old server copy triggers a quick re-ask.
  useEffect(()=>{let alive=true,again,inflight=false;async function get(){if(inflight)return;inflight=true;const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),20000);try{const r=await fetch('/api/fleet',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const d=await r.json();if(alive){setFleet(d);setFleetError(false);try{localStorage.setItem('homelab.fleet.v1',JSON.stringify(d))}catch{}
@@ -1471,6 +1685,7 @@ function App(){
  <AskQwen gpu={storage?.gpu} ai={storage?.ai} slim/>
  </>}
  {view==='ai'&&<><PageTabs label="Local AI sections" tabs={aiTabs} active={tab||'live'} onSelect={t=>navigate('ai',null,{tab:t})}/>
+  <EngineMonitorPanel m={emon}/>
   {(tab||'live')==='live'&&<LocalAI ai={storage?.ai} gpu={storage?.gpu} live={aiLive} queue={aiQueue} power={power} ask={setDialog} notify={notify} refreshQueue={()=>aiQueueGet.current?.()}/>}
   {tab==='gpus'&&<><PcGpuPanel live={aiLive} history={storage?.pc_gpu} ranges={ranges}/><GpuPanel gpu={storage?.gpu} ranges={ranges}/></>}
   {tab==='history'&&<AiHistoryPanel history={storage?.ai_history}/>}

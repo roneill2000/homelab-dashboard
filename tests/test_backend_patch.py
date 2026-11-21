@@ -15,7 +15,7 @@ import qwen_proxy as real_qwen_proxy
 from backend_patch import (patch_widget_more, patch_widget_strata, patch_widget_dns, patch_widget_cloud, patch_backend,
                            patch_compression, patch_fonts, patch_hardening, patch_widget, patch_ai_live, patch_ai_queue,
                            patch_inline_safe, patch_jellyfin_auth, patch_speedtest_latest_completed, patch_speedtest_time,
-                           patch_gzip_json, patch_storage_sections, patch_audit_fixes)
+                           patch_gzip_json, patch_storage_sections, patch_audit_fixes, patch_ai_monitor)
 
 FIXTURE = '''
 import time
@@ -605,6 +605,39 @@ class AiQueueTests(unittest.TestCase):
         self.assertIn('"/api/ai/live"', out)
         self.assertIn('"/api/ai/queue"', out)
         self.assertEqual(patch_ai_queue(patch_ai_live(out)), out)
+
+
+class AiMonitorPatchTests(unittest.TestCase):
+    """GET /api/ai/monitor (SPEC 2026-12-02 Part B.3): the route only says someone is watching and returns the
+    payload the collector cached; it must never fetch on the request path."""
+
+    SRC = ('class H:\n    def do_GET(self):\n        if self.path.startswith("/api/telemetry"):\n            pass\n')
+
+    def test_route_added_once_and_refuses_drift(self):
+        out = patch_ai_monitor(self.SRC)
+        self.assertIn('if self.path == "/api/ai/monitor":', out)
+        self.assertIn('ai_monitor.request_live()', out)          # the 'someone is watching' gate
+        self.assertIn('ai_monitor.monitor_snapshot()', out)      # the cached payload, no read here
+        self.assertIn('"no-store"', out)
+        self.assertEqual(patch_ai_monitor(out), out)
+        with self.assertRaises(ValueError):
+            patch_ai_monitor('class H: pass\n')
+
+    def test_the_telemetry_route_stays_whole(self):
+        # 14 Nov 2026 lesson: a marker comment that joined the next line commented out /api/telemetry. The patcher
+        # keeps the marker on its own line, and refuses a handler where the anchor is missing or ambiguous.
+        out = patch_ai_monitor(self.SRC)
+        self.assertIn('# HOMELAB_AI_MONITOR_V1\n        if self.path.startswith("/api/telemetry"):\n', out)
+        twice = self.SRC + '    def do_POST(self):\n        if self.path.startswith("/api/telemetry"):\n            pass\n'
+        with self.assertRaises(ValueError):
+            patch_ai_monitor(twice)
+
+    def test_coexists_with_ai_live_and_ai_queue(self):
+        out = patch_ai_monitor(patch_ai_queue(patch_ai_live(self.SRC)))
+        for path in ('"/api/ai/live"', '"/api/ai/queue"', '"/api/ai/monitor"'):
+            self.assertIn(path, out)
+        self.assertEqual(patch_ai_monitor(patch_ai_queue(patch_ai_live(out))), out)
+        compile(out, '<patched>', 'exec')
 
 
 if __name__ == '__main__':
