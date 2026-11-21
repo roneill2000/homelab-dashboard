@@ -18,7 +18,7 @@ try {
   // The captured engine ran one slot; the other two are clones of that slot in other states, so the Slots tab
   // (which Basalt shows only when the engine runs more than one) can be checked.
   const SLOTS1 = JSON.parse(readFileSync('/mnt/share/homelab/design/basalt-monitor-20261120/slots-sample.json', 'utf8'));
-  const SLOTS3 = [SLOTS1[0], {...SLOTS1[0], id: 1, state: 'prefilling', tok_s: 0, generated: 0, ctx_used: 12000, prompt_tokens: 12000},
+  const SLOTS3 = [SLOTS1[0], {...SLOTS1[0], id: 1, state: 'prefill', tok_s: 0, generated: 0, ctx_used: 12000, prompt_tokens: 12000, prefill_done: 6000},
     {...SLOTS1[0], id: 2, state: 'idle', tok_s: 0, generated: 0, ctx_used: 0, prompt_tokens: 0, is_processing: false}];
   const states = {
     basalt: F,
@@ -26,7 +26,11 @@ try {
     // A dense model: the backend reports where its weights sit (bytes per tier, plus its own warning sentence).
     weights: {...F, logs: LOGS3, logs_reset: now() - 600, experts: {kind: 'weights', unit: 'bytes', note: 'SSD in use', spill: null,
       tiers: [['VRAM', 16106127360], ['RAM', 4294967296], ['SSD', 10737418240]], warn: '10.0 GiB of weights on SSD', totals: null}},
-    asleep: {...F, state: 'offline', label: 'Asleep', model: null, phase: null, queued: 0, speed: null, context: null,
+    // llama-server mode: that engine publishes no log window, so the Log card must say so instead of looking broken.
+    nolog: {...F, engine: 'llama', logs: [], logs_reset: null},
+    // An engine whose exporter has collected no history yet: the cards keep their readings, the spark lines do not.
+    nohist: {...F, gpu: {...F.gpu, hist: {}}, experts: {...F.experts, totals: null}, speed: {...F.speed, decode_hist: [], prefill_hist: []}},
+    asleep: {...F, engine: null, state: 'offline', label: 'Asleep', model: null, phase: null, queued: 0, speed: null, context: null,
       totals: null, requests: [], queue: {count: 0, holder: null, note: null, rows: []}, slots: [], experts: null,
       logs: [], gpu: {error: 'The gaming PC is asleep.'}, system: {cpu_pct: 3.1, ram_used_mib: 5120, ram_total_mib: 32361, disk_read_mb: 0.4}},
   };
@@ -74,9 +78,9 @@ try {
     const gt = await s.txt('.emon-card--gpu');
     if (name === 'asleep') {
       must(gt.includes('asleep') && !gt.includes('VRAM'), `${name}: asleep PC still shows GPU readings: ${gt}`);
-      must((await page.locator('.emon-card--logs').innerText()).includes('No log line since the engine started.'), `${name}: empty log window is not explained`);
-      must((await page.locator('.emon-card--main').innerText()).includes('No finished request recorded yet.'), `${name}: a tab with no readings must say so`);
-    } else {
+      must((await page.locator('.emon-card--logs').innerText()).includes('No engine running.'), `${name}: a log window with no engine is not explained`);
+      must((await page.locator('.emon-card--main').innerText()).includes('No requests yet.'), `${name}: a tab with no readings must say so`);
+    } else if (name !== 'nohist') {   // the states with no history are checked on their own, below
       must(gt.includes('RTX 5070 Ti') && gt.includes('330 W limit'), `${name}: GPU header wrong: ${gt.split(' | ')[0]}`);
       must(gt.includes('14.7 / 15.9 GiB'), `${name}: VRAM is not GiB with one decimal: ${gt}`);
       must(gt.includes('PCIe 5.0 x16'), `${name}: PCIe link line missing: ${gt}`);
@@ -102,6 +106,19 @@ try {
         must((await page.locator('.emon-card--experts.is-warn').count()) === 1, `${name}: experts served from SSD must mark the card`);
       }
     }
+    if (name === 'nolog') {
+      must((await page.locator('.emon-card--logs').innerText()).includes('This engine publishes no log.'), `${name}: an engine with no log window must say so`);
+      // The engine publishing no log is a gap in one card, not a reason to lose the others.
+      for (const sel of ['.emon-card--gpu', '.emon-card--speed', '.emon-card--main', '.emon-card--experts', '.emon-card--system'])
+        must((await page.locator(sel).count()) === 1, `${name}: ${sel} disappeared because the engine publishes no log`);
+    }
+    if (name === 'nohist') {
+      const gpu = await s.txt('.emon-card--gpu');
+      must(gpu.includes('Load') && gpu.includes('Power') && gpu.includes('Temp'), `${name}: rows disappeared with no history: ${gpu}`);
+      must((await page.locator('.emon-card--gpu .emon-spark--empty').count()) === 3, `${name}: a row with no samples must say so: ${gpu}`);
+      const sp = await s.txt('.emon-card--speed');
+      must(sp.includes('85.4') && sp.includes('336.9') && (await page.locator('.emon-card--speed .emon-spark--empty').count()) === 2, `${name}: rate readings without their traces: ${sp}`);
+    }
     if (name === 'weights') {
       const ex = await s.txt('.emon-card--experts');
       must(ex.includes('Weights') && !ex.includes('Experts'), `${name}: a dense model must show where its weights sit, not an expert split: ${ex}`);
@@ -110,19 +127,32 @@ try {
       must((await page.locator('.emon-card--experts.is-warn').count()) === 1, `${name}: weights spilling to SSD must mark the card`);
       must((await page.locator('.emon-card--logs').innerText()).includes('Engine restarted'), `${name}: a restarted engine must say the log window started again`);
     }
-    if (name !== 'asleep') {
+    if (name !== 'asleep' && name !== 'nohist') {
       const main = s.main;
       const tabs = (await main.locator('.emon-tabs button').allInnerTexts()).join(' · ');
       const wantTabs = name === 'multi-slot' ? 'Slots · Context · Requests · Queue (0)' : 'Context · Requests · Queue (0)';
       must(tabs === wantTabs, `${name}: main card tabs read "${tabs}", expected "${wantTabs}"`);
       const ctx = await s.txt('.emon-ctx');
-      must(ctx.includes('Context window used') && ctx.includes('81,012') && ctx.includes('131,072'), `${name}: context pane: ${ctx}`);
+      // Basalt's Context pane: the window in its own number shape (81.0K / 131K), a meter, the 0-half-full scale,
+      // then one column per request (tokens read + tokens written) with a round top and its tick labels.
+      must(ctx.includes('81.0K') && ctx.includes('/ 131K') && ctx.includes('62%'), `${name}: context pane: ${ctx}`);
+      await page.getByRole('meter', { name: 'Context window used' });
+      must((await page.locator('.emon-ctx-scale span').allInnerTexts()).join(' ') === '0 65.5K 131K', `${name}: context scale wrong`);
+      const hist = await s.txt('.emon-ctx-hist');
+      must(hist.includes('Tokens per request') && hist.includes('Last 12 requests') && hist.includes('Oldest') && hist.includes('Latest'), `${name}: token-per-request chart: ${hist}`);
+      must((await page.locator('.emon-ctx-chart .emon-ctx-tk').allInnerTexts()).join(' ') === '10.0K 5.0K 0', `${name}: chart tick labels wrong`);
+      must((await page.locator('.emon-ctx-chart rect').count()) === 24, `${name}: ${await page.locator('.emon-ctx-chart rect').count()} chart bars for 12 requests (read + written each)`);
       const tot = await s.txt('.emon-card--main .emon-totals');
       must(tot.includes('48 requests served · 31,660 tokens written · 2,102,575 prompt tokens read in 89.5 s') && tot.includes('decode 6.8 min') && tot.includes('since ') && !tot.includes('cache reused'), `${name}: totals under Context: ${tot}`);
       await s.tab('Requests');
       const req = await s.txt('.emon-card--main');
-      for (const w of ['Client', 'Read', 'Written', 'tok/s', 'Duration', 'Cache hit', '10.8 s', '36%', '80,202 (+79,559)'])
+      // Basalt's request row: time, id, endpoint (shortened), what it wrote, its decode rate and how long it ran.
+      // The request still running is listed above the finished ones, from the slot that is working.
+      for (const w of ['Time', 'ID', 'Endpoint', 'Output', 'Rate', 'Duration', 'r_0048', 'chat', '554', '62.2', '10.8 s'])
         must(req.includes(w), `${name}: Requests pane missing "${w}": ${req.split(' | ').slice(1, 4).join(' | ')}`);
+      // One slot working: its request is listed as Running. More than one: the table says which slot served each one.
+      if (name === 'multi-slot') must(req.includes('Slot') && req.includes('s1') && !req.includes('Running'), `${name}: multi-slot requests must name the slot, not a Running row: ${req.split(' | ').slice(1, 3).join(' | ')}`);
+      else must(req.includes('Running'), `${name}: a one-slot engine must list the request it is working on: ${req.split(' | ').slice(1, 3).join(' | ')}`);
       must(req.includes('cache reused 2,053,368 (97.7%)'), `${name}: totals under Requests must show the cache reuse: ${req.split(' | ').pop()}`);
       must((await main.locator('.table-scroll').count()) > 0 && (await main.locator('.emon-tbl th').first().evaluate(el => getComputedStyle(el).whiteSpace)) === 'nowrap', `${name}: the request table must scroll sideways in its own box, never squash or wrap its columns`);
       await s.tab('Queue (0)');
@@ -130,7 +160,9 @@ try {
       if (name === 'multi-slot') {
         await s.tab('Slots');
         const sl = await s.txt('.emon-card--main');
-        for (const w of ['State', 'Window used', 'decoding', '81,012 / 131,072'])
+        // Basalt's slot row: a running slot prints its rate, what it has written of its budget (220/8,192) and the
+        // window in use (81.0k/131k); a slot reading its prompt shows a percentage; an idle one keeps a dimmed row.
+        for (const w of ['State', 'Window used', 'decoding', '81.0k/131k', '220/8,192', '84%', 'OpenAI · TTFT 0.6 s', 'Reading the prompt', '50%', 'Idle', '0/131k'])
           must(sl.includes(w), `${name}: Slots pane missing "${w}": ${sl.split(' | ').slice(1, 3).join(' | ')}`);
         const logs = await page.locator('.emon-card--logs').innerText();
         must(logs.includes('3 lines this session'), `${name}: log count wrong: ${logs.split('\n').slice(0, 2).join(' ')}`);

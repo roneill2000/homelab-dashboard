@@ -86,6 +86,7 @@ class EngineMonitorTests(unittest.TestCase):
   row = a.basalt_requests(METRICS)[0]
   self.assertEqual((row['id'], row['out'], row['tps'], row['prompt'], row['reused']), ('r_0048', 554, 62.2, 80202, 79559))
   self.assertEqual((row['hit'], row['ttfb'], row['finish']), (0.362, 1.94, 'stop'))
+  self.assertEqual(row['slot'], 0)                                # the slot that served it, for the Slots column
  def test_collect_builds_the_panel_from_the_reads(self):
   em.ENGINE_CACHE.clear(); em.ENGINE_CUM.clear()
   latest = {'desktop': {'online': True, 'models': [{'state': 'loaded'}], 'active_model': 'qwen3.8-flash-basalt',

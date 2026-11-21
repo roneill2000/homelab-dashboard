@@ -717,6 +717,7 @@ def basalt_requests(metrics):
                     'reused': monitor_num(r.get('reused')), 'prompt_ms': monitor_num(r.get('prompt_ms')),
                     'ttfb': monitor_num(r.get('ttft_s')), 'hit': monitor_num(r.get('hit_rate')),
                     'pcie_share': monitor_num(r.get('pcie_share')), 'ssd_share': monitor_num(r.get('ssd_share')),
+                    'slot': monitor_num(r.get('slot')),   # which slot served it, shown when the engine runs more than one
                     'finish': r.get('finish') if isinstance(r.get('finish'), str) else None})
     return out
 

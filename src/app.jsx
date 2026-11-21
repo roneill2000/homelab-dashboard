@@ -544,31 +544,76 @@ function EmSpeedCard({sp}){
   {sp.chip&&<p className="emon-note">{sp.chip}</p>}
  </article>}
 const hitPct=r=>valid(r.hit)?Math.round(Number(r.hit)*100):(valid(r.reused)&&valid(r.prompt)&&Number(r.prompt)>0?Math.round(100*Number(r.reused)/Number(r.prompt)):null);
+// Basalt's own number shapes (its kt, kc, STEPS and nice, MIT, Jesus Gulfo), so the panel reads like the engine's
+// page: 81.0K tokens, 1.2M, and a chart top rounded up to the next round step.
+const emonKt=n=>n>=100000?`${Math.round(n/1000)}k`:n>=1000?`${(n/1000).toFixed(1)}k`:String(n);
+const emonKc=n=>n>=1048576?`${n/1048576>=10?Math.round(n/1048576):+(n/1048576).toFixed(1)}M`:emonKt(n).replace('k','K');
+const EMON_STEPS=[10,20,50,100,120,150,160,200,250,300,400,500,600,800,1000,1200,1500,2000,3000,4000,5000,8000,10000,16000,20000,32000,50000];
+const emonLim=n=>n>=10000?emonKt(n):num(n);   // Basalt's lim: 8,192, 41.2k, 262k
+const emonApi=a=>({openai:'OpenAI',anthropic:'Anthropic'})[a]||a||'';
+const emonEndpoint=p=>String(p||'-').replace('/v1/','').replace('chat/completions','chat');   // Basalt shortens the path
+const emonWait=s=>`${Math.floor(Math.max(0,s)/60)}:${String(Math.floor(Math.max(0,s)%60)).padStart(2,'0')}`;   // Basalt's m:ss
+const emonNice=v=>EMON_STEPS.find(s=>s>=v*1.15)||Math.ceil(v*1.15/10000)*10000;
+// Basalt's Context history: one column per recent request, oldest first, stacked from the tokens it read (the part
+// not already in the cache) and the tokens it wrote, scaled to a round top.
+function EmCtxHistory({requests}){
+ const h=(requests||[]).slice(0,24).reverse().map(r=>({p:Math.max(0,(valid(r.prompt)?Number(r.prompt):0)-(valid(r.reused)?Math.min(Number(r.reused),Number(r.prompt)):0)),g:valid(r.out)?Number(r.out):0}));
+ if(!h.length)return null;
+ const W=480,H=100,step=W/h.length,bw=step*.68,top=emonNice(Math.max(1,...h.map(r=>r.p+r.g))/1.15);
+ const bars=h.flatMap((r,i)=>{const x=(i*step+(step-bw)/2).toFixed(1);let y=H;return ['p','g'].map(k=>{const hh=r[k]/top*H;y-=hh;return <rect key={k} x={x} y={y.toFixed(1)} width={bw.toFixed(1)} height={hh.toFixed(1)} className={`emon-ctx-${k}`}/>})});
+ return <div className="emon-ctx-hist">
+  <div className="emon-ctx-hh"><b>Tokens per request</b><span>{h.length===1?'Last request':`Last ${h.length} requests`}</span></div>
+  <div className="emon-ctx-chart">
+   <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Tokens per request">
+    <line x1="0" x2={W} y1={H} y2={H} className="emon-ctx-base"/><line x1="0" x2={W} y1={H/2} y2={H/2} className="emon-ctx-mid"/>{bars}</svg>
+   <span className="emon-ctx-tk" style={{top:0}}>{emonKc(top)}</span><span className="emon-ctx-tk" style={{top:'50%'}}>{emonKc(top/2)}</span><span className="emon-ctx-tk" style={{top:'100%'}}>0</span>
+   <div className="emon-ctx-xl"><span>Oldest</span><span>Latest</span></div>
+  </div>
+ </div>}
 // Context, Requests and Queue in one card with Basalt's own tabs (its drawMain): Slots when the engine runs more
 // than one slot, Context when a window is in use, then Requests and Queue (n).
 function EmMainCard({m}){
  const [tab,setTab]=useState('ctx'),ctx=m.context,requests=m.requests||[],queue=m.queue,totals=m.totals,slots=m.slots||[];
+ const multi=slots.length>1;
+ // Basalt lists the request still running above the finished ones, from the slot that is working.
+ const live=!multi&&slots[0]&&slots[0].is_processing===true?{t:null,out:slots[0].generated,tps:slots[0].tok_s}:null;
+ const rows=requests;
  const tabs=(slots.length>1?[['slots','Slots']]:[]).concat(ctx&&valid(ctx.max)?[['ctx','Context']]:[]).concat([['req','Requests'],['queue',`Queue (${num(queue?.count??0)})`]]);
  const cur=tabs.some(t=>t[0]===tab)?tab:tabs[0][0];
  return <article className="m3-card m3-card--outlined panel emon-card emon-card--main">
   <div className="emon-tabs" role="tablist" aria-label="Engine monitor detail">{tabs.map(([id,label])=><button key={id} type="button" role="tab" aria-selected={cur===id} onClick={()=>setTab(id)}>{label}</button>)}</div>
   <div className="emon-pane">
-   {cur==='slots'&&<TableScroll><table className="emon-tbl"><thead><tr><th>Slot</th><th>State</th><th className="r">tok/s</th><th className="r">Written</th><th className="r">Prompt</th><th className="r">Window used</th></tr></thead>
-    <tbody>{slots.map((s,i)=><tr key={s.id??i}><td>{num(s.id??i)}</td><td>{s.state||s.api||'—'}</td><td className="r">{num(s.tok_s,1)}</td><td className="r">{num(s.generated)}</td><td className="r">{num(s.prompt_tokens)}</td><td className="r">{num(s.ctx_used)}{valid(s.n_ctx)?` / ${num(s.n_ctx)}`:''}</td></tr>)}</tbody></table></TableScroll>}
-   {cur==='ctx'&&<>{ctx&&valid(ctx.max)?<div className="emon-ctx"><div><small>Context window used</small><strong>{num(ctx.used)}<em>of {num(ctx.max)} tokens</em></strong></div><Meter label="Used" value={emonPct(ctx.pct)} detail={valid(ctx.pct)?`${num(ctx.pct)}%`:null}/></div>:<p className="emon-empty">No context reading.</p>}
+   {cur==='slots'&&<TableScroll><table className="emon-tbl"><thead><tr><th>Slot</th><th>State</th><th className="r">tok/s</th><th className="r">Written</th><th className="r">Window used</th><th className="r" title="Drafts accepted over offered, from the slot's last finished request">Accept</th></tr></thead>
+    <tbody>{slots.map((s,i)=>{const run=s.is_processing===true,pre=s.state==='prefill',
+     acc=Number(s.drafts_offered)>20?Math.round(100*Number(s.drafts_accepted||0)/Number(s.drafts_offered)):null,
+     hit=valid(s.reused)&&Number(s.prompt_tokens)>0?Math.round(100*Number(s.reused)/Number(s.prompt_tokens)):null;
+     return <tr key={s.id??i} className={run?'':'is-idle'} title={pre?'Reading the prompt':undefined}>
+      <td>Slot {num((s.id??i)+1)}<small>{run?emonApi(s.api):'Idle'}{valid(s.ttft_s)?` · TTFT ${num(s.ttft_s,1)} s`:''}{hit!==null?` · Hit ${num(hit)}%`:''}</small></td>
+      <td>{!run?'Idle':pre?'Reading the prompt':(s.state||emonApi(s.api)||'—')}</td>
+      <td className="r">{!run?'-':pre?(valid(s.prefill_done)&&Number(s.prompt_tokens)>0?`${num(Math.min(100,Math.round(100*Number(s.prefill_done)/Number(s.prompt_tokens))))}%`:'…'):num(s.tok_s,1)}</td>
+      <td className="r">{run?`${num(s.generated)}${valid(s.max_tokens)?`/${emonLim(s.max_tokens)}`:''}`:'-'}</td>
+      <td className="r">{emonKt(s.ctx_used||0)}/{emonKt(s.n_ctx||0)}</td>
+      <td className="r">{acc===null?'-':`${num(acc)}%`}</td></tr>})}</tbody></table></TableScroll>}
+   {cur==='ctx'&&<>{ctx&&valid(ctx.max)?<div className="emon-ctx"><div className="emon-ctx-head"><strong>{emonKc(ctx.used)}</strong><small>/ {emonKc(ctx.max)} · {valid(ctx.pct)?`${num(ctx.pct)}%`:'-'}</small></div>
+    <div className="emon-ctx-bar" role="meter" aria-label="Context window used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={valid(ctx.pct)?Math.round(ctx.pct):undefined}><i style={{width:`${Math.max(0,Math.min(100,valid(ctx.pct)?ctx.pct:0))}%`}}/></div>
+    <div className="emon-ctx-scale"><span>0</span><span>{emonKc(ctx.max/2)}</span><span>{emonKc(ctx.max)}</span></div>
+    <EmCtxHistory requests={requests}/></div>:<p className="emon-empty">No context reading.</p>}
     {totals&&<EmTotalsCard totals={totals} mode="context"/>}</>}
-   {cur==='req'&&<>{requests.length?<TableScroll><table className="emon-tbl"><thead><tr><th>Time</th><th>Client</th><th className="r">Read</th><th className="r">Written</th><th className="r">tok/s</th><th className="r">Duration</th><th className="r">Cache hit</th></tr></thead>
-     <tbody>{requests.map((r,i)=><tr key={r.id||((r.time||0)+'-'+i)} className={r.finish&&r.finish!=='stop'?'is-bad':''}>
-      <td>{valid(r.time)?clock(r.time,true):'—'}</td><td>{r.client||r.path||r.id||'—'}</td>
-      <td className="r">{num(r.prompt)}{valid(r.reused)&&Number(r.reused)>0?` (+${num(r.reused)})`:''}</td>
-      <td className="r">{num(r.out)}</td><td className="r">{num(r.tps,1)}</td><td className="r">{durMs(r.dur!==null&&r.dur<1000?r.dur*1000:r.dur)}</td>
-      <td className="r">{hitPct(r)!==null?`${num(hitPct(r))}%`:''}{valid(r.ttfb)?` · ${durMs(r.ttfb*1000)} first`:''}</td></tr>)}</tbody></table></TableScroll>:<p className="emon-empty">No finished request recorded yet.</p>}
+   {cur==='req'&&<>{(rows.length||live)?<TableScroll><table className="emon-tbl"><thead><tr><th>Time</th><th>ID</th>{multi?<th>Slot</th>:null}<th>Endpoint</th><th className="r">Output</th><th className="r">Rate</th><th className="r">Duration</th></tr></thead>
+     <tbody>{live&&<tr key="live" className="is-live"><td>{live.t===null?'now':valid(live.t)?clock(live.t,true):'—'}</td><td>Running</td>{multi?<td>-</td>:null}<td>-</td><td className="r">{num(live.out)}</td><td className="r">{num(live.tps,1)}</td><td className="r">-</td></tr>}
+      {rows.map((r,i)=><tr key={r.id||((r.time||0)+'-'+i)}>
+       <td>{valid(r.time)?clock(r.time,true):'—'}</td>
+       {/* A request that did not simply stop is marked on its id, with the reason (Basalt marks it err or warn). */}
+       <td className={r.finish&&r.finish!=='stop'?'is-bad':''}>{r.id||r.client||'-'}{r.finish&&r.finish!=='stop'?` · ${r.finish}`:''}</td>
+       {multi?<td>{valid(r.slot)?`s${Number(r.slot)+1}`:'-'}</td>:null}
+       <td>{emonEndpoint(r.path||r.client)}</td>
+       <td className="r">{num(r.out)}</td><td className="r">{num(r.tps,1)}</td><td className="r">{durMs(r.dur!==null&&r.dur<1000?r.dur*1000:r.dur)}</td></tr>)}</tbody></table></TableScroll>:<p className="emon-empty">No requests yet.</p>}
     {totals&&<EmTotalsCard totals={totals} mode="requests"/>}{m.speed?.ttft&&<EmTtft t={m.speed.ttft}/>}</>}
    {cur==='queue'&&<>{!queue||!(queue.rows||[]).length&&!queue.holder?<p className="emon-empty">{queue?.note?`${queue.note} · nothing waiting.`:'Nothing is waiting for the GPU.'}</p>:
-     <><p className="emon-totals">{num(queue.count)} {queue.count===1?'request':'requests'} waiting{queue.note?` · ${queue.note}`:''}</p>
+     <><p className="emon-totals">{num(Math.max(queue.count||0,(queue.rows||[]).length))} {Math.max(queue.count||0,(queue.rows||[]).length)===1?'prompt':'prompts'} waiting · {num((queue.rows||[]).reduce((t,r)=>t+(valid(r.prompt_tokens)?Number(r.prompt_tokens):0),0))} tok to read{queue.note?` · ${queue.note}`:''}</p>
       {queue.holder&&<p className="emon-totals">GPU held by {queue.holder.api}{queue.holder.state?` (${queue.holder.state})`:''}{valid(queue.holder.held_s)?` for ${durMs(queue.holder.held_s*1000)}`:''}</p>}
-      <TableScroll><table className="emon-tbl"><thead><tr><th>Client</th><th className="r">Prompt tokens</th><th className="r">Waiting</th></tr></thead>
-       <tbody>{(queue.rows||[]).map((q,i)=><tr key={(q.api||'client')+'-'+i}><td>{q.api||'—'}</td><td className="r">{num(q.prompt_tokens)}</td><td className="r">{durMs((q.waited_s||0)*1000)}</td></tr>)}</tbody></table></TableScroll></>}</>}
+      <TableScroll><table className="emon-tbl"><thead><tr><th>API</th><th className="r">Prompt tok</th><th className="r">Waiting</th></tr></thead>
+       <tbody>{(queue.rows||[]).map((q,i)=><tr key={(q.api||'client')+'-'+i}><td>{emonApi(q.api)||'—'}</td><td className="r">{num(q.prompt_tokens)}</td><td className="r">{emonWait(q.waited_s||0)}</td></tr>)}</tbody></table></TableScroll></>}</>}
   </div>
  </article>}
 // What the engine has counted since it started, from its own metrics page: how many experts the model has, how many
@@ -599,13 +644,17 @@ function EmTotalsCard({totals,mode}){
 // 60; a restart starts the window again and says so (SPEC Part B.3).
 function EmLogsCard({m}){
  const logs=m.logs||[];
+ // Only Basalt publishes a log window (GET /api/logs?after=n). llama-server publishes none, so the card says which
+ // engine it is rather than looking broken; with no engine at all there is nothing to log.
+ const key=typeof m.engine==='string'?m.engine:null;
+ const none=!key?'No engine running.':(key==='basalt'?'No log line since the engine started.':'This engine publishes no log.');
  return <article className="m3-card m3-card--outlined panel emon-card emon-card--logs">
   <header className="emon-hd"><b>Log</b><span>{logs.length?`${num(logs.length)} ${logs.length===1?'line':'lines'} this session`:'idle'}</span></header>
   <div className="emon-logs">
    {m.logs_reset&&<p className="emon-totals">Engine restarted {clock(m.logs_reset)} - the log window started again.</p>}
    {logs.slice(-60).map((l,i)=><div key={(l.t||0)+'-'+i} className={l.lvl==='warn'?'is-warn':(l.lvl==='error'||l.lvl==='err')?'is-error':''}>
     <i>{valid(l.t)?clock(l.t,true):''}</i>{l.src?` ${l.src}:`:''} {l.msg||''}</div>)}
-   {!logs.length&&!m.logs_reset&&<p className="emon-empty">No log line since the engine started.</p>}
+   {!logs.length&&!m.logs_reset&&<p className="emon-empty">{none}</p>}
   </div>
  </article>}
 const emonBadge=state=>({offline:false,idle:null,unloaded:'warn',loading:'warn',generating:true,reading:true}[state]??null);
