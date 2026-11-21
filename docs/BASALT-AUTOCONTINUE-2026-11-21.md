@@ -53,3 +53,9 @@ normally into the answer (finish "stop"); there is no distinct finish reason for
    up" (service.py:1563), reachable from the LAN via Basalt's `/api/logs` (last 300 lines).
 
 The Strata line check stays as is: the Coder (Strata, :8089) still uses Strata's wrap-up line.
+
+## Review note (Claude, 21 Nov 2026)
+
+Option 1 does not work as written: in Pocket session 38390 (709 Basalt turns) every `usage.reasoning` is 0, so
+Basalt does not report thinking tokens in a form pi-ai picks up. A count-based check would have to compare the
+whole output (`usage.output`) with the effective budget, or use option 2 (the server log line). Nothing chosen yet.
