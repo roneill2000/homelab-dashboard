@@ -355,7 +355,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
 const pcGpuColors=['var(--md-chart-1)'],pcGpuMetrics={power:['power_w','Power','W'],cpu:['cpu_w','CPU power','W'],temperature:['temperature_c','Temperature','°C'],load:['utilization_pct','GPU load','%'],vram:['vram_used_mib','VRAM','MiB']};
 // NVML clocks event reasons (nvml.h nvmlClocksEventReason*): the driver's bitmask for what is holding the clocks down.
 // 0 means nothing is limiting them. A bit this table does not know is shown as hex, so a rare reason is never hidden.
-const gpuClockReasons=[[0x1,'idle'],[0x2,'application clock setting'],[0x4,'power limit'],[0x8,'hardware slowdown'],[0x20,'thermal (software)'],[0x40,'thermal (hardware)'],[0x80,'power brake'],[0x100,'display clock']];
+const gpuClockReasons=[[0x1,'idle'],[0x2,'application clock setting'],[0x4,'power limit'],[0x8,'hardware slowdown'],[0x20,'thermal (software)'],[0x40,'thermal (hardware)'],[0x80,'power brake'],[0x100,'display clock'],[0x400,'reliability policy']];
 const clockReasonText=v=>{if(!valid(v))return null;const n=Math.trunc(Number(v));if(n<0||n>0xffffffff)return null;
  const words=gpuClockReasons.filter(([bit])=>n&bit).map(([,word])=>word);if(!words.length)return n===0?'none (full speed)':`0x${n.toString(16)}`;
  const known=gpuClockReasons.reduce((mask,[bit])=>mask|bit,0),other=n&~known;

@@ -66,9 +66,9 @@ try{
 
  // 3. Clock reasons: every word, several at once, 0 meaning nothing is holding the clocks down.
  for(const [mask,text] of [[0x0,'none (full speed)'],[0x1,'idle'],[0x2,'application clock setting'],[0x4,'power limit'],
-  [0x8,'hardware slowdown'],[0x20,'thermal (software)'],[0x40,'thermal (hardware)'],[0x80,'power brake'],[0x100,'display clock'],
+  [0x8,'hardware slowdown'],[0x20,'thermal (software)'],[0x40,'thermal (hardware)'],[0x80,'power brake'],[0x100,'display clock'],[0x400,'reliability policy'],
   [0x4|0x40,'power limit · thermal (hardware)'],[0x4|0x8|0x80,'power limit · hardware slowdown · power brake'],
-  [0x400,'0x400']]){  // a reason this build does not name: shown as hex, never hidden
+  [0x200,'0x200']]){  // a reason this build does not name: shown as hex, never hidden
   publish({clock_reasons:mask});
   await expectLines(['PCIe 5.0 x16','SM 3,180 MHz · Memory 16,301 MHz','P1',`Clock reason: ${text}`]);
  }
