@@ -311,6 +311,65 @@ class CertTests(unittest.TestCase):
         self.assertEqual(a.cert_checks(1000, names=[], key_file=self.key), {})
 
 
+class BasaltAlertTests(unittest.TestCase):
+    def check(self, **k):
+        base = dict(awake=lambda: True, strata_ok=lambda: True, llama_ok=lambda: True,
+                    coder_ok=lambda: True, kv_ok=lambda: True, game=lambda: False)
+        base.update(k)
+        return a.ai_engine_checks(**base)
+
+    def test_up_is_no_alert(self):
+        self.assertFalse(self.check(basalt_ok=lambda: True)['basalt-down'][0])
+
+    def test_down_once_is_no_alert_down_twice_is_the_alert(self):
+        cur = {'basalt-down': (True, 'Basalt Flash is not running', 'd', 3)}
+        s1, st = a.transitions({}, cur); self.assertEqual(s1, [])
+        s2, st = a.transitions(st, cur); self.assertEqual([x[1] for x in s2], ['down'])
+        self.assertEqual(a.transitions(st, cur)[0], [])
+
+    def test_pc_asleep_is_no_alert(self):
+        self.assertEqual(self.check(awake=lambda: False, basalt_ok=lambda: False), {})
+
+    def test_game_pause_is_no_alert_and_unknown_game_is_skipped(self):
+        self.assertFalse(self.check(basalt_ok=lambda: False, basalt_task=lambda: True, game=lambda: True)['basalt-down'][0])
+        self.assertNotIn('basalt-down', self.check(basalt_ok=lambda: False, basalt_task=lambda: True, game=lambda: None))
+        down = self.check(basalt_ok=lambda: False, basalt_task=lambda: True, game=lambda: False)
+        self.assertTrue(down['basalt-down'][0]); self.assertEqual(down['basalt-down'][3], 3)
+
+    def test_not_expected_is_skipped(self):
+        # no task and never answered before: a silent :8090 is not a problem (e.g. before the trial or after it ends)
+        self.assertNotIn('basalt-down', self.check(basalt_ok=lambda: False, basalt_task=lambda: False))
+        self.assertNotIn('basalt-down', self.check(basalt_ok=lambda: False, basalt_task=lambda: None, basalt_seen_up=False))
+
+    def test_seen_up_keeps_it_expected_after_the_task_is_removed(self):
+        self.assertTrue(self.check(basalt_ok=lambda: False, basalt_task=lambda: False, basalt_seen_up=True)['basalt-down'][0])
+
+    def test_seen_up_is_recorded_only_on_healthy_runs(self):
+        s, st = a.transitions({}, {'basalt-down': (True, 'T', 'd', 3)}); self.assertFalse(st['basalt-down']['seen_up'])
+        s, st = a.transitions(st, {}); self.assertFalse(st['basalt-down']['seen_up'])  # vanished: state kept
+        s, st = a.transitions(st, {'basalt-down': (False, 'T', 'd', 3)}); self.assertTrue(st['basalt-down']['seen_up'])
+        s, st = a.transitions(st, {'basalt-down': (True, 'T', 'd', 3)}); self.assertTrue(st['basalt-down']['seen_up'])  # stays remembered
+
+    def test_page_click_and_manual_snooze(self):
+        self.assertEqual(a.page_for('basalt-down'), 'ai')
+        sends, st = a.transitions({'basalt-down': {'count': 2, 'alerted': True, 'seen_up': True}}, {'basalt-down': (True, 'T', 'd', 3)})
+        self.assertEqual(a.hold_for_maintenance(sends, st, True), [])  # manual pause holds new alerts, as for every other alert
+
+
+class BasaltTaskExistsTests(unittest.TestCase):
+    def parse(self, stdout):
+        with unittest.mock.patch('subprocess.run', return_value=type('R', (), {'stdout': stdout, 'returncode': 0})()):
+            return a.basalt_task_exists()
+
+    def test_parses_pcps_output(self):
+        self.assertIs(self.parse("TASK=yes\r\n"), True)
+        self.assertIs(self.parse("TASK=no\r\n"), False)
+        self.assertIsNone(self.parse("error: not connected\r\n"))
+        import subprocess as sp
+        with unittest.mock.patch('subprocess.run', side_effect=sp.TimeoutExpired('pcps', 30)):
+            self.assertIsNone(a.basalt_task_exists())
+
+
 if __name__ == '__main__':
     unittest.main()
 

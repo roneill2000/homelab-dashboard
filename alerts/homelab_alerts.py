@@ -574,7 +574,17 @@ def paused_for_game():
     return True if 'GAME=yes' in out else False if 'GAME=no' in out else None
 
 
-def ai_engine_checks(awake=pc_awake, strata_ok=None, llama_ok=None, game=paused_for_game, coder_ok=None, kv_ok=None):
+def basalt_task_exists():
+    """True/False from the PC's task scheduler, None when the PC can't be asked (then nothing is concluded)."""
+    try:
+        out = subprocess.run(['/usr/local/bin/pcps'], input="if (Get-ScheduledTask -TaskName 'Basalt-Flash' -ErrorAction SilentlyContinue) { 'TASK=yes' } else { 'TASK=no' }",
+                             capture_output=True, text=True, timeout=30).stdout
+    except Exception:
+        return None
+    return True if 'TASK=yes' in out else False if 'TASK=no' in out else None
+
+
+def ai_engine_checks(awake=pc_awake, strata_ok=None, llama_ok=None, game=paused_for_game, coder_ok=None, kv_ok=None, basalt_ok=None, basalt_task=None, basalt_seen_up=False):
     """The PC's two AI engines, only while the PC is awake (asleep is normal, and keeps the last state).
     Strata's server stays up during games (game-watch only unloads its model); llama-server is stopped on purpose
     during games, so it only counts as down when no game is running."""
@@ -605,6 +615,18 @@ def ai_engine_checks(awake=pc_awake, strata_ok=None, llama_ok=None, game=paused_
         if playing is not None:
             out['kvllama-down'] = (not playing, 'The 27B model server is not running',
                                    'The gaming PC is awake, no game is running, and the KV-streaming llama-server (:8092: 27B, Heretic, Cold Fusion) does not answer. On the PC: Start-Service llm-router-kv.', 3)
+    # Basalt Flash (:8090, the trial engine, 20 Nov 2026). Game-watch unloads it during games, like llama-server, so a game
+    # is a pause, not a failure. Only expected while the Basalt-Flash task exists or :8090 answered on an earlier check.
+    up = basalt_ok() if basalt_ok else http_ok(f'http://{PC}:8090/health')
+    if up:
+        out['basalt-down'] = (False, 'Basalt Flash is not running', '', 3)
+    else:
+        task = basalt_task() if basalt_task else basalt_task_exists()
+        if task is True or basalt_seen_up:  # task exists, or :8090 answered on an earlier check
+            playing = game()
+            if playing is not None:
+                out['basalt-down'] = (not playing, 'Basalt Flash is not running',
+                                      'The gaming PC is awake, no game is running, and Basalt Flash (:8090) does not answer. On the PC: Start-ScheduledTask Basalt-Flash.', 3)
     return out
 
 
@@ -747,7 +769,7 @@ def transitions(prev, current):
             sends.append((key, 'down', title, detail, prio)); alerted = True
         elif not bad and alerted:
             sends.append((key, 'up', title, detail, 3)); alerted = False
-        state[key] = {'count': count, 'alerted': alerted}
+        state[key] = {'count': count, 'alerted': alerted, 'seen_up': (not bad) or bool(p.get('seen_up'))}  # seen_up: this check reported healthy at least once since the state was written
     for key, p in prev.items():  # checks that vanished keep their state (missing data is not a recovery)
         state.setdefault(key, p)
     return sends, state
@@ -775,7 +797,7 @@ def header_text(text):
 # overview services ai media network fleet storage infra updates. 'infra' redirects to Operations > Backups and
 # 'updates' to Hosts > Updates; Operations > Logs needs an app update (nightly alerts land on Backups until then).
 PAGES = (('cloud-', 'infra'), ('config-backup', 'infra'), ('restore-', 'infra'), ('smart-', 'storage'),
-         ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('strata-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
+         ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('strata-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
          ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'))
 SNOOZE = ('http, Snooze 2 h, http://192.168.0.2/api/action/maintenance, method=POST, headers.X-Dashboard-Action=1, '
           'headers.Content-Type=application/json, body=\'{"minutes":120}\', clear=true')
@@ -889,7 +911,7 @@ def main(argv):
     except Exception:
         pass  # retried on the next 5-minute run
     try:
-        current.update(ai_engine_checks())
+        current.update(ai_engine_checks(basalt_seen_up=prev.get('basalt-down', {}).get('seen_up', False)))
     except Exception:
         pass
     current.update(broker_check())
