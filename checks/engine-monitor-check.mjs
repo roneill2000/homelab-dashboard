@@ -194,7 +194,7 @@ try {
   }
 
   // A phone: one column, nothing wider than its column, and the request table still scrollable.
-  await page.setViewportSize({width: 420, height: 800});
+  await page.setViewportSize({width: 412, height: 800});
   mon = states.basalt;   // the phone check reads the normal payload
   await page.goto(base);
   await page.getByRole('button', {name: 'Local AI', exact: true}).click();
@@ -202,7 +202,10 @@ try {
   await page.locator('.emon-card--main .emon-tabs button', {hasText: 'Requests'}).click();
   await page.waitForTimeout(300);
   const phoneCols = (await page.locator('.emon-grid').evaluate(el => getComputedStyle(el).gridTemplateColumns)).split(' ').length;
-  if (phoneCols !== 1) problems.push(`phone: monitor grid is ${phoneCols} columns at 420 px, expected 1`);
+  if (phoneCols !== 1) problems.push(`phone: monitor grid is ${phoneCols} columns at 412 px, expected 1`);
+  // Nothing may make the page itself scroll sideways at 412 px: scrollWidth must stay <= clientWidth.
+  const pageFit = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+  if (pageFit[0] > pageFit[1]) problems.push(`phone: the page scrolls sideways at 412 px (scrollWidth ${pageFit[0]} > clientWidth ${pageFit[1]})`);
   const overflowing = await page.evaluate(() => [...document.querySelectorAll('.emon-card')].filter(c => c.scrollWidth > c.clientWidth + 2).map(c => c.className.replace('m3-card m3-card--outlined panel ', '')));
   if (overflowing.length) problems.push(`phone: cards overflow their column: ${overflowing.join(', ')}`);
   if (!(await page.locator('.emon-card--main .table-scroll').evaluate(el => el.scrollWidth > el.clientWidth + 2))) problems.push('phone: the request table is not scrollable');

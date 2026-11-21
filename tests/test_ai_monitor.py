@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 import ai_monitor as a
 import engine_metrics as em
+import ai_history
 
 SAMPLE = Path('/mnt/share/homelab/design/basalt-monitor-20261120')
 METRICS = json.loads((SAMPLE / 'metrics-sample.json').read_text())
@@ -129,6 +130,54 @@ class EngineMonitorTests(unittest.TestCase):
        patch.object(a, '_monitor', {'at': 900.0, 'payload': {'engine': 'basalt'}}):
    a.monitor_collect(1000.0)
    self.assertEqual(a.monitor_snapshot()['engine'], 'basalt')     # the last payload, nothing fetched
+
+
+ def test_a_llama_server_engine_gets_no_experts_card(self):
+  """An engine that is not Basalt (a plain llama-server, no /metrics): the payload comes from the dashboard's
+  own request log, and the Experts card is absent, because that engine reports no expert counters."""
+  rows = [{'ts': 1000, 'gen_n': 120, 'gen_tps': 31.5, 'wall_s': 4.2, 'prompt_n': 900, 'cache_n': 600,
+           'prompt_tps': 210.0, 'ttfb_s': 0.6, 'ok': True, 'client': 'Open WebUI', 'queued_s': 1.4}]
+  coder = {'online': True, 'loaded': True, 'active_model': 'Qwen3-8B', 'active_speed': 31.5,
+           'models': [{'id': 'Qwen3-8B', 'state': 'loaded', 'context_tokens': 32768}]}
+  with patch.object(a, 'fetch', dead), patch.object(a, 'strata', side_effect=OSError('asleep')), \
+       patch.object(a, '_latest', {'desktop': {'online': False}, 'kv': {}, 'strata': {}, 'coder': coder}), \
+       patch.object(a, '_live_until', 1000.0 + 30), \
+       patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \
+       patch.object(a, '_pc_gpu', {'latest': None, 'history': [], 'error': 'GPU metrics unavailable', 'last_try': 0}), \
+       patch.object(ai_history, 'recent', lambda **kw: rows), patch.object(a, 'broker_queue', lambda: None):
+   a.monitor_collect(1000.0)
+   payload = a.monitor_snapshot()
+  self.assertEqual((payload['engine'], payload['state'], payload['model']), ('coder', 'idle', 'Qwen3-8B'))
+  self.assertIsNone(payload['experts'])                             # no Experts card without expert counters
+  row = payload['requests'][0]
+  self.assertEqual((row['out'], row['tps'], row['dur'], row['prompt'], row['reused'], row['ttfb']),
+                   (120, 31.5, 4.2, 900, 600, 0.6))
+  self.assertEqual((row['client'], row['queued'], row.get('slot')), ('Open WebUI', 1.4, None))
+  self.assertTrue(payload['speed'])                                 # speed built from the dashboard's own log
+  self.assertEqual(payload['context']['max'], 32768)
+  self.assertIsNone(payload['totals'])                              # no engine counters to total
+
+ def test_a_failed_pc_gpu_read_keeps_the_last_good_fields(self):
+  """The 2 s scrape of the PC's own exporter: a read that fails, or answers without a counter, must not blank a
+  card. The last good sample stays, and the engine's own value fills any field the exporter did not send."""
+  good = {'utilization_pct': 61.0, 'temperature_c': 58.0, 'power_w': 190.0, 'vram_used_mib': 12000.0,
+          'name': 'RTX 3060 Ti'}
+  state = {'latest': dict(good), 'history': [], 'error': None, 'last_try': 900.0}
+  with patch.object(a, '_pc_gpu', state), patch.object(a, 'fetch', dead):
+   a.pc_gpu_poll(1000.0)                                            # the PC is asleep: the scrape fails
+  self.assertEqual(state['error'], 'GPU metrics unavailable')
+  self.assertEqual({k: state['latest'][k] for k in good}, good)     # the sample before the failure is kept
+  payload = {'engine': 'basalt', 'gpu': {'utilization_pct': 40.0, 'temperature_c': 50.0}, 'system': {},
+             'slot_count': 1}
+  history = {'load': [], 'power': [], 'temp': []}
+  a.monitor_exporter(payload, state['latest'], state['error'], history)
+  self.assertEqual((payload['gpu']['utilization_pct'], payload['gpu']['temperature_c']), (61.0, 58.0))
+  self.assertEqual(payload['gpu']['name'], 'RTX 3060 Ti')
+  partial = {'utilization_pct': 70.0}                               # it answered, but sent no temperature
+  other = {'engine': 'basalt', 'gpu': {'utilization_pct': 40.0, 'temperature_c': 50.0}, 'system': {},
+           'slot_count': 1}
+  a.monitor_exporter(other, partial, None, history)
+  self.assertEqual((other['gpu']['utilization_pct'], other['gpu']['temperature_c']), (70.0, 50.0))
 
 
 if __name__ == '__main__':
