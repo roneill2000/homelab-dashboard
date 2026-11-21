@@ -433,7 +433,11 @@ function PcGpuPanel({live,history:h,ranges}){
  if(valid(v('pcie_gen'))){const gen=Number(v('pcie_gen')),width=valid(v('pcie_width'))?Number(v('pcie_width')):null,
   maxGen=valid(v('pcie_gen_max'))?Number(v('pcie_gen_max')):null,maxWidth=valid(v('pcie_width_max'))?Number(v('pcie_width_max')):null;
   const below=(maxGen!==null&&gen<maxGen)||(maxWidth!==null&&width!==null&&width<maxWidth);
-  hw.push(<span key="pcie">PCIe {gen.toFixed(1)}{width!==null?` x${num(width)}`:''}{below?<em className="gpu-hw__warn"> (max {maxGen!==null?maxGen.toFixed(1):gen.toFixed(1)} x{maxWidth!==null?num(maxWidth):num(width)})</em>:null}</span>)}
+  // An idle card drops its link to save power (seen 20 Nov: PCIe 1.0 at P8), so a lower link is only a warning while
+  // the GPU is working (P0-P2 or load >= 10 %); at idle it reads as power saving.
+  const busy=(valid(v('pstate'))&&Number(v('pstate'))<=2)||(valid(v('utilization_pct'))&&Number(v('utilization_pct'))>=10);
+  const maxText=`max ${maxGen!==null?maxGen.toFixed(1):gen.toFixed(1)} x${maxWidth!==null?num(maxWidth):num(width)}`;
+  hw.push(<span key="pcie">PCIe {gen.toFixed(1)}{width!==null?` x${num(width)}`:''}{below?(busy?<em className="gpu-hw__warn"> ({maxText})</em>:` (power saving, ${maxText})`):null}</span>)}
  const clocks=[[v('sm_clock_mhz'),'SM'],[v('mem_clock_mhz'),'Memory']].filter(([x])=>valid(x)).map(([x,l])=>`${l} ${num(x)} MHz`);
  if(clocks.length)hw.push(<span key="clocks">{clocks.join(' · ')}</span>);
  if(valid(v('pstate'))&&Number(v('pstate'))<=15)hw.push(<span key="pstate">P{Number(v('pstate'))}</span>);

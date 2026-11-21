@@ -46,7 +46,11 @@ try{
  publish({pcie_gen:4,pcie_width:8});
  await expectLines(['PCIe 4.0 x8 (max 5.0 x16)','SM 3,180 MHz · Memory 16,301 MHz','P1','Clock reason: power limit']);
  await expect(card.locator('.gpu-hw .gpu-hw__warn')).toHaveText(/\(max 5\.0 x16\)/);
- publish({pcie_gen:5,pcie_width:16});
+ // 2b. Idle card (P8, no load) on a power-saving link: the maximum is shown plainly, never as a warning.
+ publish({pcie_gen:1,pcie_width:16,pstate:8,utilization_pct:0});
+ await expectLines(['PCIe 1.0 x16 (power saving, max 5.0 x16)','SM 3,180 MHz · Memory 16,301 MHz','P8','Clock reason: power limit']);
+ await expect(card.locator('.gpu-hw__warn')).toHaveCount(0);
+ publish({pcie_gen:5,pcie_width:16,pstate:1,utilization_pct:84});
 
  // 3. Clock reasons: every word, several at once, 0 meaning nothing is holding the clocks down.
  for(const [mask,text] of [[0x0,'none (full speed)'],[0x1,'idle'],[0x2,'application clock setting'],[0x4,'power limit'],
