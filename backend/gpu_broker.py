@@ -602,6 +602,46 @@ def llama_body(body):
     return json.dumps(data).encode()
 
 
+# Ryan, 21 Nov 2026: Basalt Flash never runs without reasoning either. Pocket carried 'off' over from another model for
+# all 709 turns of session 38390; Basalt 0.5.0 thought anyway, but nothing guaranteed it. Every 'no thinking' field is
+# removed (not rewritten), so Basalt uses its own launch config: thinking on, budget 8192. Strata/Coder are untouched.
+ALWAYS_THINK_ENGINES = ('basalt',)
+_NO_THINK = ('none', 'off')
+
+
+def basalt_body(body):
+    """Drop reasoning_effort none/off, enable_thinking false (top level or in chat_template_kwargs), thinking false and
+    reasoning {effort: none} from a Basalt request; any other body is returned unchanged, byte for byte."""
+    if not body:
+        return body
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(data, dict):
+        return body
+    changed = False
+    raw = data.get('reasoning_effort')
+    if isinstance(raw, str) and raw.strip().lower() in _NO_THINK:
+        data.pop('reasoning_effort'); changed = True
+    for key in ('enable_thinking', 'thinking'):
+        if data.get(key) is False:
+            data.pop(key); changed = True
+    reasoning = data.get('reasoning')
+    if isinstance(reasoning, dict) and str(reasoning.get('effort') or '').strip().lower() in _NO_THINK:
+        data.pop('reasoning'); changed = True
+    kwargs = data.get('chat_template_kwargs')
+    if isinstance(kwargs, dict):
+        kw = dict(kwargs)
+        if kw.get('enable_thinking') is False:
+            kw.pop('enable_thinking')
+        if str(kw.get('reasoning_effort') or '').strip().lower() in _NO_THINK:
+            kw.pop('reasoning_effort')
+        if kw != kwargs:
+            data['chat_template_kwargs'] = kw; changed = True
+    return json.dumps(data).encode() if changed else body
+
+
 def rewrite_kv_model(body):
     """Rewrite legacy 'qwen3.8-27b-long' to 'qwen3.8-27b' for kvllama (:8092 only serves 'qwen3.8-27b')."""
     if not body:
@@ -839,6 +879,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = rewrite_kv_model(body)
         if generate and engine in LLAMA:
             body = llama_body(body)
+        if generate and engine in ALWAYS_THINK_ENGINES:
+            body = basalt_body(body)
         # Strata's chat page has its own Load button; it must free the GPU of llama models first, like a request.
         load = engine in STRATA and self.command == 'POST' and self.path.split('?', 1)[0].rstrip('/') == '/load'
         t0, held = time.time(), False

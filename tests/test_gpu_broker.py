@@ -424,6 +424,19 @@ class UnifiedPortTests(unittest.TestCase):
         self.assertEqual(json.loads(g.llama_body(b'{"model":"qwen3.8-27b","reasoning_effort":"low"}'))['reasoning_effort'], 'low')
         self.assertEqual(g.llama_body(b'{"model":"qwen3.8-27b","messages":[]}'), b'{"model":"qwen3.8-27b","messages":[]}')
 
+    def test_basalt_never_runs_without_thinking(self):
+        for ask, gone in (({'reasoning_effort': 'none'}, 'reasoning_effort'), ({'reasoning_effort': 'OFF'}, 'reasoning_effort'),
+                          ({'enable_thinking': False}, 'enable_thinking'), ({'thinking': False}, 'thinking'),
+                          ({'reasoning': {'effort': 'none'}}, 'reasoning')):
+            sent = json.loads(g.basalt_body(json.dumps({'model': 'qwen3.8-flash-basalt', **ask}).encode()))
+            self.assertNotIn(gone, sent, ask)
+        sent = json.loads(g.basalt_body(b'{"model":"m","chat_template_kwargs":{"enable_thinking":false,"reasoning_effort":"none","x":1}}'))
+        self.assertEqual(sent['chat_template_kwargs'], {'x': 1})
+        keep = b'{"model":"qwen3.8-flash-basalt","reasoning_effort":"medium","messages":[]}'
+        self.assertIs(g.basalt_body(keep), keep)                   # untouched bytes when nothing asks for no thinking
+        self.assertEqual(g.basalt_body(b'not json'), b'not json')
+        self.assertEqual(g.ALWAYS_THINK_ENGINES, ('basalt',))      # Strata Flash and the Coder are not changed
+
     def test_gemma_may_still_turn_thinking_off(self):
         sent = json.loads(g.llama_body(b'{"model":"gemma-4-26b-a4b","reasoning_effort":"off"}'))
         self.assertEqual(sent['reasoning_effort'], 'none')
