@@ -96,7 +96,7 @@ class EngineMonitorTests(unittest.TestCase):
        patch.object(a, '_latest', latest), patch.object(a, '_live_until', 1000.0 + 30), \
        patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \
        patch.object(a, '_pc_gpu', {'latest': None, 'history': [], 'error': None, 'last_try': 0}), \
-       patch.object(em, 'fetch_text', lambda url: PAGE):
+       patch.object(em, 'fetch_text', lambda url: PAGE), patch.dict(em.ENGINE_METRICS, {'basalt': 'http://e/metrics'}):
    a.monitor_collect(1000.0)
    payload = a.monitor_snapshot()
   self.assertIsNone(payload['error'])

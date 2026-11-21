@@ -19,7 +19,9 @@ import time
 import urllib.parse
 import urllib.request
 
-ENGINE_METRICS = {'basalt': 'http://192.168.0.12:8081/metrics'}   # engine id -> its metrics page
+# Basalt 0.5.0 serves no Prometheus page (no monitor port; checked 21 Nov 2026), so no engine is listed: reading
+# a dead port cost the collector loop a 2 s timeout every ENGINE_INTERVAL. Add an engine here once it has one.
+ENGINE_METRICS = {}   # engine id -> its metrics page
 ENGINE_INTERVAL = 5.0        # seconds between reads of one engine's metrics page
 ENGINE_MAX_ROWS = 5000       # a read stops here, so a large page cannot block the monitor loop
 ENGINE_CACHE = {}            # engine id -> {'at': seconds, 'sample': dict|None, 'error': str|None}

@@ -636,7 +636,9 @@ _monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset':
 # first byte, the two numbers the engine keeps as counters and histograms instead of a JSON block. Read at most
 # every ENGINE_INTERVAL, separately from /metrics so the JSON poll stays 2 s. 'basalt:8081' is the same engine
 # monitor page as :8090, so it is not a second thing to wake.
-ENGINE_METRICS = {'basalt': 'http://192.168.0.12:8081/metrics'}
+# Basalt 0.5.0 serves no Prometheus page (no monitor port; checked 21 Nov 2026), so no engine is listed: reading
+# a dead port cost the collector loop a 2 s timeout every ENGINE_INTERVAL. Add an engine here once it has one.
+ENGINE_METRICS = {}   # engine id -> its metrics page
 ENGINE_INTERVAL = 5.0        # seconds between reads of an engine's Prometheus page
 ENGINE_MAX_ROWS = 5000       # a read stops here: a big text page must not block the loop
 ENGINE_CACHE = {}            # engine id -> {'at','sample','error'}; also holds the counters of the previous read
