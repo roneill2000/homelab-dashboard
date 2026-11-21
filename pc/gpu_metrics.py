@@ -1,7 +1,14 @@
 """Tiny read-only GPU + CPU metrics endpoint for the gaming PC (RTX 5070 Ti), for the homelab dashboard.
 
 GET /gpu -> {"name", "power_w", "power_limit_w", "temperature_c", "utilization_pct", "memory_util_pct", "vram_used_mib",
-             "vram_total_mib", "fan_pct", "clock_mhz", "observed_at", "cpu_energy_j", "cpu_pkg_w"}
+             "vram_total_mib", "fan_pct", "clock_mhz", "pcie_gen", "pcie_gen_max", "pcie_width", "pcie_width_max",
+             "sm_clock_mhz", "mem_clock_mhz", "pstate", "clock_reasons", "observed_at", "cpu_energy_j", "cpu_pkg_w"}
+Hardware detail (added 20 Nov 2026): the PCIe link generation and lane width in use and the maximum the board can do,
+the SM and memory clocks in MHz, the performance state as a number (NVML P-state 0-15, shown as P0..P15), and
+clock_reasons, the driver's clocks-event bitmask (NVML nvmlClocksEventReason*, e.g. 0x4 = software power cap, 0 =
+no throttling). Every hardware field is optional: a value NVML cannot provide is left out of the body, never an
+error and never a zero. clock_reasons comes from nvmlDeviceGetCurrentClocksEventReasons, or from the older
+nvmlDeviceGetCurrentClocksThrottleReasons when that newer symbol is missing.
 Reads NVIDIA's driver library (nvml.dll) and Windows' own CPU energy counters (PDH API, pdh.dll) directly through
 ctypes: microseconds per read, no process launched, nothing runs between requests. The CPU fields come from
 \Energy Meter(RAPL_Package0_PKG)\Energy and \Power: cpu_energy_j is the cumulative package energy in joules
@@ -48,13 +55,47 @@ class Nvml:
         out = ctypes.c_uint()
         return out.value if getattr(self.lib, fn)(self.handle, *args, ctypes.byref(out)) == 0 else None
 
+    def _opt(self, fn, *args):
+        """_uint for a hardware field an older nvml.dll may not export. A missing symbol or a failing call returns
+        None, so the field is left out and the other readings are untouched."""
+        try:
+            return self._uint(fn, *args)
+        except (AttributeError, OSError):
+            return None
+
+    def _pstate(self):
+        """NVML performance state as a number, 0-15. NVML_PSTATE_UNKNOWN (32) is not a state, so it is left out."""
+        state = self._opt('nvmlDeviceGetPerformanceState')
+        return state if state is not None and state <= 15 else None
+
+    def _clock_reasons(self):
+        """Current clocks event reasons as an unsigned 64-bit bitmask (why the driver holds the clocks down).
+        NVML renamed the call (throttle -> event) in 12.x: try the new symbol, then the old one."""
+        for fn in ('nvmlDeviceGetCurrentClocksEventReasons', 'nvmlDeviceGetCurrentClocksThrottleReasons'):
+            try:
+                out = ctypes.c_ulonglong()
+                if getattr(self.lib, fn)(self.handle, ctypes.byref(out)) == 0:
+                    return out.value & 0xFFFFFFFFFFFFFFFF
+            except (AttributeError, OSError):
+                continue
+        return None
+
     def read(self):
         mem, util = _Memory(), _Util()
         mem_ok = self.lib.nvmlDeviceGetMemoryInfo(self.handle, ctypes.byref(mem)) == 0
         util_ok = self.lib.nvmlDeviceGetUtilizationRates(self.handle, ctypes.byref(util)) == 0
         power = self._uint('nvmlDeviceGetPowerUsage')            # milliwatts
         limit = self._uint('nvmlDeviceGetEnforcedPowerLimit')    # milliwatts
-        return {
+        hardware = {'pcie_gen': self._opt('nvmlDeviceGetCurrPcieLinkGeneration'),
+                    'pcie_gen_max': self._opt('nvmlDeviceGetMaxPcieLinkGeneration'),
+                    'pcie_width': self._opt('nvmlDeviceGetCurrPcieLinkWidth'),
+                    'pcie_width_max': self._opt('nvmlDeviceGetMaxPcieLinkWidth'),
+                    'sm_clock_mhz': self._opt('nvmlDeviceGetClockInfo', ctypes.c_int(1)),   # NVML_CLOCK_SM, MHz
+                    'mem_clock_mhz': self._opt('nvmlDeviceGetClockInfo', ctypes.c_int(2)),  # NVML_CLOCK_MEM, MHz
+                    'pstate': self._pstate(),
+                    'clock_reasons': self._clock_reasons()}
+        return {  # hardware fields the driver cannot report are simply absent from the body
+            **{k: v for k, v in hardware.items() if v is not None},
             'name': self.name,
             'power_w': round(power / 1000, 1) if power is not None else None,
             'power_limit_w': round(limit / 1000) if limit is not None else None,
@@ -68,15 +109,45 @@ class Nvml:
         }
 
 
-def read_smi():
-    fields = 'name,power.draw,power.limit,temperature.gpu,utilization.gpu,utilization.memory,memory.used,memory.total,fan.speed,clocks.gr'
+_SMI_FIELDS = 'name,power.draw,power.limit,temperature.gpu,utilization.gpu,utilization.memory,memory.used,memory.total,fan.speed,clocks.gr'
+# The same hardware detail as the NVML path (nvidia-smi field names, checked against this PC's --help-query-gpu).
+# clocks_event_reasons.active prints as 0x0000000000000400.
+_SMI_FIELDS_HW = _SMI_FIELDS + (',pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,'
+                                'clocks.current.sm,clocks.current.memory,pstate,clocks_event_reasons.active')
+_SMI_HW_COLUMN = {'pcie_gen': 10, 'pcie_gen_max': 11, 'pcie_width': 12, 'pcie_width_max': 13,
+                  'sm_clock_mhz': 14, 'mem_clock_mhz': 15}
+
+
+def _smi_row(fields):
     out = subprocess.run(['nvidia-smi', f'--query-gpu={fields}', '--format=csv,noheader,nounits'], capture_output=True,
                          text=True, timeout=5, creationflags=0x08000000).stdout.strip().split('\n')[0]
-    v = [x.strip() for x in out.split(',')]
+    return [x.strip() for x in out.split(',')]
+
+
+def read_smi():
     num = lambda x: float(x) if x.replace('.', '', 1).isdigit() else None
-    return {'name': v[0], 'power_w': num(v[1]), 'power_limit_w': num(v[2]), 'temperature_c': num(v[3]),
+    try:
+        v = _smi_row(_SMI_FIELDS_HW)
+        # An nvidia-smi too old for those fields exits non-zero and prints an error, not a row: fall back rather
+        # than read one empty column.
+        if len(v) < len(_SMI_FIELDS.split(',')):
+            raise ValueError('nvidia-smi gave no hardware row')
+    except Exception:
+        v = _smi_row(_SMI_FIELDS)
+    data = {'name': v[0], 'power_w': num(v[1]), 'power_limit_w': num(v[2]), 'temperature_c': num(v[3]),
             'utilization_pct': num(v[4]), 'memory_util_pct': num(v[5]), 'vram_used_mib': num(v[6]),
             'vram_total_mib': num(v[7]), 'fan_pct': num(v[8]), 'clock_mhz': num(v[9])}
+    for key, col in _SMI_HW_COLUMN.items():
+        if col < len(v) and num(v[col]) is not None:
+            data[key] = num(v[col])
+    if len(v) > 16 and v[16].startswith('P') and v[16][1:].isdigit():
+        data['pstate'] = int(v[16][1:])
+    if len(v) > 17:
+        try:
+            data['clock_reasons'] = int(v[17], 16) & 0xFFFFFFFFFFFFFFFF
+        except ValueError:
+            pass
+    return data
 
 
 # PDH return/format values (pdh.h): PDH_FMT_DOUBLE=0x200, PDH_FMT_LARGE=0x400.

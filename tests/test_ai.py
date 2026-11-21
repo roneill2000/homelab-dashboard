@@ -145,6 +145,18 @@ class PcGpuTests(unittest.TestCase):
    for t in range(1002,1400,2):a.pc_gpu_poll(t)
   latest=a._pc_gpu['latest'];self.assertEqual(latest['power_w'],120.5);self.assertNotIn('bogus',latest);self.assertNotIn('power_limit_w',latest)
   self.assertEqual(len(a._pc_gpu['history']),150)
+ def test_hardware_fields_pass_through_a_refused_one_does_not(self):
+  reading={'name':'RTX','power_w':152.5,'clock_mhz':3180,'pcie_gen':5,'pcie_gen_max':5,'pcie_width':16,'pcie_width_max':16,
+           'sm_clock_mhz':3180,'mem_clock_mhz':16301,'pstate':1,'clock_reasons':1024,'bogus':'x'}
+  with patch.object(a,'fetch',return_value=reading):a.pc_gpu_poll(3000)
+  latest=a._pc_gpu['latest']
+  self.assertEqual((latest['pcie_gen'],latest['pcie_width_max'],latest['sm_clock_mhz'],latest['mem_clock_mhz']), (5,16,3180,16301))
+  self.assertEqual(latest['pstate'],1)   # P-state as a number
+  self.assertEqual(latest['clock_reasons'],1024)  # the clocks-event bitmask, passed as one integer
+  self.assertNotIn('bogus',latest)
+  # A field the exporter left out (or sent as text) stays out: the panel renders without it.
+  with patch.object(a,'fetch',return_value={'power_w':150,'pcie_gen':None,'clock_reasons':'0x400'}):a.pc_gpu_poll(3010)
+  for key in ('pcie_gen','clock_reasons','pstate','sm_clock_mhz'):self.assertNotIn(key,a._pc_gpu['latest'])
  def test_failure_keeps_last_reading_and_reports_error(self):
   with patch.object(a,'fetch',return_value={'power_w':80}):a.pc_gpu_poll(2000)
   with patch.object(a,'fetch',side_effect=TimeoutError):a.pc_gpu_poll(2003)

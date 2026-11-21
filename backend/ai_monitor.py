@@ -41,8 +41,11 @@ KV_URL = KV_BASE + '/v1'
 _kv_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
 _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
+# Hardware detail (20 Nov 2026): PCIe link in use and its maximum, SM/memory clocks, P-state 0-15 and the NVML
+# clocks-event bitmask. All integers; a key the exporter did not send simply stays out of the sample.
 GPU_KEYS = ('power_w', 'power_limit_w', 'temperature_c', 'utilization_pct', 'memory_util_pct', 'vram_used_mib',
-            'vram_total_mib', 'fan_pct', 'clock_mhz')
+            'vram_total_mib', 'fan_pct', 'clock_mhz', 'pcie_gen', 'pcie_gen_max', 'pcie_width', 'pcie_width_max',
+            'sm_clock_mhz', 'mem_clock_mhz', 'pstate', 'clock_reasons')
 
 
 def request_live(seconds=30):

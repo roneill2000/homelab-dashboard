@@ -353,6 +353,13 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
 // Gaming PC GPU (RTX 5070 Ti): server history from the storage collector (always recorded, 10 s samples, 24 h retention);
 // the 2 s ping to /api/ai/live only feeds the big live readings at the top.
 const pcGpuColors=['var(--md-chart-1)'],pcGpuMetrics={power:['power_w','Power','W'],cpu:['cpu_w','CPU power','W'],temperature:['temperature_c','Temperature','°C'],load:['utilization_pct','GPU load','%'],vram:['vram_used_mib','VRAM','MiB']};
+// NVML clocks event reasons (nvml.h nvmlClocksEventReason*): the driver's bitmask for what is holding the clocks down.
+// 0 means nothing is limiting them. A bit this table does not know is shown as hex, so a rare reason is never hidden.
+const gpuClockReasons=[[0x1,'idle'],[0x2,'application clock setting'],[0x4,'power limit'],[0x8,'hardware slowdown'],[0x20,'thermal (software)'],[0x40,'thermal (hardware)'],[0x80,'power brake'],[0x100,'display clock']];
+const clockReasonText=v=>{if(!valid(v))return null;const n=Math.trunc(Number(v));if(n<0||n>0xffffffff)return null;
+ const words=gpuClockReasons.filter(([bit])=>n&bit).map(([,word])=>word);if(!words.length)return n===0?'none (full speed)':`0x${n.toString(16)}`;
+ const known=gpuClockReasons.reduce((mask,[bit])=>mask|bit,0),other=n&~known;
+ return words.join(' · ')+(other?` · 0x${other.toString(16)}`:'')};
 // Request history (30 Oct 2026): one row per generation request through the GPU broker, speeds from the engines' own timings.
 const engineName={llama:'llama-server',kvllama:'llama-server · KV streaming',strata:'Strata',coder:'Strata Coder'},swapName={'unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded llama + 27B','unload-coder':'Unloaded Coder','load-coder':'Loaded Coder','unload-strata+load-coder':'Swapped to Coder','unload-llama+load-coder':'Swapped to Coder','unload-coder+load-strata':'Swapped to Strata','unload-strata':'Unloaded Strata','unload-llama':'Unloaded llama','load-strata':'Loaded Strata','unload-llama+load-strata':'Swapped to Strata',game:'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
 // Sideways-scrolling table (18 Nov 2026): fades an edge only while there is more to scroll that way. Measured, so it
@@ -420,6 +427,18 @@ function PcGpuPanel({live,history:h,ranges}){
  // new Date(undefined*1000) prints "Last reading Invalid Date" (15 Nov audit).
  const status=fresh?'Live':valid(g?.observed_at)?`Last reading ${new Date(g.observed_at*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}`:'Unavailable';
  const tiles=[['power_w','Power','W',1],['temperature_c','Temperature','°C',0],['utilization_pct','GPU load','%',0],['fan_pct','Fan','%',0],['clock_mhz','Clock','MHz',0]];
+ // Hardware block (20 Nov 2026): how the card is wired, its clocks, and why the driver holds them down. Every line
+ // is optional and the whole block disappears with no hardware field, so an older exporter renders as before.
+ const hw=[];
+ if(valid(v('pcie_gen'))){const gen=Number(v('pcie_gen')),width=valid(v('pcie_width'))?Number(v('pcie_width')):null,
+  maxGen=valid(v('pcie_gen_max'))?Number(v('pcie_gen_max')):null,maxWidth=valid(v('pcie_width_max'))?Number(v('pcie_width_max')):null;
+  const below=(maxGen!==null&&gen<maxGen)||(maxWidth!==null&&width!==null&&width<maxWidth);
+  hw.push(<span key="pcie">PCIe {gen.toFixed(1)}{width!==null?` x${num(width)}`:''}{below?<em className="gpu-hw__warn"> (max {maxGen!==null?maxGen.toFixed(1):gen.toFixed(1)} x{maxWidth!==null?num(maxWidth):num(width)})</em>:null}</span>)}
+ const clocks=[[v('sm_clock_mhz'),'SM'],[v('mem_clock_mhz'),'Memory']].filter(([x])=>valid(x)).map(([x,l])=>`${l} ${num(x)} MHz`);
+ if(clocks.length)hw.push(<span key="clocks">{clocks.join(' · ')}</span>);
+ if(valid(v('pstate'))&&Number(v('pstate'))<=15)hw.push(<span key="pstate">P{Number(v('pstate'))}</span>);
+ const held=clockReasonText(v('clock_reasons'));
+ if(held)hw.push(<span key="reason">Clock reason: {held}</span>);
  // Server history for the selected range; while watching, the 2 s live samples extend the newest edge (live points
  // carry the same columns) so the 15 m chart moves between 10 s collector ticks.
  const serverPts=h?.history||[],livePts=live?.gpu?.history||[],lastTs=serverPts.length?serverPts[serverPts.length-1].ts||0:0;
@@ -427,6 +446,7 @@ function PcGpuPanel({live,history:h,ranges}){
  return <section className="gpu-section pc-gpu"><div className="section-heading"><h2>Gaming PC GPU</h2>{ranges}</div><article className="m3-card m3-card--outlined panel gpu-panel">
   <header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="activity"/></span><div><h3>{name}</h3><p>{valid(v('power_limit_w'))?`${num(v('power_limit_w'))} W limit · `:''}readings recorded every 10 s, 24 h history</p></div></div><Badge state={fresh?true:null} label={status}/></header>
   {g?<><div className={'gpu-readings'+(fresh?'':' is-stale')}>{tiles.map(([k,l,u,dp])=><div key={k}><small>{l}</small><strong>{num(v(k),dp)}<em>{u}</em></strong></div>)}<div><small>Generation</small><strong>{speed!==null?num(speed,1):'—'}<em>tok/s</em></strong></div></div>
+  {hw.length>0&&<div className="gpu-hw"><small>Hardware</small>{hw}</div>}
   <div className="gpu-memory"><Meter label="VRAM" value={valid(v('vram_used_mib'))&&v('vram_total_mib')>0?100*v('vram_used_mib')/v('vram_total_mib'):null} detail={`${num(valid(v('vram_used_mib'))?v('vram_used_mib')/1024:null,1)} / ${num(valid(v('vram_total_mib'))?v('vram_total_mib')/1024:null,1)} GiB`} color="var(--md-custom-purple)"/></div>
   <div className="gpu-toolbar"><div className="segments" role="group" aria-label="Gaming PC GPU metric">{Object.entries(pcGpuMetrics).map(([k,[,l]])=><button key={k} className={metric===k?'selected':''} aria-pressed={metric===k} onClick={()=>setMetric(k)}>{l}</button>)}</div></div>
   {points.length>1?<Chart points={points} keys={[key]} colors={pcGpuColors} labels={{[key]:label}} unit={unit} divisor={1} height={200} maxValue={key==='power_w'?v('power_limit_w'):key==='vram_used_mib'?v('vram_total_mib'):null} gapSeconds={Math.max(30,(h?.bucket_seconds||10)*2.5)}/>:<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No GPU history yet. Readings are recorded every 10 seconds while the gaming PC is awake.</p>}

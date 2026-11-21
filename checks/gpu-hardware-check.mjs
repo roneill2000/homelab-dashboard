@@ -1,0 +1,90 @@
+// Local AI > GPUs, Gaming PC card: the Hardware block (PCIe link, SM/memory clocks, P-state, clocks-event reason).
+// /api/ai/live and /api/storage are mocked here, so the check is deterministic and never needs the PC awake.
+import {chromium,expect} from '@playwright/test';
+import {mkdir} from 'node:fs/promises';
+const base=process.env.DASHBOARD_URL||'http://127.0.0.1:8799/';
+const browser=await chromium.launch({...(process.env.PW_NO_CHROME?{}:{channel:'chrome'}),headless:true});
+try{
+ const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const now=()=>Math.floor(Date.now()/1000);
+ const HW=['pcie_gen','pcie_gen_max','pcie_width','pcie_width_max','sm_clock_mhz','mem_clock_mhz','pstate','clock_reasons'];
+ const full={name:'NVIDIA GeForce RTX 5070 Ti',observed_at:now(),source:'nvml',power_w:152.5,power_limit_w:300,temperature_c:55,
+  utilization_pct:84,memory_util_pct:12,vram_used_mib:14670,vram_total_mib:16303,fan_pct:40,clock_mhz:3180,
+  pcie_gen:5,pcie_gen_max:5,pcie_width:16,pcie_width_max:16,sm_clock_mhz:3180,mem_clock_mhz:16301,pstate:1,clock_reasons:0x4};
+ const storage=await(await page.request.get(base+'/api/storage?window=3600&sections=ai,gpu,pc_gpu,recovery')).json();
+ storage.collected_at=now();
+ storage.pc_gpu={latest:{...full},history:[{ts:now()-120,power_w:120.4,temperature_c:52,utilization_pct:40,vram_used_mib:9100},
+  {ts:now()-60,power_w:141.0,temperature_c:54,utilization_pct:70,vram_used_mib:12800},{ts:now()-10,power_w:152.5,temperature_c:55,utilization_pct:84,vram_used_mib:14670}],
+  history_since:now()-3600,bucket_seconds:10};
+ const live={gpu:{latest:{...full},history:[],error:null},is_active:false,is_recent:false,active_speed:null,active_model:null,online:true};
+ await page.route('**/api/action/**',r=>r.abort());
+ await page.route('**/api/storage*',r=>r.fulfill({contentType:'application/json',body:JSON.stringify(storage)}));
+ await page.route('**/api/ai/live*',r=>r.fulfill({contentType:'application/json',body:JSON.stringify(live)}));
+ // The app re-reads /api/ai/live every 2 s, so changing the fixture and waiting is enough; fields absent from the
+ // body are what an older exporter sends.
+ const fix=(base,fields,drop)=>{const s={...base,...fields,observed_at:now()};drop.forEach(k=>delete s[k]);return s};
+ const publish=(fields={})=>{if(live.gpu.latest!==null)live.gpu.latest=fix(live.gpu.latest,fields,[]);storage.pc_gpu.latest=fix(storage.pc_gpu.latest,fields,[])};
+ const strip=keys=>{if(live.gpu.latest!==null)live.gpu.latest=fix(live.gpu.latest,{},keys);storage.pc_gpu.latest=fix(storage.pc_gpu.latest,{},keys)};
+ // Reading the card's Hardware lines exactly as rendered (null when the block is not there at all).
+ const lines=async()=>{const hw=page.locator('.pc-gpu .gpu-hw');if(await hw.count()===0)return null;
+  return hw.evaluate(el=>[...el.querySelectorAll(':scope>span')].map(s=>s.textContent.replace(/\s+/g,' ').trim()))};
+ const expectLines=want=>expect.poll(lines,{timeout:25000}).toEqual(want);
+ const expectNoBlock=()=>expect.poll(async()=>page.locator('.pc-gpu .gpu-hw').count(),{timeout:25000}).toBe(0);
+
+ await page.goto(base);
+ await page.getByRole('button',{name:'Local AI',exact:true}).click();
+ await page.getByRole('tab',{name:'GPUs',exact:true}).click();
+ const card=page.locator('.pc-gpu .gpu-panel');
+ await expect(card).toBeVisible();await expect(card).toContainText('RTX 5070 Ti');
+
+ // 1. Full link, full speed clocks, held by its power limit. No max note when current equals max.
+ await expectLines(['PCIe 5.0 x16','SM 3,180 MHz · Memory 16,301 MHz','P1','Clock reason: power limit']);
+ await expect(card.locator('.gpu-hw')).toContainText('Hardware');
+ await expect(card.locator('.gpu-hw__warn')).toHaveCount(0);
+
+ // 2. Link below what the board can do: the maximum is appended, as a warning.
+ publish({pcie_gen:4,pcie_width:8});
+ await expectLines(['PCIe 4.0 x8 (max 5.0 x16)','SM 3,180 MHz · Memory 16,301 MHz','P1','Clock reason: power limit']);
+ await expect(card.locator('.gpu-hw .gpu-hw__warn')).toHaveText(/\(max 5\.0 x16\)/);
+ publish({pcie_gen:5,pcie_width:16});
+
+ // 3. Clock reasons: every word, several at once, 0 meaning nothing is holding the clocks down.
+ for(const [mask,text] of [[0x0,'none (full speed)'],[0x1,'idle'],[0x2,'application clock setting'],[0x4,'power limit'],
+  [0x8,'hardware slowdown'],[0x20,'thermal (software)'],[0x40,'thermal (hardware)'],[0x80,'power brake'],[0x100,'display clock'],
+  [0x4|0x40,'power limit · thermal (hardware)'],[0x4|0x8|0x80,'power limit · hardware slowdown · power brake'],
+  [0x400,'0x400']]){  // a reason this build does not name: shown as hex, never hidden
+  publish({clock_reasons:mask});
+  await expectLines(['PCIe 5.0 x16','SM 3,180 MHz · Memory 16,301 MHz','P1',`Clock reason: ${text}`]);
+ }
+
+ // 4. Part of the detail missing: that line disappears, the rest of the block stays.
+ publish({clock_reasons:0x4});
+ strip(['pstate','mem_clock_mhz']);
+ await expectLines(['PCIe 5.0 x16','SM 3,180 MHz','Clock reason: power limit']);
+ strip(['clock_reasons']);
+ await expectLines(['PCIe 5.0 x16','SM 3,180 MHz']);
+
+ // 5. An exporter that never sent the hardware fields: no Hardware block, and the card exactly as before.
+ strip(HW);
+ await expectNoBlock();
+ await expect(card).toContainText('Live');
+ await expect(card.locator('.gpu-readings')).toContainText('152.5');
+ await expect(card.locator('.gpu-memory')).toBeVisible();
+
+ // 6. Only the 10 s server reading (nothing watching the live endpoint): the detail still renders.
+ live.gpu.latest=null;storage.pc_gpu.latest={...full,observed_at:now()};
+ await expectLines(['PCIe 5.0 x16','SM 3,180 MHz · Memory 16,301 MHz','P1','Clock reason: power limit']);
+
+ // 7. Layout: the block wraps inside the card at phone and wide widths.
+ await mkdir('.preview',{recursive:true});
+ for(const width of [360,448,1920,3440]){
+  await page.setViewportSize({width,height:1100});
+  await expect(card.locator('.gpu-hw')).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  expect(await card.evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true);
+  expect(await card.locator('.gpu-hw').evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true);
+  await card.screenshot({path:`.preview/gpu-hardware-${width}.png`});
+ }
+ expect(errors).toEqual([]);
+ console.log('PASS: Hardware block - PCIe 5.0 x16, max note as a warning only when below (PCIe 4.0 x8 (max 5.0 x16)), SM/memory clocks, P1, all 8 clock-reason words plus 0x0 (none (full speed)) and an unnamed bit as hex, missing fields hide only their line, no block at all for an exporter without the fields, server-only reading, 360/448/1920/3440px, no page errors.');
+}finally{await browser.close()}
