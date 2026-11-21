@@ -335,15 +335,31 @@ def failed_units(vmid):
     return int(out.split()[-1]) if code == 0 and out.split() and out.split()[-1].isdigit() else None
 
 
+def has_bind_mount(vmid):
+    """True when a mount point is a host path (bind mount): `pct snapshot` is unavailable then."""
+    _, conf = sh(['pct', 'config', str(vmid)])
+    return any(re.match(r'mp\d+: /', line) for line in conf.splitlines())
+
+
 def update_lxc(run, item):
     vmid = item['vmid']
     before = failed_units(vmid)
     snap = snapshot_name(time.time())
-    item.update(state='snapshot', detail='Taking snapshot')
-    run.save()
-    sh(['pct', 'snapshot', str(vmid), snap, '--description', 'homelab-update pre-update'], timeout=300, check=True)
-    item['snapshot'] = snap
-    run.log(f'{item["id"]}: snapshot {snap}')
+    if has_bind_mount(vmid):
+        # PVE refuses `pct snapshot` when any mount point is a host bind mount (LXC 116's /mnt/share, 21 Nov 2026);
+        # vzdump snapshot mode only checks backed-up volumes and leaves bind mounts out, so back up instead.
+        item.update(state='snapshot', detail='Backing up (bind mount: no snapshot)')
+        run.save()
+        sh(['vzdump', str(vmid), '--mode', 'snapshot', '--storage', 'unraid', '--compress', 'zstd',
+            '--notes-template', 'homelab-update pre-update {{guestname}}'], timeout=3600, check=True)
+        run.log(f'{item["id"]}: vzdump backup to unraid (bind mount, no snapshot)')
+        snap = None
+    else:
+        item.update(state='snapshot', detail='Taking snapshot')
+        run.save()
+        sh(['pct', 'snapshot', str(vmid), snap, '--description', 'homelab-update pre-update'], timeout=300, check=True)
+        item['snapshot'] = snap
+        run.log(f'{item["id"]}: snapshot {snap}')
     item.update(state='updating', detail=f'Upgrading {item.get("pending") or ""} packages'.replace('  ', ' '))
     run.save()
     code, out = guest(vmid, f'{APT_ENV} apt-get update -qq && {APT_ENV} {APT_UPGRADE}', timeout=1800)
@@ -359,7 +375,7 @@ def update_lxc(run, item):
     if after is None or (before is not None and after > before):
         raise RuntimeError(f'failed services went from {before} to {after}')
     reboot = guest(vmid, 'test -f /var/run/reboot-required')[0] == 0
-    _, listing = sh(['pct', 'listsnapshot', str(vmid)])
+    _, listing = sh(['pct', 'listsnapshot', str(vmid)]) if snap else (0, '')
     for old in old_snapshots(listing, snap):
         sh(['pct', 'delsnapshot', str(vmid), old], timeout=300)
         run.log(f'{item["id"]}: removed older snapshot {old}')
