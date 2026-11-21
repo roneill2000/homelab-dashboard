@@ -139,22 +139,25 @@ class EngineMonitorTests(unittest.TestCase):
            'prompt_tps': 210.0, 'ttfb_s': 0.6, 'ok': True, 'client': 'Open WebUI', 'queued_s': 1.4}]
   coder = {'online': True, 'loaded': True, 'active_model': 'Qwen3-8B', 'active_speed': 31.5,
            'models': [{'id': 'Qwen3-8B', 'state': 'loaded', 'context_tokens': 32768}]}
+  asked = []
   with patch.object(a, 'fetch', dead), patch.object(a, 'strata', side_effect=OSError('asleep')), \
        patch.object(a, '_latest', {'desktop': {'online': False}, 'kv': {}, 'strata': {}, 'coder': coder}), \
        patch.object(a, '_live_until', 1000.0 + 30), \
        patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \
        patch.object(a, '_pc_gpu', {'latest': None, 'history': [], 'error': 'GPU metrics unavailable', 'last_try': 0}), \
-       patch.object(ai_history, 'recent', lambda **kw: rows), patch.object(a, 'broker_queue', lambda: None):
+       patch.object(ai_history, 'recent', lambda **kw: asked.append(kw) or rows), patch.object(a, 'broker_queue', lambda: None):
    a.monitor_collect(1000.0)
    payload = a.monitor_snapshot()
+  self.assertEqual(asked[0].get('model'), 'Qwen3-8B')               # only the loaded model's requests
   self.assertEqual((payload['engine'], payload['state'], payload['model']), ('coder', 'idle', 'Qwen3-8B'))
   self.assertIsNone(payload['experts'])                             # no Experts card without expert counters
   row = payload['requests'][0]
   self.assertEqual((row['out'], row['tps'], row['dur'], row['prompt'], row['reused'], row['ttfb']),
-                   (120, 31.5, 4.2, 900, 600, 0.6))
+                   (120, 31.5, 4.2, 1500, 600, 0.6))                # the log's prompt_n is what was read: whole = read + cached
   self.assertEqual((row['client'], row['queued'], row.get('slot')), ('Open WebUI', 1.4, None))
   self.assertTrue(payload['speed'])                                 # speed built from the dashboard's own log
-  self.assertEqual(payload['context']['max'], 32768)
+  self.assertEqual(payload['speed']['hit_pct'], 40)                 # 600 of 1500 (read it as 67% before: 600 / 900)
+  self.assertEqual(payload['context'], {'used': 1620, 'max': 32768, 'pct': 5})   # newest request: 1500 prompt + 120 out
   self.assertIsNone(payload['totals'])                              # no engine counters to total
 
  def test_a_failed_pc_gpu_read_keeps_the_last_good_fields(self):

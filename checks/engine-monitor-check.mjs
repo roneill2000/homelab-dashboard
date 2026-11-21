@@ -91,7 +91,7 @@ try {
       });
       must(trace.lines === 1 && trace.pts === 60 && trace.len >= 100 && trace.area, `${name}: trace is ${JSON.stringify(trace)}; expected one 60 point trace across the full 100 unit window, with a filled area under it`);
       const hero = await s.txt('.emon-card--speed');
-      for (const w of ['Decode', '85.4', 'Prefill', '336.9', 'Prefill · Last request', 'Prompt 80,202 tok · 1.91 s', 'Cache hit 99%', 'Best 97.4 tok/s', 'since the engine started'])
+      for (const w of ['Decode', '85.4', 'Prefill', '336.9', 'Prefill · Last request', 'Prompt 80,202 tok · 1.91 s', 'Cache hit 99%', 'Best decode 97.4 tok/s', 'since the engine started'])
         must(hero.includes(w), `${name}: Speed hero missing "${w}": ${hero}`);
       must((await page.locator('.emon-hero .emon-spark').count()) === 2, `${name}: hero traces: ${await page.locator('.emon-hero .emon-spark').count()}`);
       const ttft = await s.txt('.emon-card--speed .emon-totals');

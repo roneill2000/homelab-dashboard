@@ -89,15 +89,19 @@ def median(xs):
     return round(statistics.median(xs), 2) if xs else None
 
 
-def recent(limit=12, hours=24, connect=connect):
-    """The newest recorded requests, oldest first, as the Engine monitor's request list for an engine that has no
-    request list of its own (21 Nov 2026). Reads the dashboard's own log only: nothing is asked of an engine, the
-    broker or the gaming PC."""
+def recent(limit=12, hours=24, model=None, connect=connect):
+    """The newest recorded requests of the last `hours`, NEWEST FIRST (Basalt's own request list order), optionally
+    one model's only, as the Engine monitor's request list for an engine that has no request list of its own
+    (21 Nov 2026). Reads the dashboard's own log only: nothing is asked of an engine, the broker or the gaming PC.
+    Fixed 21 Nov 2026: it read `ts<?` (rows OLDER than the window) oldest first, mixing every engine's requests."""
     limit = max(1, min(int(limit), 100))
+    where, args = 'ts>?', [time.time() - hours * 3600]
+    if model:
+        where += ' AND model=?'; args.append(model)
     with connect() as db:
-        rows = db.execute(f'SELECT {",".join(COLS)} FROM ai_requests WHERE ts<? ORDER BY ts DESC LIMIT ?',
-                          (time.time() - hours * 3600, limit)).fetchall()
-    return [dict(zip(COLS, r)) for r in reversed(rows)]
+        rows = db.execute(f'SELECT {",".join(COLS)} FROM ai_requests WHERE {where} ORDER BY ts DESC LIMIT ?',
+                          (*args, limit)).fetchall()
+    return [dict(zip(COLS, r)) for r in rows]
 
 
 SESSION_GAP = 600       # requests to one model with no gap longer than this form one session (Ryan, 18 Nov 2026)

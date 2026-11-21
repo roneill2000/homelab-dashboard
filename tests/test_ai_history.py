@@ -97,5 +97,18 @@ class AiHistoryTests(unittest.TestCase):
             self.assertEqual((s['engines']['strata']['draft_pct'], s['engines']['strata']['ttfb_s']), (80.0, 14.0))
 
 
+    def test_recent_is_the_last_hours_newest_first_and_one_model(self):
+        """The Engine monitor's request list (21 Nov 2026 fix: it returned rows OLDER than the window, oldest first)."""
+        with tempfile.TemporaryDirectory() as folder:
+            connect = lambda: sqlite3.connect(Path(folder) / 'm.db')
+            h.initialize(connect)
+            now = __import__('time').time()
+            for ts, model in ((now - 3 * 86400, 'a'), (now - 300, 'a'), (now - 200, 'b'), (now - 100, 'a')):
+                h.record(dict(ts=ts, engine='llama', model=model, ok=1), connect, now)
+            self.assertEqual([r['ts'] for r in h.recent(hours=24, connect=connect)], [now - 100, now - 200, now - 300])
+            self.assertEqual([r['ts'] for r in h.recent(hours=24, model='a', connect=connect)], [now - 100, now - 300])
+            self.assertEqual(len(h.recent(limit=1, hours=24, connect=connect)), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

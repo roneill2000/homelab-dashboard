@@ -538,7 +538,7 @@ function EmSpeedCard({sp,busy}){
   <p className="emon-hfoot"><span>{sp.prefill_note||'Last request'}</span>
    {valid(sp.prompt)&&<span>Prompt {num(sp.prompt)} tok{valid(sp.prompt_ms)?` · ${durMs(sp.prompt_ms)}`:''}</span>}
    {valid(sp.hit_pct)&&<span>Cache hit {num(sp.hit_pct)}%</span>}
-   {valid(sp.best_decode?.tps)&&<span>Best {num(sp.best_decode.tps,1)} tok/s</span>}
+   {valid(sp.best_decode?.tps)&&<span>Best decode {num(sp.best_decode.tps,1)} tok/s</span>}
    {sp.window&&<span>{sp.window}</span>}</p>
   {sp.ttft&&<EmTtft t={sp.ttft}/>}
   {sp.chip&&<p className="emon-note">{sp.chip}</p>}
@@ -547,7 +547,7 @@ const hitPct=r=>valid(r.hit)?Math.round(Number(r.hit)*100):(valid(r.reused)&&val
 // Basalt's own number shapes (its kt, kc, STEPS and nice, MIT, Jesus Gulfo), so the panel reads like the engine's
 // page: 81.0K tokens, 1.2M, and a chart top rounded up to the next round step.
 const emonKt=n=>n>=100000?`${Math.round(n/1000)}k`:n>=1000?`${(n/1000).toFixed(1)}k`:String(n);
-const emonKc=n=>n>=1048576?`${n/1048576>=10?Math.round(n/1048576):+(n/1048576).toFixed(1)}M`:emonKt(n).replace('k','K');
+const emonKc=n=>!valid(n)?'-':n>=1048576?`${n/1048576>=10?Math.round(n/1048576):+(n/1048576).toFixed(1)}M`:emonKt(n).replace('k','K');
 const EMON_STEPS=[10,20,50,100,120,150,160,200,250,300,400,500,600,800,1000,1200,1500,2000,3000,4000,5000,8000,10000,16000,20000,32000,50000];
 const emonLim=n=>n>=10000?emonKt(n):num(n);   // Basalt's lim: 8,192, 41.2k, 262k
 const emonApi=a=>({openai:'OpenAI',anthropic:'Anthropic'})[a]||a||'';

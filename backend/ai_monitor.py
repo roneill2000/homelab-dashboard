@@ -901,20 +901,24 @@ def monitor_logs(now, running):
     return kept
 
 
-def engine_requests():
-    """The newest finished requests of an engine with no request list of its own, read from the dashboard's own
-    request log (ai_history, written by the GPU broker). Nothing is asked of the engine or the broker."""
+def engine_requests(model=None):
+    """The newest finished requests (newest first) of the loaded model, for an engine with no request list of its own,
+    read from the dashboard's own request log (ai_history, written by the GPU broker). Nothing is asked of the engine
+    or the broker. The log's prompt_n is the tokens READ (cache_n came from the cache), so 'prompt' here is their sum:
+    the whole prompt, as Basalt reports it (the panel's cache hit read 18,056% before, 21 Nov 2026)."""
     try:
         import ai_history
-        rows = ai_history.recent(limit=MONITOR_REQUESTS, hours=MONITOR_REQUEST_HOURS)
+        rows = ai_history.recent(limit=MONITOR_REQUESTS, hours=MONITOR_REQUEST_HOURS, model=model)
     except Exception:
         return []
     out = []
     for r in rows:
+        read, cached = monitor_num(r.get('prompt_n')), monitor_num(r.get('cache_n'))
+        whole = (read or 0) + (cached or 0) if (read is not None or cached is not None) else None
         out.append({'id': None, 'time': monitor_num(r.get('ts')), 'path': '/v1/chat/completions',
                     'out': monitor_num(r.get('gen_n')), 'tps': monitor_num(r.get('gen_tps')),
-                    'dur': monitor_num(r.get('wall_s')), 'prompt': monitor_num(r.get('prompt_n')),
-                    'reused': monitor_num(r.get('cache_n')), 'prompt_ms': None, 'prompt_tps': monitor_num(r.get('prompt_tps')),
+                    'dur': monitor_num(r.get('wall_s')), 'prompt': whole,
+                    'reused': cached, 'prompt_ms': None, 'prompt_tps': monitor_num(r.get('prompt_tps')),
                     'ttfb': monitor_num(r.get('ttfb_s')), 'finish': 'stop' if r.get('ok') else 'error',
                     'client': r.get('client') if isinstance(r.get('client'), str) else None,
                     'queued': monitor_num(r.get('queued_s')), 'swap': r.get('swap') if isinstance(r.get('swap'), str) else None})
@@ -976,6 +980,24 @@ def engine_speed(requests, live_speed, generating):
             'window': f'last {MONITOR_REQUEST_HOURS} hours', 'chip': None}
 
 
+def engine_model(st):
+    """The model an engine without a monitor page serves now: the active one, else the loaded one, else its own."""
+    models = [m for m in (st.get('models') or []) if isinstance(m, dict)]
+    loaded = next((m for m in models if m.get('state') == 'loaded'), None)
+    return st.get('active_model') or (loaded or {}).get('id') or st.get('model') or None
+
+
+def engine_context(requests, window):
+    """The window the newest finished request filled (its whole prompt plus its answer) against the window size;
+    the engine itself is not asked. None without a window; 'used' None without a request."""
+    if not window:
+        return None
+    last = requests[0] if requests else {}
+    used = (last.get('prompt') or 0) + (last.get('out') or 0) if (last.get('prompt') is not None) else None
+    used = min(used, window) if used is not None else None
+    return {'used': used, 'max': window, 'pct': int(round(used / window * 100)) if used is not None else None}
+
+
 def engine_monitor(key, st, requests, queue):
     """The monitor payload of an engine with no monitor page of its own. Everything here is already measured by the
     normal polling (loaded model, live tok/s) or already recorded (requests, the lease queue); the panel asks the
@@ -984,7 +1006,7 @@ def engine_monitor(key, st, requests, queue):
     loaded = next((m for m in models if m.get('state') == 'loaded'), None)
     loading = any(m.get('state') in ('loading', 'unloading') for m in models)
     active, recent = st.get('is_active') is True, st.get('is_recent') is True
-    model = st.get('active_model') or (loaded or {}).get('id') or st.get('model') or None
+    model = engine_model(st)
     if not st.get('online'):
         state, label = 'offline', 'Offline'
     elif loading:
@@ -1001,7 +1023,7 @@ def engine_monitor(key, st, requests, queue):
             'model': model, 'state': state, 'label': label, 'phase': None, 'load_percent': None, 'queued': 0,
             'gpu': {}, 'system': {}, 'experts': None,
             'speed': engine_speed(requests, st.get('active_speed'), state == 'generating'),
-            'context': {'used': None, 'max': window, 'pct': None} if window else None,
+            'context': engine_context(requests, window),
             'totals': None, 'requests': requests,
             'queue': queue or {'count': 0, 'rows': [], 'note': 'GPU lease queue', 'holder': None}, 'logs': []}
 
@@ -1081,7 +1103,7 @@ def monitor_collect(now=None):
                        'gpu': {}, 'system': {}, 'experts': None, 'speed': None, 'context': None, 'totals': None,
                        'requests': [], 'queue': None, 'logs': [], 'logs_reset': None, 'slots': []}
         else:
-            payload = engine_monitor(key, st, engine_requests(), broker_queue())
+            payload = engine_monitor(key, st, engine_requests(engine_model(st)), broker_queue())
             payload.update(logs=[], logs_reset=None, slots=[])
     engine_metrics(payload)
     monitor_exporter(payload, sample, error, monitor_history(now))
