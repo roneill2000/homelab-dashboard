@@ -34,11 +34,15 @@ PORTS = {8080: 'llama', 8088: 'strata', 8089: 'coder', 8092: 'kvllama'}
 # is ever loaded. 'basalt' (20 Nov 2026, opt-in): Basalt 0.5.0 serving the same ISTA Flash weights as model
 # 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has Strata's control API, so it is driven the same way.
 STRATA = {'strata': 8088, 'coder': 8089, 'basalt': 8090}
-# The two llama-server routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
-LLAMA = {'llama': 8080, 'kvllama': 8092}
+# The llama-server routers (main :8080, KV-streaming :8092, Inkling :8093 on Unsloth's fork). Only one engine holds the
+# GPU at a time.
+LLAMA = {'llama': 8080, 'kvllama': 8092, 'inkllama': 8093}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
 # 'qwen3.8-27b-long' name is an alias of 'qwen3.8-27b' (rewrite_kv_model).
 KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-heretic'}  # Cold Fusion retired 18 Nov 2026 (file kept on H:)
+# Models the Inkling router serves (21 Nov 2026, Ryan: keep it selectable): Inkling 2 Mini IQ4_XS on Unsloth's llama.cpp fork
+# (service llm-router-ink, C:\llm\models-inkling.ini; effort medium by default, /mnt/share/ai/inkling-20261121/REPORT.md).
+INK_MODELS = {'inkling-2-mini'}
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
 UNIFIED_PORT = 8000
@@ -47,7 +51,7 @@ _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0}
+_inflight = {'llama': 0, 'kvllama': 0, 'inkllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -357,6 +361,13 @@ def kvllama_busy():
         return False
 
 
+def inkllama_busy():
+    try:
+        return _llama_busy(f'http://{PC}:{LLAMA["inkllama"]}/v1/models', llama_token())
+    except Exception:
+        return False
+
+
 # Broker wake-on-request (12 Nov 2026): a sleeping gaming PC is woken by the first generation request itself, so
 # Ryan can leave it asleep overnight and still ask a model. Only generate/load requests wake; status reads never do.
 WAKE_TIMEOUT = 90  # the whole budget: PC coming up plus the requested engine answering its health URL
@@ -502,6 +513,7 @@ def _switch(engine):
     for other, busy_fn, unload_fn in (
         ('llama', lambda: llama_busy(), lambda: ai_monitor.unload_llama()),
         ('kvllama', lambda: kvllama_busy(), lambda: ai_monitor.unload_kvllama()),
+        ('inkllama', lambda: inkllama_busy(), lambda: ai_monitor.unload_inkllama()),
     ):
         if other != engine and busy_fn():
             log(f'{engine} request: unloading {other}-server models')
@@ -550,6 +562,8 @@ def route(model, names=None):
         return 'coder' if 'coder' in m else 'strata'
     if m in KV_MODELS:
         return 'kvllama'
+    if m in INK_MODELS:
+        return 'inkllama'
     return 'llama'
 
 
@@ -761,7 +775,8 @@ def _llama_models(port, label):
 def all_models():
     """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the Strata-style servers' models."""
     data, seen = [], set()
-    for m in _llama_models(LLAMA['kvllama'], 'kvllama-server') + _llama_models(LLAMA['llama'], 'llama-server'):
+    for m in (_llama_models(LLAMA['kvllama'], 'kvllama-server') + _llama_models(LLAMA['inkllama'], 'inkllama-server')
+              + _llama_models(LLAMA['llama'], 'llama-server')):
         if m['id'] not in seen:
             seen.add(m['id'])
             data.append(m)

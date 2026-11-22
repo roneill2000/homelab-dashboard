@@ -38,6 +38,7 @@ STRATA_URL = 'http://192.168.0.12:8088/health'
 # KV-streaming llama-server router on the gaming PC (qwen3.8-27b; same HTTP API and token as :8080).
 KV_BASE = 'http://192.168.0.12:8092'
 KV_URL = KV_BASE + '/v1'
+INK_URL = 'http://192.168.0.12:8093/v1'  # Inkling 2 Mini router on Unsloth's fork (21 Nov 2026)
 _kv_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
 _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
@@ -537,6 +538,11 @@ def unload_kvllama():
     _unload_router(KV_URL, config['token'])
 
 
+def unload_inkllama():
+    config = json.loads(CONFIG.read_text())
+    _unload_router(INK_URL, config['token'])
+
+
 def unload_all_engines():
     """Free the GPU across all four engines (the dashboard's Pause action). Under the shared switch lock, so it
     cannot interleave with a broker swap. Each engine is best-effort: an unreachable server (PC asleep, a game
@@ -544,7 +550,7 @@ def unload_all_engines():
     'strata': ..., 'coder': ...} with per-engine results."""
     results = {}
     with gpu_switch():
-        for name, fn in (('llama', unload_llama), ('kvllama', unload_kvllama)):
+        for name, fn in (('llama', unload_llama), ('kvllama', unload_kvllama), ('inkllama', unload_inkllama)):
             try:
                 fn()
                 results[name] = 'unloaded'
@@ -575,10 +581,11 @@ def _run_switch(target):
                 ok, message = None, 'A game is running on the gaming PC, so Strata was not loaded.'
             elif target == 'strata':
                 unload_llama()
-                try:
-                    unload_kvllama()
-                except Exception:
-                    pass
+                for fn in (unload_kvllama, unload_inkllama):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
                 strata_post('/load')
                 ok = wait_strata(True)
             else:

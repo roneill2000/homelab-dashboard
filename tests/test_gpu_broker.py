@@ -219,17 +219,19 @@ class EnsureTests(unittest.TestCase):
         d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
         p = patch.object(g.ai_monitor, 'GPU_LOCK', __import__('pathlib').Path(d.name) / 'gpu.lock'); p.start(); self.addCleanup(p.stop)
 
-    def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False):
+    def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False, inkllama_busy=False):
         """loaded: which Strata engines are loaded, e.g. {'strata': True}; returns the calls made, in order."""
         calls = []
         state = {'strata': False, 'coder': False, 'basalt': False, **loaded}
         with patch.object(g, 'strata_loaded', side_effect=lambda e='strata': state[e]), \
              patch.object(g, 'llama_busy', return_value=llama_busy), \
              patch.object(g, 'kvllama_busy', return_value=kvllama_busy), \
+             patch.object(g, 'inkllama_busy', return_value=inkllama_busy), \
              patch.object(g, 'game_running', return_value=game), \
              patch.object(g.ai_monitor, 'strata_post', side_effect=lambda p, port=8088: calls.append(f'{p}:{port}')), \
              patch.object(g.ai_monitor, 'unload_llama', side_effect=lambda: calls.append('unload-llama')), \
              patch.object(g.ai_monitor, 'unload_kvllama', side_effect=lambda: calls.append('unload-kvllama')), \
+             patch.object(g.ai_monitor, 'unload_inkllama', side_effect=lambda: calls.append('unload-inkllama')), \
              patch.object(g.ai_monitor, 'wait_strata', return_value=wait):
             g.ensure(engine)
         return calls
@@ -256,6 +258,13 @@ class EnsureTests(unittest.TestCase):
         self.assertEqual(self.run_ensure('llama', {}, False, kvllama_busy=True), ['unload-kvllama'])
         self.assertEqual(self.run_ensure('strata', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8088'])
         self.assertEqual(self.run_ensure('coder', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8089'])
+
+    def test_inkllama_swaps_with_every_other_engine(self):
+        self.assertEqual(self.run_ensure('inkllama', {}, True, kvllama_busy=True), ['unload-llama', 'unload-kvllama'])
+        self.assertEqual(self.run_ensure('inkllama', {'basalt': True}, False), ['/unload:8090'])
+        self.assertEqual(self.run_ensure('inkllama', {}, False, inkllama_busy=True), [])
+        self.assertEqual(self.run_ensure('kvllama', {}, False, inkllama_busy=True), ['unload-inkllama'])
+        self.assertEqual(self.run_ensure('strata', {}, False, inkllama_busy=True), ['unload-inkllama', '/load:8088'])
 
     def test_strata_request_frees_llama_then_loads_strata(self):
         self.assertEqual(self.run_ensure('strata', {}, True), ['unload-llama', '/load:8088'])
@@ -518,7 +527,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done.wait(1.5))   # still waiting: the coder reply is streaming
         g.release('coder')
         self.assertTrue(done.wait(5))
-        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0})
+        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'inkllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0})
         g.release('llama')
         g.ensure('kvllama', hold=True)
         done2 = threading.Event()
@@ -527,7 +536,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done2.wait(0.3))
         g.release('kvllama')
         self.assertTrue(done2.wait(5))
-        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'strata': 1, 'coder': 0, 'basalt': 0})
+        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'inkllama': 0, 'strata': 1, 'coder': 0, 'basalt': 0})
 
     def test_same_engine_requests_do_not_wait(self):
         g.ensure('coder', hold=True)
