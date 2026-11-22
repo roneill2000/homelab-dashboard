@@ -234,3 +234,28 @@ class KvTests(unittest.TestCase):
   with patch.object(a,'CONFIG',cfg),patch.object(a,'fetch',return_value={'data':[{'id':'qwen3.8-27b','status':{'value':'loaded'}}]}),patch.object(a,'unload') as un:
    a.unload_kvllama()
   un.assert_called_once_with('http://192.168.0.12:8092','k','qwen3.8-27b')
+
+class InkTests(unittest.TestCase):
+ def setUp(self):
+  ink_clean={'token_samples':[],'last_speed':None,'last_active_at':0,'last_active_model':None,'last_slot_check':0,'stuck':None,'watchdog':{}}
+  for name,val in (('_live_until',0),('_ink_state',ink_clean)):
+   p=patch.object(a,name,val);p.start();self.addCleanup(p.stop)
+ def test_models_parses_ninfer_max_context(self):
+  out=a.models({'data':[{'id':'inkling-2-mini','status':{'value':'unloaded','args':['--max-context','32768','--spec','dspark']}}]})
+  self.assertEqual(out[0]['context_tokens'],32768)
+  self.assertEqual(out[0]['context_source'],'configured')
+ def test_ink_polls_8093_and_skips_token_watchdog_without_next_token(self):
+  from unittest.mock import MagicMock
+  cfg=MagicMock();cfg.read_text.return_value=json.dumps({'url':'http://192.168.0.12:8080/v1','token':'k'})
+  def fetch(url,token=None):
+   if url.endswith('/models'):return {'data':[{'id':'inkling-2-mini','status':{'value':'loaded','args':['--max-context','32768']}}]}
+   return [{'id':0,'is_processing':True,'n_ctx':32768}]
+  with patch.object(a,'CONFIG',cfg),patch.object(a,'fetch',side_effect=fetch),patch.object(a,'unload') as un:
+   with patch('time.time',return_value=10000):
+    a.request_live(30);r1=a.ink()
+   with patch('time.time',return_value=10400):
+    r2=a.ink()
+  self.assertTrue(r1['is_active']);self.assertEqual(r1['active_model'],'inkling-2-mini')
+  self.assertEqual(r1['models'][0]['context_tokens'],32768)
+  un.assert_not_called()
+  self.assertIsNone(r2['watchdog'])

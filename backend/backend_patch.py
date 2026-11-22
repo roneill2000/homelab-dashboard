@@ -1134,7 +1134,10 @@ def _dashboard_widget_summary(now=None):
             pc['state'] = 'off'
         else:
             kvd = obj(ai_monitor.snapshot().get('kv'))
-            models = [m for m in (desk.get('models') or []) + ((kvd.get('models') or []) if fresh_src(kvd) else []) if isinstance(m, dict)]
+            inkd = obj(ai_monitor.snapshot().get('ink'))
+            models = [m for m in (desk.get('models') or [])
+                      + ((kvd.get('models') or []) if fresh_src(kvd) else [])
+                      + ((inkd.get('models') or []) if fresh_src(inkd) else []) if isinstance(m, dict)]
             loaded = next((m.get('id') for m in models if m.get('state') == 'loaded'), None)
             loading = next((m.get('id') for m in models if m.get('state') == 'loading'), None)
             pc['model'] = loaded or loading

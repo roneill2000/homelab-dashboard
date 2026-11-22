@@ -34,14 +34,14 @@ PORTS = {8080: 'llama', 8088: 'strata', 8089: 'coder', 8092: 'kvllama'}
 # is ever loaded. 'basalt' (20 Nov 2026, opt-in): Basalt 0.5.0 serving the same ISTA Flash weights as model
 # 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has Strata's control API, so it is driven the same way.
 STRATA = {'strata': 8088, 'coder': 8089, 'basalt': 8090}
-# The llama-server routers (main :8080, KV-streaming :8092, Inkling :8093 on Unsloth's fork). Only one engine holds the
+# The llama.cpp-API routers (main :8080, KV-streaming :8092, Inkling :8093 on NInfer-all). Only one engine holds the
 # GPU at a time.
 LLAMA = {'llama': 8080, 'kvllama': 8092, 'inkllama': 8093}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
 # 'qwen3.8-27b-long' name is an alias of 'qwen3.8-27b' (rewrite_kv_model).
 KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-heretic'}  # Cold Fusion retired 18 Nov 2026 (file kept on H:)
-# Models the Inkling router serves (21 Nov 2026, Ryan: keep it selectable): Inkling 2 Mini IQ4_XS on Unsloth's llama.cpp fork
-# (service llm-router-ink, C:\llm\models-inkling.ini; effort medium by default, /mnt/share/ai/inkling-20261121/REPORT.md).
+# Models the Inkling router serves (21-22 Nov 2026): Inkling 2 Mini IQ4_XS on NInfer-all
+# (service llm-router-ink, C:\llm\models-inkling-ninfer.ini; effort medium by default, /mnt/share/ai/ninfer-20261122/REPORT.md).
 INK_MODELS = {'inkling-2-mini'}
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
@@ -892,7 +892,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 log(f'loop guard: {ai_history.model_of(body)} repeated one tool step {run} times; note added')
         if generate and engine == 'kvllama':
             body = rewrite_kv_model(body)
-        if generate and engine in LLAMA:
+        # Inkling runs on NInfer-all, whose template supports all effort levels (none/minimal/low/medium/high/xhigh)
+        # natively; llama_body() is for llama-server / Qwen 27B (which maps high->xhigh and minimal->low).
+        if generate and engine in ('llama', 'kvllama'):
             body = llama_body(body)
         if generate and engine in ALWAYS_THINK_ENGINES:
             body = basalt_body(body)

@@ -38,9 +38,11 @@ STRATA_URL = 'http://192.168.0.12:8088/health'
 # KV-streaming llama-server router on the gaming PC (qwen3.8-27b; same HTTP API and token as :8080).
 KV_BASE = 'http://192.168.0.12:8092'
 KV_URL = KV_BASE + '/v1'
-INK_URL = 'http://192.168.0.12:8093/v1'  # Inkling 2 Mini router on Unsloth's fork (21 Nov 2026)
+INK_URL = 'http://192.168.0.12:8093/v1'  # Inkling 2 Mini router on NInfer-all (22 Nov 2026)
 _kv_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
+_ink_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
+              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
 _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
 # Hardware detail (20 Nov 2026): PCIe link in use and its maximum, SM/memory clocks, P-state 0-15 and the NVML
 # clocks-event bitmask. All integers; a key the exporter did not send simply stays out of the sample.
@@ -131,7 +133,7 @@ def models(payload):
         configured = None
         if isinstance(args, list):
             for i, arg in enumerate(args[:-1]):
-                if arg in ('--ctx-size', '-c'):
+                if arg in ('--ctx-size', '-c', '--max-context'):
                     try:
                         configured = positive(int(args[i + 1]))
                     except (ValueError, TypeError):
@@ -186,6 +188,15 @@ def apply_kv_speed(result):
         return
     desk.update(active_speed=kv_state.get('active_speed'), is_active=True, is_recent=kv_state.get('is_recent'),
                 active_model=kv_state.get('active_model'), active_engine='kvllama')
+
+
+def apply_ink_speed(result):
+    """Inkling 2 Mini runs on NInfer-all (:8093, 22 Nov 2026); mirror active state/speed onto desktop like kv does."""
+    desk, ink_state = result.get('desktop'), result.get('ink') or {}
+    if not isinstance(desk, dict) or desk.get('is_active') or not ink_state.get('online') or not ink_state.get('is_active'):
+        return
+    desk.update(active_speed=ink_state.get('active_speed'), is_active=True, is_recent=ink_state.get('is_recent'),
+                active_model=ink_state.get('active_model'), active_engine='inkllama')
 
 
 def apply_strata_speed(result, now):
@@ -244,8 +255,9 @@ def _poll_llama(v1_url, token, state, poll_gpu=False):
             if isinstance(slots_data, list):
                 active_slot = next((s for s in slots_data if s.get('is_processing')), None)
                 # Watchdog: a slot that stays "processing" with no new tokens for STUCK_SECONDS is stuck; unload the
-                # model so the GPU stops working (the router reloads it on the next request).
-                if active_slot:
+                # model so the GPU stops working (the router reloads it on the next request). Engines whose /slots
+                # omits next_token (e.g. NInfer) cannot report token progress, so skip the counter watchdog there.
+                if active_slot and 'next_token' in active_slot:
                     dec = _decoded_count(active_slot)
                     key = (loaded_model, active_slot.get('id_task'))
                     if state['stuck'] and state['stuck']['key'] == key and state['stuck']['decoded'] == dec:
@@ -264,31 +276,34 @@ def _poll_llama(v1_url, token, state, poll_gpu=False):
                 if active_slot:
                     is_active = True
                     is_recent = False
-                    decoded = _decoded_count(active_slot)
-                    task_id = active_slot.get('id_task')
+                    if 'next_token' in active_slot:
+                        decoded = _decoded_count(active_slot)
+                        task_id = active_slot.get('id_task')
 
-                    # Reset buffer if new task or counter rolled backwards
-                    samples = state['token_samples']
-                    if samples and (samples[-1][2] != task_id or decoded < samples[-1][1]):
-                        samples = []
+                        # Reset buffer if new task or counter rolled backwards
+                        samples = state['token_samples']
+                        if samples and (samples[-1][2] != task_id or decoded < samples[-1][1]):
+                            samples = []
 
-                    samples.append((now, decoded, task_id))
-                    # Retain samples strictly within the last 5.0 seconds
-                    samples = [s for s in samples if now - s[0] <= 5.0]
-                    state['token_samples'] = samples
+                        samples.append((now, decoded, task_id))
+                        # Retain samples strictly within the last 5.0 seconds
+                        samples = [s for s in samples if now - s[0] <= 5.0]
+                        state['token_samples'] = samples
 
-                    if len(samples) >= 2:
-                        dt = samples[-1][0] - samples[0][0]
-                        dn = samples[-1][1] - samples[0][1]
-                        if dt >= 0.1 and dn > 0:
-                            active_speed = round(dn / dt, 1)
-                        elif dn == 0 and samples[-1][1] > 0 and dt > 0:
-                            active_speed = round(samples[-1][1] / max(0.5, dt), 1)
+                        if len(samples) >= 2:
+                            dt = samples[-1][0] - samples[0][0]
+                            dn = samples[-1][1] - samples[0][1]
+                            if dt >= 0.1 and dn > 0:
+                                active_speed = round(dn / dt, 1)
+                            elif dn == 0 and samples[-1][1] > 0 and dt > 0:
+                                active_speed = round(samples[-1][1] / max(0.5, dt), 1)
 
-                    if active_speed:
-                        state['last_speed'] = active_speed
-                        state['last_active_at'] = now
-                        state['last_active_model'] = loaded_model
+                        if active_speed:
+                            state['last_speed'] = active_speed
+                            state['last_active_at'] = now
+                            state['last_active_model'] = loaded_model
+                    else:
+                        state['token_samples'] = []
                 else:
                     state['token_samples'] = []
                     # 5-second decay hold after generation completes
@@ -347,6 +362,11 @@ def kv():
     return _poll_llama(KV_URL, config['token'], _kv_state, poll_gpu=False)
 
 
+def ink():
+    config = json.loads(CONFIG.read_text())
+    return _poll_llama(INK_URL, config['token'], _ink_state, poll_gpu=False)
+
+
 def collect(now=None, min_interval=1.0):
     global _last_poll
     now = now or time.time()
@@ -356,13 +376,15 @@ def collect(now=None, min_interval=1.0):
         _last_poll = now
         prior = copy.deepcopy(_latest)
     result = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         # 'coder': the second Strata server (Qwen3.8 Coder for coding agents, :8089, started unloaded)
         # 'kv': the KV-streaming llama-server router (qwen3.8-27b, :8092)
+        # 'ink': the NInfer-all router (inkling-2-mini, :8093)
         futures = {k: pool.submit(fn) for k, fn in [
             ('webui', webui),
             ('desktop', desktop),
             ('kv', kv),
+            ('ink', ink),
             ('strata', strata),
             ('coder', lambda: strata(8089)),
         ]}
@@ -374,6 +396,7 @@ def collect(now=None, min_interval=1.0):
             except Exception:
                 result[key] = dict(old, online=False, last_attempt_at=int(now), error='Source unavailable')
     apply_kv_speed(result)
+    apply_ink_speed(result)
     apply_strata_speed(result, now)
     with _lock:
         _latest.clear()
@@ -637,7 +660,7 @@ MONITOR_REQUESTS = 12      # Basalt's own /metrics request list is 12 rows
 MONITOR_LOG_LINES = 120    # the log window kept for the panel
 MONITOR_REQUEST_HOURS = 24 # the request list and best rates of an engine with no monitor API of its own
 # engine id -> key in _latest, in the order the panel prefers when more than one could be described
-MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('strata', 'strata'), ('coder', 'coder'))
+MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('inkllama', 'ink'), ('strata', 'strata'), ('coder', 'coder'))
 _monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}
 # The engine's own Prometheus page (Basalt's monitor_port, 8081 in the sample): the expert totals and the time to
 # first byte, the two numbers the engine keeps as counters and histograms instead of a JSON block. Read at most
@@ -958,7 +981,7 @@ def monitor_engine(prior):
         st = prior.get(latest_key) or {}
         if not st.get('online'):
             continue
-        if key in ('llama', 'kvllama'):
+        if key in ('llama', 'kvllama', 'inkllama'):
             if any(m.get('state') == 'loaded' for m in (st.get('models') or []) if isinstance(m, dict)):
                 return key, st
         elif st.get('loaded') is True:
@@ -1026,6 +1049,7 @@ def engine_monitor(key, st, requests, queue):
         state, label = 'idle', 'Idle'
     window = (loaded or {}).get('context_tokens') or monitor_num(st.get('context_tokens'))
     return {'engine': key, 'host': {'llama': '192.168.0.12:8080', 'kvllama': '192.168.0.12:8092',
+                                    'inkllama': '192.168.0.12:8093',
                                     'strata': '192.168.0.12:8088', 'coder': '192.168.0.12:8089'}[key],
             'model': model, 'state': state, 'label': label, 'phase': None, 'load_percent': None, 'queued': 0,
             'gpu': {}, 'system': {}, 'experts': None,
@@ -1065,7 +1089,7 @@ def monitor_collect(now=None):
         if now >= _live_until or now - _monitor['at'] < MONITOR_INTERVAL:
             return
         prior = copy.deepcopy(_latest)
-    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'strata', 'coder'))
+    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'ink', 'strata', 'coder'))
     metrics, slots = None, []
     if reachable:
         # /health first (cheap, and it does not count as model activity, like the :8088 probe). Only when Basalt

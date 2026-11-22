@@ -314,7 +314,7 @@ class UnifiedPortTests(unittest.TestCase):
         FakePC.release.set()
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'strata', 'coder', 'basalt')}
+        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'inkllama', 'strata', 'coder', 'basalt')}
         self.port = self.broker.server_address[1]
         self.patches = [patch.object(g, 'strata_names', return_value=NAMES),
                         patch.object(g, 'llama_token', return_value='secret'),
@@ -450,6 +450,18 @@ class UnifiedPortTests(unittest.TestCase):
         sent = json.loads(g.llama_body(b'{"model":"gemma-4-26b-a4b","reasoning_effort":"off"}'))
         self.assertEqual(sent['reasoning_effort'], 'none')
         self.assertEqual(sent['chat_template_kwargs'], {'enable_thinking': False})
+
+    def test_inkllama_keeps_reasoning_effort_unchanged(self):
+        with patch.object(g, 'ensure'):
+            for effort in ('high', 'minimal', 'medium'):
+                c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+                payload = json.dumps({'model': 'inkling-2-mini', 'messages': [], 'reasoning_effort': effort}).encode()
+                c.request('POST', '/v1/chat/completions', body=payload,
+                          headers={'Content-Type': 'application/json'})
+                self.assertEqual(c.getresponse().status, 200)
+                sent = json.loads(FakePC.seen[-1][3])
+                self.assertEqual(sent['reasoning_effort'], effort)
+                self.assertNotIn('chat_template_kwargs', sent)
 
     def test_models_lists_every_engine(self):
         with patch.object(g.ai_monitor, 'fetch', return_value={'data': [{'id': 'qwen3.8-27b'}, {'id': 'gemma-4-26b-a4b'}]}):
