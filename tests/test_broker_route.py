@@ -45,10 +45,11 @@ class RouteTests(unittest.TestCase):
     def test_blank_model_name_falls_through_to_llama(self):
         self.assertEqual(gpu_broker.route(None, names={'strata': '', 'coder': ''}), 'llama')
 
-    def test_inkling_routes_to_inkllama(self):
-        names = {'strata': '', 'coder': '', 'basalt': ''}
-        self.assertEqual(gpu_broker.route('inkling-2-mini', names=names), 'inkllama')
-        self.assertEqual(gpu_broker.route('Inkling-2-Mini', names=names), 'inkllama')
+    def test_inkling_routes_to_basalt_inkling(self):
+        names = {'strata': '', 'coder': '', 'basalt': '', 'inkbasalt': ''}   # Basalt Inkling not answering: still by name
+        self.assertEqual(gpu_broker.route('inkling-2-mini', names=names), 'inkbasalt')
+        self.assertEqual(gpu_broker.route('Inkling-2-Mini', names=names), 'inkbasalt')
+        self.assertEqual(gpu_broker.route('inkling-2-mini', names=dict(names, inkbasalt='inkling-2-mini')), 'inkbasalt')
         self.assertEqual(gpu_broker.route('gemma-4-26b-a4b', names=names), 'llama')
 
     def test_qwen_27b_and_long_route_to_kvllama(self):

@@ -33,25 +33,26 @@ PORTS = {8080: 'llama', 8088: 'strata', 8089: 'coder', 8092: 'kvllama'}
 # The Strata-style servers (one model each, /health + /load + /unload; all but Flash start unloaded with --lazy). Only one
 # is ever loaded. 'basalt' (20 Nov 2026, opt-in): Basalt 0.5.0 serving the same ISTA Flash weights as model
 # 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has Strata's control API, so it is driven the same way.
-STRATA = {'strata': 8088, 'coder': 8089, 'basalt': 8090}
-# The llama.cpp-API routers (main :8080, KV-streaming :8092, Inkling :8093 on NInfer-all). Only one engine holds the
-# GPU at a time.
-LLAMA = {'llama': 8080, 'kvllama': 8092, 'inkllama': 8093}
+# 'inkbasalt' (25 Nov 2026, Ryan): Inkling 2 Mini on Basalt 0.5.7 (:8093, task Basalt-Inkling, 128k fp8 KV, lazy);
+# replaced NInfer-all ('inkllama', llama.cpp-API router on the same port). /mnt/share/ai/basalt-inkling-20261125/.
+STRATA = {'strata': 8088, 'coder': 8089, 'basalt': 8090, 'inkbasalt': 8093}
+# The llama.cpp-API routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
+LLAMA = {'llama': 8080, 'kvllama': 8092}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
 # 'qwen3.8-27b-long' name is an alias of 'qwen3.8-27b' (rewrite_kv_model).
 KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-heretic'}  # Cold Fusion retired 18 Nov 2026 (file kept on H:)
-# Models the Inkling router serves (21-22 Nov 2026): Inkling 2 Mini IQ4_XS on NInfer-all
-# (service llm-router-ink, C:\llm\models-inkling-ninfer.ini; effort medium by default, /mnt/share/ai/ninfer-20261122/REPORT.md).
+# Inkling 2 Mini's id (Basalt alias since 25 Nov 2026; effort medium by default in H:\Basalt\basalt-inkling-live.json).
+# Routed to Basalt by name even while that server is not answering (like 'basalt').
 INK_MODELS = {'inkling-2-mini'}
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
 UNIFIED_PORT = 8000
-_names = {'at': 0.0, 'strata': '', 'coder': '', 'basalt': ''}
+_names = {'at': 0.0, 'strata': '', 'coder': '', 'basalt': '', 'inkbasalt': ''}
 _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'inkllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0}
+_inflight = {'llama': 0, 'kvllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0, 'inkbasalt': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -361,13 +362,6 @@ def kvllama_busy():
         return False
 
 
-def inkllama_busy():
-    try:
-        return _llama_busy(f'http://{PC}:{LLAMA["inkllama"]}/v1/models', llama_token())
-    except Exception:
-        return False
-
-
 # Broker wake-on-request (12 Nov 2026): a sleeping gaming PC is woken by the first generation request itself, so
 # Ryan can leave it asleep overnight and still ask a model. Only generate/load requests wake; status reads never do.
 WAKE_TIMEOUT = 90  # the whole budget: PC coming up plus the requested engine answering its health URL
@@ -513,7 +507,6 @@ def _switch(engine):
     for other, busy_fn, unload_fn in (
         ('llama', lambda: llama_busy(), lambda: ai_monitor.unload_llama()),
         ('kvllama', lambda: kvllama_busy(), lambda: ai_monitor.unload_kvllama()),
-        ('inkllama', lambda: inkllama_busy(), lambda: ai_monitor.unload_inkllama()),
     ):
         if other != engine and busy_fn():
             log(f'{engine} request: unloading {other}-server models')
@@ -553,7 +546,7 @@ def route(model, names=None):
     answers unknown ones itself."""
     m = (model or '').strip().lower()
     names = strata_names() if names is None else names
-    for engine in ('coder', 'strata', 'basalt'):
+    for engine in ('coder', 'strata', 'basalt', 'inkbasalt'):
         if names.get(engine) and m == names[engine].lower():
             return engine
     if 'basalt' in m:  # the opt-in Basalt Flash (only by its own name: Flash-Next names stay on Strata)
@@ -563,7 +556,7 @@ def route(model, names=None):
     if m in KV_MODELS:
         return 'kvllama'
     if m in INK_MODELS:
-        return 'inkllama'
+        return 'inkbasalt'
     return 'llama'
 
 
@@ -775,8 +768,7 @@ def _llama_models(port, label):
 def all_models():
     """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the Strata-style servers' models."""
     data, seen = [], set()
-    for m in (_llama_models(LLAMA['kvllama'], 'kvllama-server') + _llama_models(LLAMA['inkllama'], 'inkllama-server')
-              + _llama_models(LLAMA['llama'], 'llama-server')):
+    for m in _llama_models(LLAMA['kvllama'], 'kvllama-server') + _llama_models(LLAMA['llama'], 'llama-server'):
         if m['id'] not in seen:
             seen.add(m['id'])
             data.append(m)
@@ -892,8 +884,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 log(f'loop guard: {ai_history.model_of(body)} repeated one tool step {run} times; note added')
         if generate and engine == 'kvllama':
             body = rewrite_kv_model(body)
-        # Inkling runs on NInfer-all, whose template supports all effort levels (none/minimal/low/medium/high/xhigh)
-        # natively; llama_body() is for llama-server / Qwen 27B (which maps high->xhigh and minimal->low).
+        # Inkling (Basalt) takes every effort level natively (none/minimal/low/medium/high/xhigh/max) and still thinks
+        # briefly at none, so its body passes unchanged; llama_body() is for llama-server / Qwen 27B.
         if generate and engine in ('llama', 'kvllama'):
             body = llama_body(body)
         if generate and engine in ALWAYS_THINK_ENGINES:

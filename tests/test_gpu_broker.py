@@ -219,19 +219,17 @@ class EnsureTests(unittest.TestCase):
         d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
         p = patch.object(g.ai_monitor, 'GPU_LOCK', __import__('pathlib').Path(d.name) / 'gpu.lock'); p.start(); self.addCleanup(p.stop)
 
-    def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False, inkllama_busy=False):
+    def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False):
         """loaded: which Strata engines are loaded, e.g. {'strata': True}; returns the calls made, in order."""
         calls = []
-        state = {'strata': False, 'coder': False, 'basalt': False, **loaded}
+        state = {'strata': False, 'coder': False, 'basalt': False, 'inkbasalt': False, **loaded}
         with patch.object(g, 'strata_loaded', side_effect=lambda e='strata': state[e]), \
              patch.object(g, 'llama_busy', return_value=llama_busy), \
              patch.object(g, 'kvllama_busy', return_value=kvllama_busy), \
-             patch.object(g, 'inkllama_busy', return_value=inkllama_busy), \
              patch.object(g, 'game_running', return_value=game), \
              patch.object(g.ai_monitor, 'strata_post', side_effect=lambda p, port=8088: calls.append(f'{p}:{port}')), \
              patch.object(g.ai_monitor, 'unload_llama', side_effect=lambda: calls.append('unload-llama')), \
              patch.object(g.ai_monitor, 'unload_kvllama', side_effect=lambda: calls.append('unload-kvllama')), \
-             patch.object(g.ai_monitor, 'unload_inkllama', side_effect=lambda: calls.append('unload-inkllama')), \
              patch.object(g.ai_monitor, 'wait_strata', return_value=wait):
             g.ensure(engine)
         return calls
@@ -259,12 +257,15 @@ class EnsureTests(unittest.TestCase):
         self.assertEqual(self.run_ensure('strata', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8088'])
         self.assertEqual(self.run_ensure('coder', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8089'])
 
-    def test_inkllama_swaps_with_every_other_engine(self):
-        self.assertEqual(self.run_ensure('inkllama', {}, True, kvllama_busy=True), ['unload-llama', 'unload-kvllama'])
-        self.assertEqual(self.run_ensure('inkllama', {'basalt': True}, False), ['/unload:8090'])
-        self.assertEqual(self.run_ensure('inkllama', {}, False, inkllama_busy=True), [])
-        self.assertEqual(self.run_ensure('kvllama', {}, False, inkllama_busy=True), ['unload-inkllama'])
-        self.assertEqual(self.run_ensure('strata', {}, False, inkllama_busy=True), ['unload-inkllama', '/load:8088'])
+    def test_basalt_inkling_swaps_with_every_other_engine(self):
+        # 25 Nov 2026: Inkling on Basalt (:8093) is a Strata-style server: loaded with /load, freed with /unload.
+        self.assertEqual(self.run_ensure('inkbasalt', {}, True, kvllama_busy=True), ['unload-llama', 'unload-kvllama', '/load:8093'])
+        self.assertEqual(self.run_ensure('inkbasalt', {'basalt': True}, False), ['/unload:8090', '/load:8093'])
+        self.assertEqual(self.run_ensure('inkbasalt', {'inkbasalt': True}, False), [])
+        self.assertEqual(self.run_ensure('kvllama', {'inkbasalt': True}, False), ['/unload:8093'])
+        self.assertEqual(self.run_ensure('strata', {'inkbasalt': True}, False), ['/unload:8093', '/load:8088'])
+        with self.assertRaises(g.GamePaused):
+            self.run_ensure('inkbasalt', {}, False, game=True)
 
     def test_strata_request_frees_llama_then_loads_strata(self):
         self.assertEqual(self.run_ensure('strata', {}, True), ['unload-llama', '/load:8088'])
@@ -314,7 +315,7 @@ class UnifiedPortTests(unittest.TestCase):
         FakePC.release.set()
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'inkllama', 'strata', 'coder', 'basalt')}
+        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'strata', 'coder', 'basalt', 'inkbasalt')}
         self.port = self.broker.server_address[1]
         self.patches = [patch.object(g, 'strata_names', return_value=NAMES),
                         patch.object(g, 'llama_token', return_value='secret'),
@@ -451,9 +452,9 @@ class UnifiedPortTests(unittest.TestCase):
         self.assertEqual(sent['reasoning_effort'], 'none')
         self.assertEqual(sent['chat_template_kwargs'], {'enable_thinking': False})
 
-    def test_inkllama_keeps_reasoning_effort_unchanged(self):
+    def test_basalt_inkling_keeps_reasoning_effort_unchanged(self):
         with patch.object(g, 'ensure'):
-            for effort in ('high', 'minimal', 'medium'):
+            for effort in ('high', 'minimal', 'medium', 'none'):
                 c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
                 payload = json.dumps({'model': 'inkling-2-mini', 'messages': [], 'reasoning_effort': effort}).encode()
                 c.request('POST', '/v1/chat/completions', body=payload,
@@ -539,7 +540,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done.wait(1.5))   # still waiting: the coder reply is streaming
         g.release('coder')
         self.assertTrue(done.wait(5))
-        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'inkllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0})
+        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0, 'inkbasalt': 0})
         g.release('llama')
         g.ensure('kvllama', hold=True)
         done2 = threading.Event()
@@ -548,7 +549,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done2.wait(0.3))
         g.release('kvllama')
         self.assertTrue(done2.wait(5))
-        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'inkllama': 0, 'strata': 1, 'coder': 0, 'basalt': 0})
+        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'strata': 1, 'coder': 0, 'basalt': 0, 'inkbasalt': 0})
 
     def test_same_engine_requests_do_not_wait(self):
         g.ensure('coder', hold=True)
