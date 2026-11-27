@@ -345,7 +345,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
     {live&&!loaded.length&&<p className="ai-task__note">No model is loaded. Choosing one in Open WebUI loads it (about 30 s).</p>}
     {!live&&<p className="ai-task__note ai-offline" role="status"><strong>{pcStatus}.</strong>{anyEngine?' The gaming PC is on; only its desktop model server is stopped, so the other engines keep working.':' It may be off, asleep, or its model server stopped. Wake it to chat;'} Status checks resume automatically.</p>}
     {live&&others.length>0&&<details className="ai-others"><summary>Other models <span className="count">{others.length}</span><Icon name="down" size={20} className="ai-others__chevron"/></summary><div className="ai-model-list">{others.map(modelRow)}</div><p className="source-note">One desktop model loads at a time. Opening a chat with another model switches to it (Strata takes about 2 minutes).</p></details>}
-    <div className="ai-task__actions">{!live&&anyEngine?null:power}<button className={'m3-btn m3-btn--tonal m3-state secondary-button ai-pause-toggle'+(paused?' is-paused':'')} onClick={togglePause} disabled={pausing||!queue} title={paused?'Resume Local AI':'Free the GPU for gaming'}>{paused?'Resume AI':'Pause AI · Free VRAM'}</button><span className="ai-task__links"><a className="m3-btn m3-btn--text m3-state text-button ai-launch" href={serviceUrl('openwebui')||'https://ai.lan'} target="_blank" rel="noreferrer">Open WebUI <Icon name="external" size={16}/></a></span></div>
+    <div className="ai-task__actions">{!live&&anyEngine?null:power}<button className={'m3-btn m3-btn--tonal m3-state secondary-button ai-pause-toggle'+(paused?' is-paused':'')} onClick={togglePause} disabled={pausing||!queue||(!pcOnline&&!paused)} title={paused?'Resume Local AI':!pcOnline?'The gaming PC is offline':'Free the GPU for gaming'}>{paused?'Resume AI':'Pause AI · Free VRAM'}</button><span className="ai-task__links"><a className="m3-btn m3-btn--text m3-state text-button ai-launch" href={serviceUrl('openwebui')||'https://ai.lan'} target="_blank" rel="noreferrer">Open WebUI <Icon name="external" size={16}/></a></span></div>
     {(paused||gamePaused)&&<div className={'ai-pause-banner'+(paused?' is-manual':'')} role="status">{paused?<><Icon name="savings" size={22}/><div><strong>Paused for gaming from the dashboard.</strong><p>Models are unloaded from the RTX 5070 Ti and incoming pi, Pocket and Open WebUI requests are held.{valid(pauseSince)?` Paused ${new Date(pauseSince*1000).toLocaleTimeString()}.`:''} Resume when you're done.</p></div></>:<><Icon name="sports_esports" size={22}/><div><strong>A game is running on the gaming PC.</strong><p>game-watch paused the model server, so the GPU is free for the game. It comes back when the game closes.</p></div></>}</div>}
     <SourceNote source={web}/>
    </article>
@@ -689,8 +689,7 @@ function EngineMonitorPanel({m}){
  return <section className={'emon'+(more?'':' emon--compact')}><div className="section-heading"><div><h2>Engine monitor</h2>
    <p>{[m.model,m.host&&`on ${m.host}`,m.version&&`engine ${m.version}`].filter(Boolean).join(' · ')||'No model loaded on the GPU'}</p></div>
   <Badge state={emonBadge(m.state)} label={emonLabel(m)}/></div>
-  <div className="emon-grid">
-   <div className="emon-side"><EmGpuCard gpu={m.gpu}/><EmSystemCard sys={m.system}/><EmExpertsCard ex={m.experts}/></div>
+  <div className={'emon-grid'+((!m.gpu&&!m.system)?' emon-grid--no-side':'')}>{(!m.gpu&&!m.system)?null:<div className="emon-side"><EmGpuCard gpu={m.gpu}/><EmSystemCard sys={m.system}/><EmExpertsCard ex={m.experts}/></div>}
    <EmSpeedCard sp={m.speed} busy={m.state==='generating'||m.state==='reading'}/>
    <EmMainCard m={m}/>
    <EmLogsCard m={m}/>

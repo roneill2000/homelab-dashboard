@@ -867,6 +867,10 @@ h1{font-size:36px}
  .emon-hero>div+div{border-left:0;border-top:1px solid var(--md-sys-color-outline-variant)}
  .emon-logs{max-height:260px}
  .emon-hero strong{font-size:34px}}
+/* Audit #2 B7: with the PC asleep there is no gpu/system/experts data - drop the side column instead of
+   leaving a 320 px empty track (grid tracks stay reserved even with no children in their area). */
+.emon-grid--no-side{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);grid-template-areas:"hero hero" "main logs"}
+@media (max-width:760px){.emon-grid--no-side{grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "main" "logs"}}
 .gpu-memory{margin:24px 0 30px}
 .gpu-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:24px 0}
 .gpu-section .section-heading{flex-wrap:wrap;gap:12px}

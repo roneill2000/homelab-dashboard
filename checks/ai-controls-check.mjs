@@ -23,6 +23,8 @@ try{
   await p.route('**/api/ai/queue',r=>r.fulfill({json:queue}));
   await p.route('**/api/ai/live',r=>r.fulfill({json:live}));
   await p.route('**/api/agents',r=>r.fulfill({json:agents}));
+  // Pause AI is gated on the PC being online (audit #2 B7); pin the fixture to an online PC so the control is live.
+  await p.route('**/api/storage**',async r=>{try{const res=await fetch(r.request().url(),{cache:'no-store'});const j=await res.json();j.ai={...(j.ai||{}),pc:{online:true},desktop:{online:true,last_success_at:now}};return r.fulfill({json:j})}catch{return r.continue()}});
   // Playwright matches the last-registered route first: the generic aborts come before the specific
   // action routes so the fixtures win, and every other POST still dies on the generic abort.
   await p.route('**/api/action/**',r=>r.abort());await p.route('**/api/qwen',r=>r.request().method()==='POST'?r.abort():r.continue());
@@ -131,6 +133,7 @@ try{
   await p.route('**/api/ai/queue',r=>r.fulfill({json:{...queue,manual_paused:true,manual_pause_since:now-60}}));
   await p.route('**/api/ai/live',r=>r.fulfill({json:live}));
   await p.route('**/api/agents',r=>r.fulfill({json:agents}));
+  await p.route('**/api/storage**',async r=>{try{const res=await fetch(r.request().url(),{cache:'no-store'});const j=await res.json();j.ai={...(j.ai||{}),pc:{online:true},desktop:{online:true,last_success_at:now}};return r.fulfill({json:j})}catch{return r.continue()}});
   await p.route('**/api/action/**',r=>r.abort());await p.route('**/api/qwen',r=>r.request().method()==='POST'?r.abort():r.continue());
   await p.goto(base+'#/ai');
   await expect(p.locator('.ai-pause-banner.is-manual')).toBeVisible();
