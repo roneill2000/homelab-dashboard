@@ -301,7 +301,7 @@ function PcPowerControl({pc,ask,notify,compact=false}){
   <span className={'pc-dot '+(online?'on':known?'off':'unknown')}/><span className="pc-label"><strong>Gaming PC</strong><small>{online?'Online':known?'Offline or asleep':'Checking…'}</small></span>
   {online?<button className="m3-btn m3-btn--tonal m3-state secondary-button" onClick={askSleep}><Icon name="moon" size={16}/>Sleep PC</button>
    :<button className="m3-btn m3-btn--tonal m3-state secondary-button" disabled={sending||!known} onClick={wake}><Icon name="power_settings_new" size={16}/>{sending?'Sending…':'Wake PC'}</button>}</div>}
-function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
+function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,refreshQueue}){
  // Gaming-mode pause + GPU-lease release (SPEC 2026-11-19 Parts 2 & 1): both act through the dashboard's action
  // guard and always open a confirm dialog first. The pause state rides the /api/ai/queue poll (manual_paused /
  // manual_pause_since / game_paused from the broker's lease snapshot), so it needs no extra route.
@@ -343,7 +343,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
     {loaded.map(m=><div className="ai-model is-featured" key={m.id}><div className="ai-model-title"><div><span className="ai-featured__badge">Loaded now</span><h3>{PC_MODEL_NAMES[m.id]||m.id}</h3>{modelProfiles[m.id]&&<p className="ai-role">{modelProfiles[m.id].role}</p>}<p className="ai-facts">{facts(m)}</p></div></div>
      {canChat(m)?<a className="m3-btn m3-btn--filled m3-state" href={chat(m.id)} target="_blank" rel="noreferrer" onClick={()=>window.dispatchEvent(new Event('homelab-ai-action'))}>Open chat <Icon name="external" size={18}/></a>:<button className="m3-btn m3-btn--filled m3-state" disabled>Web UI unavailable</button>}</div>)}
     {live&&!loaded.length&&<p className="ai-task__note">No model is loaded. Choosing one in Open WebUI loads it (about 30 s).</p>}
-    {!live&&<p className="ai-task__note ai-offline" role="status"><strong>{pcStatus}.</strong>{anyEngine?' The gaming PC is on; only its desktop model server is stopped, so the other engines keep working.':' It may be off, asleep, or its model server stopped. Wake it to chat;'} Status checks resume automatically.</p>}
+    {!live&&<p className="ai-task__note ai-offline" role="status"><strong>{pcStatus}.</strong>{anyEngine?' The gaming PC is on; only its desktop model server is stopped, so the other engines keep working.':' It may be off, asleep, or its model server stopped. Wake it to chat;'} Status checks resume automatically.</p>}{!live&&liveErr&&<p className="source-note warning" role="status">Live readings (tokens/s) are unavailable: the dashboard could not reach the engine poll.</p>}
     {live&&others.length>0&&<details className="ai-others"><summary>Other models <span className="count">{others.length}</span><Icon name="down" size={20} className="ai-others__chevron"/></summary><div className="ai-model-list">{others.map(modelRow)}</div><p className="source-note">One desktop model loads at a time. Opening a chat with another model switches to it (Strata takes about 2 minutes).</p></details>}
     <div className="ai-task__actions">{!live&&anyEngine?null:power}<button className={'m3-btn m3-btn--tonal m3-state secondary-button ai-pause-toggle'+(paused?' is-paused':'')} onClick={togglePause} disabled={pausing||!queue||(!pcOnline&&!paused)} title={paused?'Resume Local AI':!pcOnline?'The gaming PC is offline':'Free the GPU for gaming'}>{paused?'Resume AI':'Pause AI · Free VRAM'}</button><span className="ai-task__links"><a className="m3-btn m3-btn--text m3-state text-button ai-launch" href={serviceUrl('openwebui')||'https://ai.lan'} target="_blank" rel="noreferrer">Open WebUI <Icon name="external" size={16}/></a></span></div>
     {(paused||gamePaused)&&<div className={'ai-pause-banner'+(paused?' is-manual':'')} role="status">{paused?<><Icon name="savings" size={22}/><div><strong>Paused for gaming from the dashboard.</strong><p>Models are unloaded from the RTX 5070 Ti and incoming pi, Pocket and Open WebUI requests are held.{valid(pauseSince)?` Paused ${new Date(pauseSince*1000).toLocaleTimeString()}.`:''} Resume when you're done.</p></div></>:<><Icon name="sports_esports" size={22}/><div><strong>A game is running on the gaming PC.</strong><p>game-watch paused the model server, so the GPU is free for the game. It comes back when the game closes.</p></div></>}</div>}
@@ -353,7 +353,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
   </div>
   {!pcOnline&&items.length>0&&<details className="ai-history"><summary><Icon name="schedule" size={20}/>Recorded benchmarks · {items.length} {items.length===1?'model':'models'} <span className="ai-history__hint">from the last time the PC was online</span><Icon name="down" size={20} className="ai-history__chevron"/></summary><div className="ai-model-list">{items.map(modelRow)}</div></details>}
   {!items.length&&<div className="m3-card panel ai-empty">{live?'No models reported.':'Waiting for model status.'}</div>}
-  {queue&&(()=>{const people=[queue.holder,...(queue.queue||[])].filter(Boolean);const shared=c=>people.filter(x=>x.client===c).length>1;const who=x=>{const n=queueClients[x?.client]||x?.client||"a session";return shared(x?.client)&&x?.session?`${n} · …${String(x.session).slice(-4)}`:n};const h=queue.holder,waiting=queue.enabled?(queue.queue||[]):[];const turnLeft=h&&waiting.length&&valid(h.hold_s)?Math.max(0,queueTurnS-h.hold_s):null;return <div className="m3-card panel ai-queue" role="status"><h3>GPU session queue</h3>{!queue.enabled?<p className="ai-queue__line">Queue off: requests run as they arrive.</p>:h?<><p className="ai-queue__label">Using the GPU now</p><p className="ai-queue__line"><span className="ai-queue__chip"><Icon name="bolt" size={18}/>{who(h)}</span><span>{h.state==="working"?"working":h.state==="waiting"?"waiting on you":`idle ${dur(h.idle_s)}`}{valid(h.hold_s)?` · has had the GPU ${dur(h.hold_s)}`:""}</span></p><div className="ai-queue__release"><button className={'m3-btn m3-btn--tonal m3-state secondary-button'+(h.state==='working'?' ai-queue__force':'')} disabled={releasing} onClick={()=>askRelease(h)}>{h.state==='working'?'Force release':'Release lease'}</button><p className="source-note" style={{margin:0}}>{h.state==='working'?'It is mid-turn, so releasing interrupts it.':'Lets the next waiting session start now.'}</p></div></>:<p className="ai-queue__line">No session holds the GPU right now.</p>}{waiting.length?<><p className="ai-queue__label">Waiting</p><ol className="ai-queue__list" aria-label="Waiting sessions">{waiting.map(q=><li key={q.position}>{who(q)} · waiting {dur(q.age_s)}</li>)}</ol>{turnLeft!==null&&<p className="source-note">Next turn within about {dur(turnLeft)} (each session gets up to {dur(queueTurnS)} while others wait).</p>}</>:(queue.enabled?<p className="source-note">No one waiting in line.</p>:null)}</div>})()}
+  {queue&&(()=>{const people=[queue.holder,...(queue.queue||[])].filter(Boolean);const shared=c=>people.filter(x=>x.client===c).length>1;const who=x=>{const n=queueClients[x?.client]||x?.client||"a session";return shared(x?.client)&&x?.session?`${n} · …${String(x.session).slice(-4)}`:n};const h=queue.holder,waiting=queue.enabled?(queue.queue||[]):[];const turnLeft=h&&waiting.length&&valid(h.hold_s)?Math.max(0,queueTurnS-h.hold_s):null;return <div className="m3-card panel ai-queue" role="status"><h3>GPU session queue</h3>{!queue.enabled?<p className="ai-queue__line">Queue off: requests run as they arrive.</p>:h?<><p className="ai-queue__label">Using the GPU now</p><p className="ai-queue__line"><span className="ai-queue__chip"><Icon name="bolt" size={18}/>{who(h)}</span><span>{h.state==="working"?"working":h.state==="waiting"?"waiting on you":`idle ${dur(h.idle_s)}`}{valid(h.hold_s)?` · has had the GPU ${dur(h.hold_s)}`:""}</span></p><div className="ai-queue__release"><button className={'m3-btn m3-btn--tonal m3-state secondary-button'+(h.state==='working'?' ai-queue__force':'')} disabled={releasing} onClick={()=>askRelease(h)}>{h.state==='working'?'Force release':'Release lease'}</button><p className="source-note" style={{margin:0}}>{h.state==='working'?'It is mid-turn, so releasing interrupts it.':'Lets the next waiting session start now.'}</p></div></>:<p className="ai-queue__line">No session holds the GPU right now.</p>}{waiting.length?<><p className="ai-queue__label">Waiting</p><ol className="ai-queue__list" aria-label="Waiting sessions">{waiting.map(q=><li key={q.position}>{who(q)} · waiting {dur(q.age_s)}</li>)}</ol>{turnLeft!==null&&<p className="source-note">Next turn within about {dur(turnLeft)} (each session gets up to {dur(queueTurnS)} while others wait).</p>}</>:(queue.enabled?<p className="source-note">No one waiting in line.</p>:null)}</div>})()}{!queue&&queueErr&&<p className="source-note warning" role="status">GPU session queue: the probe could not be reached. It retries on its own.</p>}
   <details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Connection details</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Model status: 192.168.0.12:8080 · llama.cpp · {live?'Online':'Unavailable'}; 192.168.0.12:8092 · llama.cpp KV streaming (27B) · {kvLive?'Online':'Unavailable'}; 192.168.0.12:8093 · NInfer-all (Inkling 2 Mini) · {inkLive?'Online':'Unavailable'}; Strata 192.168.0.12:8088 · {strataLive?'Online':'Unavailable'}; Strata Coder 192.168.0.12:8089 · {coderLive?'Online':'Unavailable'}. Chats go through the GPU broker (192.168.0.2), which gives the GPU to whichever engine is asked for. {pc.last_success_at?`Last read ${new Date(pc.last_success_at*1000).toLocaleTimeString()}.`:''} Context values show server settings. Live speeds are a rolling 5-second average during generation; recorded speeds are earlier benchmarks. Ask about the homelab runs Nemotron Bolt E4B on the Unraid A310 (loads in ~10 s), separately from the gaming PC.</p><SourceNote source={pc}/></div></details>
  </section>
 }
@@ -1464,7 +1464,7 @@ function App(){
  // fast (live tokens/s) while it is open; everywhere else the endpoint stays quiet so the model can reach
  // llama.cpp's idle sleep (fast /slots polling kept it loaded for hours). AbortController + in-flight guard.
  useEffect(()=>{
-  if(view!=='ai'||tab==='history'){setAiLive(null);return}
+  if(view!=='ai'||tab==='history'){setAiLive(null);setAiLiveErr(false);return}
   let alive=true,controller,inflight=false,timer=null;
   function schedule(){
    clearTimeout(timer);if(!alive)return;
@@ -1474,8 +1474,8 @@ function App(){
   async function get(){
    if(inflight)return;
    inflight=true;controller=new AbortController();const t=setTimeout(()=>controller.abort(),15000);
-   try{const r=await fetch('/api/ai/live',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();if(alive)setAiLive(await r.json())}
-   catch{if(alive&&!(controller.signal.aborted&&document.hidden))setAiLive(null)}
+   try{const r=await fetch('/api/ai/live',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();if(alive){setAiLive(await r.json());setAiLiveErr(false)}}
+   catch{if(alive&&!(controller.signal.aborted&&document.hidden)){setAiLive(null);setAiLiveErr(true)}}
    finally{clearTimeout(t);inflight=false;schedule()}
   }
   fastGetters.current.add(get);
@@ -1499,7 +1499,7 @@ function App(){
    if(inflight)return;
    inflight=true;controller=new AbortController();const t=setTimeout(()=>controller.abort(),15000);
    try{const r=await fetch('/api/ai/monitor',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const d=await r.json();emonCache.data=d;emonCache.at=Date.now();if(alive)setEmon(d)}
-   catch{if(alive&&!(controller.signal.aborted&&document.hidden))setEmon(null)}
+   catch{if(alive&&!(controller.signal.aborted&&document.hidden))setEmon(emonCache.data||{error:'The engine monitor probe could not be reached. It retries on its own; check the probe below if this lasts.'})}
    finally{clearTimeout(t);inflight=false;schedule()}
   }
   fastGetters.current.add(get);
@@ -1509,13 +1509,13 @@ function App(){
  },[view,tab]);
  // /api/ai/queue (Spec C, Part D): Local AI Live tab only - the GPUs tab doesn't render the queue card.
  useEffect(()=>{
-  if(!(view==='ai'&&(tab||'live')==='live')){setAiQueue(null);return}
+  if(!(view==='ai'&&(tab||'live')==='live')){setAiQueue(null);setAiQueueErr(false);return}
   let alive=true,controller,inflight=false;
   async function get(){
    if(inflight)return;
    inflight=true;controller=new AbortController();const t=setTimeout(()=>controller.abort(),15000);
-   try{const r=await fetch('/api/ai/queue',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();if(alive)setAiQueue(await r.json())}
-   catch{if(alive&&!(controller.signal.aborted&&document.hidden))setAiQueue(null)}
+   try{const r=await fetch('/api/ai/queue',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();if(alive){setAiQueue(await r.json());setAiQueueErr(false)}}
+   catch{if(alive&&!(controller.signal.aborted&&document.hidden)){setAiQueue(null);setAiQueueErr(true)}}
    finally{clearTimeout(t);inflight=false}
   }
   aiQueueGet.current=get;
@@ -1530,7 +1530,7 @@ function App(){
  const fastUntilRef=useRef(0),aiGeneratingRef=useRef(false),queueHolderRef=useRef(false),fastGetters=useRef(new Set());
  const triggerFast=()=>{fastUntilRef.current=Date.now()+15000;for(const g of [...fastGetters.current]){try{g()}catch{}}};
  useEffect(()=>{const on=()=>triggerFast();window.addEventListener('homelab-ai-action',on);return()=>window.removeEventListener('homelab-ai-action',on)},[]);
- const [aiLive,setAiLive]=useState(null),[emon,setEmon]=useState(null),[aiQueue,setAiQueue]=useState(null),aiQueueGet=useRef(null),[upd,setUpd]=useState(null),[updData,setUpdData]=useState(null),[updErr,setUpdErr]=useState(false),[fleet,setFleet]=useState(()=>{try{return JSON.parse(localStorage.getItem('homelab.fleet.v1'))}catch{return null}}),[fleetError,setFleetError]=useState(false);
+ const [aiLive,setAiLive]=useState(null),[aiLiveErr,setAiLiveErr]=useState(false),[emon,setEmon]=useState(null),[aiQueue,setAiQueue]=useState(null),[aiQueueErr,setAiQueueErr]=useState(false),aiQueueGet=useRef(null),[upd,setUpd]=useState(null),[updData,setUpdData]=useState(null),[updErr,setUpdErr]=useState(false),[fleet,setFleet]=useState(()=>{try{return JSON.parse(localStorage.getItem('homelab.fleet.v1'))}catch{return null}}),[fleetError,setFleetError]=useState(false);
  // Fleet and backup state: the last copy shows at once (this browser's, then the server's cache), so the Overview
  // never reads green just because the ~8 s Proxmox probe hasn't answered. An old server copy triggers a quick re-ask.
  useEffect(()=>{let alive=true,again,inflight=false;async function get(){if(inflight)return;inflight=true;const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),20000);try{const r=await fetch('/api/fleet',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const d=await r.json();if(alive){setFleet(d);setFleetError(false);try{localStorage.setItem('homelab.fleet.v1',JSON.stringify(d))}catch{}
@@ -1832,7 +1832,7 @@ function App(){
  </>}
  {view==='ai'&&<><PageTabs label="Local AI sections" tabs={aiTabs} active={tab||'live'} onSelect={t=>navigate('ai',null,{tab:t})}/>
   <EngineMonitorPanel m={emon}/>
-  {(tab||'live')==='live'&&<LocalAI ai={storage?.ai} gpu={storage?.gpu} live={aiLive} queue={aiQueue} power={power} ask={setDialog} notify={notify} refreshQueue={()=>aiQueueGet.current?.()}/>}
+  {(tab||'live')==='live'&&<LocalAI ai={storage?.ai} gpu={storage?.gpu} live={aiLive} liveErr={aiLiveErr} queue={aiQueue} queueErr={aiQueueErr} power={power} ask={setDialog} notify={notify} refreshQueue={()=>aiQueueGet.current?.()}/>}
   {tab==='gpus'&&<><PcGpuPanel live={aiLive} history={storage?.pc_gpu} ranges={ranges}/><GpuPanel gpu={storage?.gpu} ranges={ranges}/></>}
   {tab==='history'&&<AiHistoryPanel history={storage?.ai_history}/>}
 
@@ -1993,15 +1993,15 @@ function groupFinished(rows){
  });
 }
 function DownloadsPanel({notify=()=>{}}){
- const [text,setText]=useState(''),[kind,setKind]=useState('torrent'),[results,setResults]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[sent,setSent]=useState({}),[shown,setShown]=useState(15),[debrid,setDebrid]=useState(null),[stopping,setStopping]=useState(null),[grabs,setGrabs]=useState(null),[features,setFeatures]=useState([]),[plan,setPlan]=useState(null),[kindPick,setKindPick]=useState(null),[sortBy,setSortBy]=useState(()=>{try{const v=localStorage.getItem('dlSort');return ['size','popular','new'].includes(v)?v:'size'}catch{return 'size'}}),[only,setOnly]=useState(()=>{try{const v=JSON.parse(localStorage.getItem('dlOnly')||'[]');return Array.isArray(v)?v.filter(t=>typeof t==='string'):[]}catch{return []}});
+ const [text,setText]=useState(''),[kind,setKind]=useState('torrent'),[results,setResults]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[sent,setSent]=useState({}),[shown,setShown]=useState(15),[debrid,setDebrid]=useState(null),[stopping,setStopping]=useState(null),[grabs,setGrabs]=useState(null),[srcErr,setSrcErr]=useState({sab:false,debrid:false}),[features,setFeatures]=useState([]),[plan,setPlan]=useState(null),[kindPick,setKindPick]=useState(null),[sortBy,setSortBy]=useState(()=>{try{const v=localStorage.getItem('dlSort');return ['size','popular','new'].includes(v)?v:'size'}catch{return 'size'}}),[only,setOnly]=useState(()=>{try{const v=JSON.parse(localStorage.getItem('dlOnly')||'[]');return Array.isArray(v)?v.filter(t=>typeof t==='string'):[]}catch{return []}});
  const isUrl=/^https?:\/\/\S+$/i.test(text.trim());
  const poll=useRef(null),seq=useRef(0),ctl=useRef(null);
  // Search grabs land in RdtClient (Prowlarr sends them there), so poll its list: without it a Debrid-tab
  // Get is a black hole - Real-Debrid accepts the torrent and can also refuse it ("Infringing file") with no way to see either.
  const gTimer=useRef(null),gRefresh=useRef(null);
  useEffect(()=>{let alive=true,inflight=false;async function get(){if(inflight)return;inflight=true;try{const r=await fetch('/api/downloads',{cache:'no-store',signal:AbortSignal.timeout(15000)});let d;try{d=await r.json()}catch{d=null}
-   const rows=r.ok&&Array.isArray(d?.items)?d.items.filter(t=>t.category==='prowlarr'):null;if(alive&&rows)setGrabs(rows);schedule(rows?.some(t=>(t.progress??1)<1&&!t.error)?6000:20000)}
-  catch{schedule(20000)}finally{inflight=false}}
+   const rows=r.ok&&Array.isArray(d?.items)?d.items.filter(t=>t.category==='prowlarr'):null;if(alive){if(rows)setGrabs(rows);setSrcErr(s=>({...s,sab:!rows}))}schedule(rows?.some(t=>(t.progress??1)<1&&!t.error)?6000:20000)}
+  catch{if(alive)setSrcErr(s=>({...s,sab:true}));schedule(20000)}finally{inflight=false}}
  // Paused while the tab is hidden (Spec C, Part D); the visibilitychange listener refreshes on return.
  function schedule(ms){clearTimeout(gTimer.current);if(alive&&!document.hidden)gTimer.current=setTimeout(get,ms)}
  const gVis=()=>{if(!document.hidden)gRefresh.current()};document.addEventListener('visibilitychange',gVis);
@@ -2018,8 +2018,8 @@ function DownloadsPanel({notify=()=>{}}){
   const v=Math.min(cap,Math.max(est,shownBytes.current[d.name]||0));shownBytes.current[d.name]=v;return v};
  const leftText=(d,b)=>{if(!(d.speed>0)||!(d.total_bytes>0))return d.eta?etaText(d.eta):null;const s=Math.max(0,(d.total_bytes-b)/d.speed);return etaText(`${Math.floor(s/3600)}h${Math.floor(s%3600/60)}m${Math.round(s%60)}s`)};
  useEffect(()=>{let alive=true,inflight=false;async function get(){if(inflight)return;inflight=true;try{const r=await fetch('/api/debrid',{cache:'no-store',signal:AbortSignal.timeout(15000)});let d;try{d=await r.json()}catch{d=null}
-   const rows=r.ok&&Array.isArray(d?.downloads)?d.downloads:null;if(alive&&rows){dGot.current=Date.now();setDebrid(rows)}if(alive&&Array.isArray(d?.features))setFeatures(d.features);schedule(rows?.some(x=>x.state==='downloading'||x.state==='preparing')?3000:15000)}
-  catch{schedule(15000)}finally{inflight=false}}
+   const rows=r.ok&&Array.isArray(d?.downloads)?d.downloads:null;if(alive){if(rows){dGot.current=Date.now();setDebrid(rows)}setSrcErr(s=>({...s,debrid:!rows}))}if(alive&&Array.isArray(d?.features))setFeatures(d.features);schedule(rows?.some(x=>x.state==='downloading'||x.state==='preparing')?3000:15000)}
+  catch{if(alive)setSrcErr(s=>({...s,debrid:true}));schedule(15000)}finally{inflight=false}}
  // Paused while the tab is hidden (Spec C, Part D); the visibilitychange listener refreshes on return.
  function schedule(ms){clearTimeout(dTimer.current);if(alive&&!document.hidden)dTimer.current=setTimeout(get,ms)}
  const dVis=()=>{if(!document.hidden)dRefresh.current()};document.addEventListener('visibilitychange',dVis);
@@ -2083,6 +2083,7 @@ function DownloadsPanel({notify=()=>{}}){
 // it only gets that place when the backend says it checked.
 const view=tagged.filter(x=>only.every(t=>x.rel?.tags.includes(t))).sort((a,b)=>(canCached?((b.r?.suggested?1:0)-(a.r?.suggested?1:0)):0)||sortKey(b)-sortKey(a));
  return <section className="downloads-section" aria-labelledby="dl-h"><div className="section-heading dl-head"><h2 id="dl-h">Add a download</h2>{canHistory&&<Button type="button" variant="text" icon={histOpen?'close':'clock'} onClick={toggleHistory} aria-label="Open the download history" aria-expanded={histOpen}>History</Button>}</div>
+  {srcErr.sab&&srcErr.debrid&&<p className="source-note warning" role="status">Both download sources are unreachable right now (indexer history and the debrid worker) — the lists below are stale. Both retry on their own.</p>}
   <article className="m3-card m3-card--outlined panel downloads-panel">
    <form className="dl-form" onSubmit={submit}><TextField icon={isUrl?'link':'search'} aria-label="Search indexers, or paste a download link" placeholder="Search, or paste a download link" value={text} onChange={e=>setText(e.target.value)} onClear={()=>{setText('');setResults(null);setError('')}} clearLabel="Clear" enterKeyHint={isUrl?'send':'search'} autoComplete="off" spellCheck="false"/>
     <div className="dl-controls">{!isUrl&&<Segmented label="Source" value={kind} onChange={k=>{setKind(k);if(results||busy)search(k)}} options={[['torrent','Debrid'],['usenet','Usenet']]}/>}
