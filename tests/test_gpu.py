@@ -30,6 +30,25 @@ class GpuTests(unittest.TestCase):
         self.assertEqual(m.normalized(value,1000)['compute_pct'],0)
         for bad in [dict(value,observed_at=969),dict(value,observed_at=1001),dict(value,pci='0000:00:02.0'),{}]:
             result=m.normalized(bad,1000);self.assertFalse(result['online']);self.assertIsNone(result['compute_pct'])
+    def test_failed_probe_records_the_reason(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'gpu.db'
+            connect=lambda:sqlite3.connect(path)
+            m.initialize(connect)
+            m.collect(connect,None,1000,error='URLError: timed out')
+            with patch.object(m.time,'time',return_value=1010):result=m.snapshot(connect,900,10,storage.aggregate_history)
+            self.assertFalse(result['latest']['online'])
+            self.assertEqual(result['latest']['error'],'URLError: timed out')
+            self.assertIsNone(result['latest']['compute_pct'])
+    def test_unknown_probe_without_error_has_no_reason(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'gpu.db'
+            connect=lambda:sqlite3.connect(path)
+            m.initialize(connect)
+            m.collect(connect,None,1000)
+            with patch.object(m.time,'time',return_value=1010):result=m.snapshot(connect,900,10,storage.aggregate_history)
+            self.assertFalse(result['latest']['online'])
+            self.assertNotIn('error',result['latest'])
     def test_history_persists_zero_and_outage_separately(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'gpu.db'

@@ -88,10 +88,14 @@ def collect():
         for name, future in downloads.items():
             try: download_results[name] = future.result()
             except Exception: download_results[name] = None
+    gpu_error=None
     try:gpu=gpu_future.result()
-    except Exception:gpu=None
+    except Exception as exc:
+        # A failed probe keeps the row bare but records why, so the dashboard can say what the cause is
+        # (the endpoint down, the token wrong, a slow response) instead of reporting a bare "Unavailable".
+        gpu=None; gpu_error=f'{type(exc).__name__}: {exc}'[:300]
     now = int(time.time())
-    gpu_monitor.collect(connect,gpu,now)
+    gpu_monitor.collect(connect,gpu,now,error=gpu_error)
     try:pc_gpu=pc_future.result()
     except Exception:pc_gpu=None
     try:gpu_monitor.pc_collect(connect,pc_gpu,now)  # keeps the reading the energy log already has; no new requests to the PC

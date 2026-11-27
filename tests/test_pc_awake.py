@@ -82,7 +82,7 @@ class PcAwakeTests(unittest.TestCase):
                  patch.object(storage_monitor, 'fetch', side_effect=OSError('no Glances')), \
                  patch.object(storage_monitor.ai_monitor, 'collect', lambda: None), \
                  patch.object(storage_monitor.gpu_monitor, 'fetch', lambda: None), \
-                 patch.object(storage_monitor.gpu_monitor, 'collect', lambda *a: None), \
+                 patch.object(storage_monitor.gpu_monitor, 'collect', lambda *a, **k: None), \
                  patch.object(storage_monitor.gpu_monitor, 'pc_collect', lambda *a: None), \
                  patch.object(storage_monitor.energy_monitor, 'fetch_pc', side_effect=OSError('no PC')), \
                  patch.object(storage_monitor.energy_monitor, 'collect', spy), \

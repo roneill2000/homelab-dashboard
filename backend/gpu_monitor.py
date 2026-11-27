@@ -45,8 +45,10 @@ def normalized(value,now):
     return out
 
 
-def collect(connect,value,now):
+def collect(connect,value,now,error=None):
     row=normalized(value,now)
+    if error:
+        row['error']=error
     with connect() as db:
         db.execute('INSERT OR REPLACE INTO gpu_samples VALUES ('+','.join('?' for _ in range(len(METRICS)+1))+')',[now]+[row[k] for k in METRICS])
         db.execute('DELETE FROM gpu_samples WHERE ts<?',(now-86400,))
