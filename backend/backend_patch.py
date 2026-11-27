@@ -1617,6 +1617,40 @@ def patch_network_map_rows(source):
     return ''.join(lines)
 
 
+def patch_gaming_pc_probe(source):
+    """Audit #2 B9 (9 Dec 2026): the Network map read the Gaming PC (.12) offline while the PC was awake.
+    The row shipped with a hardcoded False and 'online' came only from the ARP scan, which Windows does not
+    answer. Wire a real probe instead: TCP 22, the PC's always-on SSH port (backend/pc_net.pc_awake uses the
+    same signal). The engine ports (strata 8088) and ai.pc are engine-derived and read offline whenever the
+    PC is up with every engine stopped, so they stay out of this row. Depends on patch_network_map_rows
+    (the .12 row must exist). Idempotent: a second run changes nothing."""
+    tree = ast.parse(source)
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'poll_network_and_matrix')
+    found = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name == 'port_targets':
+                assert isinstance(node.value, ast.Dict)
+                if 'pc_ssh' not in [getattr(k, 'value', None) for k in node.value.keys]:
+                    node.value.keys.append(ast.Constant('pc_ssh'))
+                    node.value.values.append(ast.fix_missing_locations(expression("('192.168.0.12', 22)")))
+                found.add(name)
+            elif name == 'known':
+                assert isinstance(node.value, ast.Dict)
+                keys = [getattr(k, 'value', None) for k in node.value.keys]
+                assert 12 in keys, 'patch_network_map_rows must add the .12 row first'
+                row = node.value.values[keys.index(12)]
+                assert isinstance(row, ast.Tuple) and len(row.elts) == 4
+                row.elts[3] = ast.fix_missing_locations(expression("checks.get('pc_ssh', False)"))
+                found.add(name)
+    assert found == {'port_targets', 'known'}, found
+    lines = source.splitlines(keepends=True)
+    lines[fn.lineno-1:fn.end_lineno] = [ast.unparse(ast.fix_missing_locations(fn)) + '\n']
+    compile(''.join(lines), '<dashboard>', 'exec')
+    return ''.join(lines)
+
+
 STATIC_ASSETS_ROUTE = r'''        elif self.path.startswith("/static/app."):
             m = re.fullmatch(r"/static/app\.([a-f0-9]{12})\.(js|css)", self.path)
             if not m:
