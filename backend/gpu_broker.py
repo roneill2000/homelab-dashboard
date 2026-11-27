@@ -477,8 +477,13 @@ def pc_ram_free_mib():
     return None
 
 
-def ram_settle(engine, sleep=time.sleep, read=None):
-    """Wait (bounded) for the PC's free RAM before a Basalt request; returns seconds waited, or None when no wait."""
+def ram_settle(engine, woke=None, sleep=time.sleep, read=None):
+    """Wait (bounded) for the PC's free RAM before a Basalt request; returns seconds waited, or None when no wait.
+    Basalt Flash ('basalt') fills RAM with its resident expert copy on purpose (free RAM sits well under the threshold in
+    normal use), so it is only checked right after the broker woke the PC (`woke` not None); Inkling ('inkbasalt') keeps
+    ~11 GiB free and is checked always (27 Nov 2026: a normal Basalt Flash request waited the full 90 s)."""
+    if engine == 'basalt' and woke is None:
+        return None
     if engine not in RAM_SETTLE_ENGINES or time.time() - _ram_ok['at'] < RAM_OK_CACHE_S:
         return None
     read = read or pc_ram_free_mib
@@ -1017,7 +1022,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     remember(dict(row, status=503, swap='failed', wall_s=time.time() - t0))
                 return self.fail(503, 'The gaming PC could not switch its GPU to this engine. Try again shortly.')
             if generate:
-                ram_settle(engine)  # Basalt only: wait out the post-resume RAM dip (bounded, fail open)
+                ram_settle(engine, woke)  # Basalt only: wait out the post-resume RAM dip (bounded, fail open)
             if woke is not None:
                 row['swap'] = f'wake+{row["swap"]}' if row['swap'] else 'wake'
                 row['swap_s'] = time.time() - t0

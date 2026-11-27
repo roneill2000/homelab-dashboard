@@ -34,7 +34,11 @@ class RamSettle(unittest.TestCase):
     def test_dip_waits_until_recovered(self):
         waited = g.ram_settle('inkbasalt', sleep=self.sleep, read=self.reader([1019, 1500, 2600, 4200]))
         self.assertEqual(waited, 6)
-        self.assertIsNone(g.ram_settle('basalt', sleep=self.sleep, read=lambda: self.fail('cached')))
+        self.assertIsNone(g.ram_settle('basalt', woke=12.0, sleep=self.sleep, read=lambda: self.fail('cached')))
+
+    def test_basalt_flash_checked_only_after_a_wake(self):
+        self.assertIsNone(g.ram_settle('basalt', sleep=self.sleep, read=lambda: self.fail('no wake: never read')))
+        self.assertEqual(g.ram_settle('basalt', woke=14.0, sleep=self.sleep, read=self.reader([500, 3500])), 2)
 
     def test_exporter_unreachable_fails_open(self):
         self.assertIsNone(g.ram_settle('inkbasalt', sleep=self.sleep, read=self.reader([None])))
