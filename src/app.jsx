@@ -1356,6 +1356,7 @@ function App(){
   let cancelled=false,tries=0;
   const tryFocus=()=>{if(cancelled)return;
    const el=document.querySelector('main .page-tabs [role="tab"][aria-selected="true"]');
+   const a=document.activeElement;if(tries>0&&a&&a!==document.body&&!a.closest?.('.page-tabs'))return;  // the user moved on: never steal focus
    if(el&&el.getClientRects().length){el.focus({preventScroll:true});return}
    if(tries++<120)setTimeout(tryFocus,100)};
   requestAnimationFrame(tryFocus);
