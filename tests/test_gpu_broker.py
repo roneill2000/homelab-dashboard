@@ -313,6 +313,9 @@ class UnifiedPortTests(unittest.TestCase):
         FakePC.seen = []
         FakePC.release = threading.Event()
         FakePC.release.set()
+        self._ram = g.pc_ram_free_mib
+        g.pc_ram_free_mib = lambda: None  # never read the real PC exporter from tests (RAM settle fails open)
+        self.addCleanup(setattr, g, 'pc_ram_free_mib', self._ram)
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
         self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'strata', 'coder', 'basalt', 'inkbasalt')}

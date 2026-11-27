@@ -448,6 +448,59 @@ def ensure_awake(engine, timeout=WAKE_TIMEOUT, sleep=time.sleep):
         return time.time() - t0
 
 
+# RAM settle for Basalt (27 Nov 2026, Ryan: "you must fix the out of ram issue"): right after the PC resumes from sleep,
+# Windows' available RAM sits at ~1-2 GiB for a while (Basalt: "other programs took ~11 GiB since the engine was
+# ready") and climbs back to ~11 GiB afterwards. A resident Basalt engine that gets a request in that window crosses
+# its 1 GiB hard floor and stops the request (01:58, 02:12 and 08:52 on 27 Nov, each right after a wake).
+# Before a Basalt generation the broker reads the PC exporter's RAM (:9835, Available MBytes) and waits until at least
+# RAM_SETTLE_MIB are free, at most RAM_SETTLE_MAX_S, then sends the request anyway. A good reading is trusted for
+# RAM_OK_CACHE_S; an unreachable exporter never blocks (fail open). Normal free RAM with Inkling at 256k is ~11 GiB, so
+# this only waits in the post-resume dip.
+RAM_SETTLE_ENGINES = ('basalt', 'inkbasalt')
+RAM_SETTLE_MIB = 3072      # 1 GiB above Basalt's 2 GiB guard
+RAM_SETTLE_MAX_S = 90
+RAM_OK_CACHE_S = 60
+RAM_LOW_BYPASS_S = 600
+_ram_ok = {'at': 0.0}
+
+
+def pc_ram_free_mib():
+    """Free RAM on the gaming PC in MiB from the GPU exporter (total - used, i.e. Available MBytes); None if unknown."""
+    try:
+        with urllib.request.urlopen(f'http://{PC}:9835/gpu', timeout=1.5) as resp:
+            d = json.loads(resp.read())
+        used, total = d.get('ram_used_mib'), d.get('ram_total_mib')
+        if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            return total - used
+    except Exception:
+        pass
+    return None
+
+
+def ram_settle(engine, sleep=time.sleep, read=None):
+    """Wait (bounded) for the PC's free RAM before a Basalt request; returns seconds waited, or None when no wait."""
+    if engine not in RAM_SETTLE_ENGINES or time.time() - _ram_ok['at'] < RAM_OK_CACHE_S:
+        return None
+    read = read or pc_ram_free_mib
+    t0 = time.time()
+    free = read()
+    if free is None or free >= RAM_SETTLE_MIB:
+        _ram_ok['at'] = time.time()
+        return None
+    log(f'ram settle: {free:.0f} MiB free on the PC, waiting for {RAM_SETTLE_MIB} before {engine}')
+    while time.time() - t0 < RAM_SETTLE_MAX_S:
+        sleep(2)
+        free = read()
+        if free is None or free >= RAM_SETTLE_MIB:
+            break
+    waited = time.time() - t0
+    log(f'ram settle: {"exporter unreachable" if free is None else f"{free:.0f} MiB free"}, sending after {waited:.0f} s')
+    # Still low after the full wait = not a resume dip (e.g. a big app open): don't make every request wait 90 s;
+    # skip the check for RAM_LOW_BYPASS_S and let Basalt's own guard handle it.
+    _ram_ok['at'] = time.time() + (0 if free is None or free >= RAM_SETTLE_MIB else RAM_LOW_BYPASS_S - RAM_OK_CACHE_S)
+    return waited
+
+
 def maybe_cancel_sleep():
     """A generation request cancels a sleep countdown it is about to run into (Part B's, or the dashboard's Sleep).
     At most once per 60 s, never delaying the request: the cancel forced-command SSH runs in a thread. Cheap when no
@@ -963,6 +1016,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if generate:
                     remember(dict(row, status=503, swap='failed', wall_s=time.time() - t0))
                 return self.fail(503, 'The gaming PC could not switch its GPU to this engine. Try again shortly.')
+            if generate:
+                ram_settle(engine)  # Basalt only: wait out the post-resume RAM dip (bounded, fail open)
             if woke is not None:
                 row['swap'] = f'wake+{row["swap"]}' if row['swap'] else 'wake'
                 row['swap_s'] = time.time() - t0
