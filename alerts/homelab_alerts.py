@@ -591,13 +591,8 @@ def ai_engine_checks(awake=pc_awake, strata_ok=None, llama_ok=None, game=paused_
     if not awake():
         return {}
     out = {}
-    up = strata_ok() if strata_ok else http_ok(f'http://{PC}:8088/health')
-    out['strata-down'] = (not up, 'Strata is not running',
-                          'The gaming PC is awake but Strata (:8088) does not answer. On the PC: Start-ScheduledTask Strata.', 3)
-    up = coder_ok() if coder_ok else http_ok(f'http://{PC}:8089/health')
-    out['strata-coder-down'] = (not up, 'Strata Coder is not running',
-                                'The gaming PC is awake but the Coder server (:8089, the default model of pi) does not answer; '
-                                'pi requests hang. On the PC: Start-ScheduledTask Strata-Coder.', 3)
+    # Strata Flash (:8088) and the Coder (:8089) were retired on 27 Nov 2026 (Ryan): Basalt Flash is the only Flash, so their
+    # checks are gone. strata_ok/coder_ok stay as accepted (ignored) arguments for older callers.
     up = llama_ok() if llama_ok else http_ok(f'http://{PC}:8080/health')
     if up:
         out['llama-down'] = (False, 'llama-server is not running', '', 3)
