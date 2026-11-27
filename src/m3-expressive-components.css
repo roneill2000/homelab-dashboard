@@ -707,19 +707,19 @@ summary.update-group__title::-webkit-details-marker{display:none}
 /* Calm Overview hero: headline + supporting line, then four label/value/context tiles; grows back into the full card on problems. */
 .ov-hero.ov-hero--calm{display:flex;flex-direction:column;gap:12px;padding:16px 20px;margin:0 0 24px;min-height:72px;border-radius:var(--md-sys-shape-corner-extra-large)}
 .ov-hero--calm .ov-hero__head{display:flex;align-items:flex-start;gap:12px;min-width:0}
-.ov-hero--calm .ov-hero__glyph{flex:0 0 auto;width:40px;height:40px;color:var(--md-sys-color-on-primary-container)}
+.ov-hero--calm .ov-hero__glyph{flex:0 0 auto;width:40px;height:40px;color:currentColor}
 .ov-hero--calm .ov-hero__calm-text{display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-width:0}
-.ov-hero--calm .ov-hero__title{margin:0;font-size:var(--md-sys-typescale-headline-small-size);line-height:var(--md-sys-typescale-headline-small-line-height);letter-spacing:0;font-weight:500;color:var(--md-sys-color-on-primary-container)}
-.ov-hero--calm .ov-hero__sub{display:block;margin:0;font-size:var(--md-sys-typescale-body-medium-size);line-height:1.45;color:color-mix(in srgb, var(--md-sys-color-on-primary-container) 88%, var(--md-sys-color-primary-container))}
+.ov-hero--calm .ov-hero__title{margin:0;font-size:var(--md-sys-typescale-headline-small-size);line-height:var(--md-sys-typescale-headline-small-line-height);letter-spacing:0;font-weight:500}
+.ov-hero--calm .ov-hero__sub{display:block;margin:0;font-size:var(--md-sys-typescale-body-medium-size);line-height:1.45;color:currentColor}
 .ov-strip__stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.ov-hero--calm .summary-stat{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:11px 12px;min-height:64px;width:auto;border:0;border-radius:var(--md-sys-shape-corner-medium);background:color-mix(in srgb, var(--md-sys-color-on-primary-container) 11%, transparent);color:var(--md-sys-color-on-primary-container);cursor:pointer;text-align:left}
-.ov-hero--calm .summary-stat:hover{background:color-mix(in srgb, var(--md-sys-color-on-primary-container) 17%, transparent)}
-.ov-hero--calm .summary-stat:active{background:color-mix(in srgb, var(--md-sys-color-on-primary-container) 24%, transparent)}
-.ov-hero--calm .summary-stat .ov-strip__label{font-size:var(--md-sys-typescale-label-medium-size);line-height:1.2;font-weight:500;letter-spacing:.04em;text-transform:uppercase;color:color-mix(in srgb, var(--md-sys-color-on-primary-container) 85%, var(--md-sys-color-primary-container));margin:0;white-space:nowrap}
-.ov-hero--calm .summary-stat strong{font-size:var(--md-sys-typescale-title-large-size);line-height:1.2;font-weight:600;color:var(--md-sys-color-on-primary-container);white-space:nowrap}
+.ov-hero--calm .summary-stat{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:11px 12px;min-height:64px;width:auto;border:0;border-radius:var(--md-sys-shape-corner-medium);background:color-mix(in srgb, currentColor 8%, transparent);color:var(--md-sys-color-on-surface);cursor:pointer;text-align:left}
+.ov-hero--calm .summary-stat:hover{background:color-mix(in srgb, currentColor 14%, transparent)}
+.ov-hero--calm .summary-stat:active{background:color-mix(in srgb, currentColor 24%, transparent)}
+.ov-hero--calm .summary-stat .ov-strip__label{font-size:var(--md-sys-typescale-label-medium-size);line-height:1.2;font-weight:500;letter-spacing:.04em;text-transform:uppercase;color:var(--md-sys-color-on-surface-variant);margin:0;white-space:nowrap}
+.ov-hero--calm .summary-stat strong{font-size:var(--md-sys-typescale-title-large-size);line-height:1.2;font-weight:600;color:var(--md-sys-color-on-surface);white-space:nowrap}
 .ov-hero--calm .summary-stat strong.text-value{font-size:var(--md-sys-typescale-title-medium-size);line-height:1.2}
-.ov-hero--calm .summary-stat em{font-size:var(--md-sys-typescale-label-medium-size);font-style:normal;font-weight:400;color:color-mix(in srgb, var(--md-sys-color-on-primary-container) 70%, var(--md-sys-color-primary-container));margin-left:1px}
-.ov-hero--calm .summary-stat .ov-strip__context{font-size:var(--md-sys-typescale-body-small-size);line-height:1.35;color:color-mix(in srgb, var(--md-sys-color-on-primary-container) 82%, var(--md-sys-color-primary-container));margin:0}
+.ov-hero--calm .summary-stat em{font-size:var(--md-sys-typescale-label-medium-size);font-style:normal;font-weight:400;color:var(--md-sys-color-on-surface-variant);margin-left:1px}
+.ov-hero--calm .summary-stat .ov-strip__context{font-size:var(--md-sys-typescale-body-small-size);line-height:1.35;color:var(--md-sys-color-on-surface-variant);margin:0}
 @media (max-width:599px){
   .ov-hero.ov-hero--calm{padding:14px;gap:10px;margin-bottom:18px}
   .ov-hero--calm .ov-hero__head{gap:10px}
