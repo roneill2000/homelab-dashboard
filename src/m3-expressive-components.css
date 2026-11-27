@@ -704,25 +704,32 @@ summary.update-group__title::-webkit-details-marker{display:none}
 @keyframes m3-dialog-up{from{opacity:0;transform:translate(-50%,-30%)}15%{opacity:1}}
 
 /* ---------- Phase 2 Navigation & UX Overhaul ---------- */
-/* Calm Overview hero: compact ~80px status strip when nothing needs attention; grows back into the full card on problems. */
-.ov-hero.ov-hero--calm{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 16px;padding:14px 20px;margin:0 0 24px;min-height:72px;border-radius:var(--md-sys-shape-corner-extra-large)}
-.ov-hero--calm .ov-hero__head{align-items:center;gap:12px;min-width:0}
-.ov-hero--calm .ov-hero__glyph{width:40px;height:40px}
-.ov-hero--calm .ov-hero__calm-text{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}
-.ov-hero--calm .ov-hero__title{font-size:var(--md-sys-typescale-title-large-size);line-height:var(--md-sys-typescale-title-large-line-height);letter-spacing:0}
-.ov-strip__stats{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.ov-hero--calm .summary-stat{display:inline-flex;flex-direction:row;align-items:baseline;gap:6px;padding:8px 12px;min-height:40px;width:auto;border:0;border-radius:var(--md-sys-shape-corner-medium);background:var(--md-sys-color-surface-container-lowest);color:var(--md-sys-color-on-surface);cursor:pointer;text-align:left}
-.ov-hero--calm .summary-stat:hover{background:var(--md-sys-color-surface-container-low)}
-.ov-hero--calm .summary-stat small{font-size:var(--md-sys-typescale-label-medium-size);line-height:1.2;color:var(--md-sys-color-on-surface-variant);margin:0;white-space:nowrap}
-.ov-hero--calm .summary-stat strong{font-size:var(--md-sys-typescale-title-medium-size);line-height:1.2;font-weight:600;color:var(--md-sys-color-on-surface);white-space:nowrap}
-.ov-hero--calm .summary-stat strong.text-value{font-size:var(--md-sys-typescale-title-small-size);line-height:1.2}
-.ov-hero--calm .summary-stat em{font-size:var(--md-sys-typescale-label-medium-size);font-style:normal;font-weight:400;color:var(--md-sys-color-on-surface-variant);margin-left:1px}
+/* Calm Overview hero: headline + supporting line, then four label/value/context tiles; grows back into the full card on problems. */
+.ov-hero.ov-hero--calm{display:flex;flex-direction:column;gap:12px;padding:16px 20px;margin:0 0 24px;min-height:72px;border-radius:var(--md-sys-shape-corner-extra-large)}
+.ov-hero--calm .ov-hero__head{display:flex;align-items:flex-start;gap:12px;min-width:0}
+.ov-hero--calm .ov-hero__glyph{flex:0 0 auto;width:40px;height:40px;color:var(--md-sys-color-on-primary-container)}
+.ov-hero--calm .ov-hero__calm-text{display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-width:0}
+.ov-hero--calm .ov-hero__title{margin:0;font-size:var(--md-sys-typescale-headline-small-size);line-height:var(--md-sys-typescale-headline-small-line-height);letter-spacing:0;font-weight:500;color:var(--md-sys-color-on-primary-container)}
+.ov-hero--calm .ov-hero__sub{display:block;margin:0;font-size:var(--md-sys-typescale-body-medium-size);line-height:1.45;color:color-mix(in srgb, var(--md-sys-color-on-primary-container) 88%, var(--md-sys-color-primary-container))}
+.ov-strip__stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.ov-hero--calm .summary-stat{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:11px 12px;min-height:64px;width:auto;border:0;border-radius:var(--md-sys-shape-corner-medium);background:color-mix(in srgb, var(--md-sys-color-on-primary-container) 11%, transparent);color:var(--md-sys-color-on-primary-container);cursor:pointer;text-align:left}
+.ov-hero--calm .summary-stat:hover{background:color-mix(in srgb, var(--md-sys-color-on-primary-container) 17%, transparent)}
+.ov-hero--calm .summary-stat:active{background:color-mix(in srgb, var(--md-sys-color-on-primary-container) 24%, transparent)}
+.ov-hero--calm .summary-stat .ov-strip__label{font-size:var(--md-sys-typescale-label-medium-size);line-height:1.2;font-weight:500;letter-spacing:.04em;text-transform:uppercase;color:color-mix(in srgb, var(--md-sys-color-on-primary-container) 85%, var(--md-sys-color-primary-container));margin:0;white-space:nowrap}
+.ov-hero--calm .summary-stat strong{font-size:var(--md-sys-typescale-title-large-size);line-height:1.2;font-weight:600;color:var(--md-sys-color-on-primary-container);white-space:nowrap}
+.ov-hero--calm .summary-stat strong.text-value{font-size:var(--md-sys-typescale-title-medium-size);line-height:1.2}
+.ov-hero--calm .summary-stat em{font-size:var(--md-sys-typescale-label-medium-size);font-style:normal;font-weight:400;color:color-mix(in srgb, var(--md-sys-color-on-primary-container) 70%, var(--md-sys-color-primary-container));margin-left:1px}
+.ov-hero--calm .summary-stat .ov-strip__context{font-size:var(--md-sys-typescale-body-small-size);line-height:1.35;color:color-mix(in srgb, var(--md-sys-color-on-primary-container) 82%, var(--md-sys-color-primary-container));margin:0}
 @media (max-width:599px){
-  .ov-hero.ov-hero--calm{padding:12px 14px;gap:10px;margin-bottom:20px}
+  .ov-hero.ov-hero--calm{padding:14px;gap:10px;margin-bottom:18px}
+  .ov-hero--calm .ov-hero__head{gap:10px}
   .ov-hero--calm .ov-hero__glyph{width:36px;height:36px}
-  .ov-hero--calm .ov-hero__title{font-size:var(--md-sys-typescale-title-medium-size);line-height:var(--md-sys-typescale-title-medium-line-height)}
-  .ov-strip__stats{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-  .ov-hero--calm .summary-stat,.ov-strip__stats .summary-stat{justify-content:space-between;min-height:48px;padding:8px 10px;width:100%}
+  .ov-hero--calm .ov-hero__title{font-size:var(--md-sys-typescale-title-large-size);line-height:var(--md-sys-typescale-title-large-line-height)}
+  .ov-hero--calm .ov-hero__sub{font-size:var(--md-sys-typescale-body-small-size)}
+  .ov-strip__stats{width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .ov-hero--calm .summary-stat,.ov-strip__stats .summary-stat{min-height:48px;padding:9px 10px;gap:2px}
+  .ov-hero--calm .summary-stat strong{font-size:var(--md-sys-typescale-title-medium-size)}
+  .ov-hero--calm .summary-stat strong.text-value{font-size:var(--md-sys-typescale-title-small-size)}
 }
 
 /* URL-synced page sub-tabs (Operations, Hosts & containers, Local AI). */
