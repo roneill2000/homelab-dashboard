@@ -800,4 +800,5 @@ summary.update-group__title::-webkit-details-marker{display:none}
 @media (min-width:840px){.m3-search-view__footer{display:flex}}
 
 /* VRAM hint under the exporter's reading (NVML runs ~300 MiB above nvidia-smi). */
-.gpu-memory .vram-hint{margin:4px 0 0;font-size:11px;color:var(--md-sys-color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Audit #2 B8: the hint was nowrap+ellipsis and lost "(reserved memory)" at 412 px - let it wrap instead. */
+.gpu-memory .vram-hint{margin:4px 0 0;font-size:11px;color:var(--md-sys-color-on-surface-variant);overflow-wrap:anywhere}
