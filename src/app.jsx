@@ -15,6 +15,8 @@ function useStored(key,initial){const [v,set]=useState(()=>{try{return JSON.pars
 // An 8th entry overrides the address shown on a tile when the row has no web page of its own (url is null there).
 const catalog=catalogRows.map(([id,name,desc,url,group,icon,accent,ipOverride])=>({id,name,desc,url,group,icon,accent,color:`var(--md-custom-${accent})`,ip:ipOverride||(url?new URL(url).host:null)}));
 function sourceFresh(s){return s?.online===true&&(!('last_success_at' in s)||(valid(s.last_success_at)&&Date.now()/1000-s.last_success_at<45))&&!s.error}
+// One honest answer to "is the PC on": the device-level signal wins when it says the PC is up (GPU-exporter only), any fresh engine also counts, so a stale pc flag never hides an reachable PC.
+function pcOnlineOf(ai){const fresh=k=>sourceFresh(ai?.[k]);const anyEngine=fresh('desktop')||fresh('strata')||fresh('coder')||fresh('kv')||fresh('ink');return(ai?.pc?.online===true)||anyEngine}
 // Speedtest Tracker returns local time (APP_TIMEZONE America/New_York) as 'YYYY-MM-DD HH:MM:SS', parsed as browser-local. Older than 12 h gets flagged.
 function testedLabel(value){if(!value)return '';const t=Date.parse(String(value).replace(' ','T'));if(!Number.isFinite(t))return '';const h=(Date.now()-t)/3600000;const when=h<1?`${Math.max(1,Math.round(h*60))} min ago`:h<48?`${Math.round(h)} h ago`:`${Math.round(h/24)} days ago`;return ` · tested ${when}${h>12?' (old)':''}`}
 // Services on the gaming PC: when the PC itself is off or asleep they read 'PC asleep', not down.
@@ -323,7 +325,9 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
  // "PC unavailable" must not be driven by llama-server alone: Strata and the Coder are separate servers on the same PC
  // that can be up while llama-server is down (game-watch, the llm-router stopped). Reachable = any engine answers fresh.
  const anyEngine=live||strataLive||coderLive||kvLive||inkLive;
- const pcStatus=anyEngine?'llama-server offline':pc.online===false?'Gaming PC unavailable':'Waiting for gaming PC status';
+ const pcOnline=pcOnlineOf(ai);
+ const pcOffSignal=ai?.pc===undefined?(pc.online===false):(ai.pc?.online===false);
+ const pcStatus=anyEngine?'llama-server offline':(pcOffSignal?'Gaming PC unavailable':'Waiting for gaming PC status');
  const labels={loaded:'Loaded',unloaded:'Loads on demand',loading:'Loading',unloading:'Unloading',sleeping:'Idle · unloaded',failed:'Failed',unknown:'Unknown'};
  const loaded=items.filter(m=>fresh(m)&&m.state==='loaded'),others=items.filter(m=>!(fresh(m)&&m.state==='loaded'));
  const chat=id=>`${serviceUrl('openwebui')||'https://ai.lan'}/?model=${encodeURIComponent(id)}`;
@@ -346,7 +350,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
    </article>
    <AskQwen gpu={gpu} ai={ai} task/>
   </div>
-  {!live&&items.length>0&&<details className="ai-history"><summary><Icon name="schedule" size={20}/>Recorded benchmarks · {items.length} {items.length===1?'model':'models'} <span className="ai-history__hint">from the last time the PC was online</span><Icon name="down" size={20} className="ai-history__chevron"/></summary><div className="ai-model-list">{items.map(modelRow)}</div></details>}
+  {!pcOnline&&items.length>0&&<details className="ai-history"><summary><Icon name="schedule" size={20}/>Recorded benchmarks · {items.length} {items.length===1?'model':'models'} <span className="ai-history__hint">from the last time the PC was online</span><Icon name="down" size={20} className="ai-history__chevron"/></summary><div className="ai-model-list">{items.map(modelRow)}</div></details>}
   {!items.length&&<div className="m3-card panel ai-empty">{live?'No models reported.':'Waiting for model status.'}</div>}
   {queue&&(()=>{const people=[queue.holder,...(queue.queue||[])].filter(Boolean);const shared=c=>people.filter(x=>x.client===c).length>1;const who=x=>{const n=queueClients[x?.client]||x?.client||"a session";return shared(x?.client)&&x?.session?`${n} · …${String(x.session).slice(-4)}`:n};const h=queue.holder,waiting=queue.enabled?(queue.queue||[]):[];const turnLeft=h&&waiting.length&&valid(h.hold_s)?Math.max(0,queueTurnS-h.hold_s):null;return <div className="m3-card panel ai-queue" role="status"><h3>GPU session queue</h3>{!queue.enabled?<p className="ai-queue__line">Queue off: requests run as they arrive.</p>:h?<><p className="ai-queue__label">Using the GPU now</p><p className="ai-queue__line"><span className="ai-queue__chip"><Icon name="bolt" size={18}/>{who(h)}</span><span>{h.state==="working"?"working":h.state==="waiting"?"waiting on you":`idle ${dur(h.idle_s)}`}{valid(h.hold_s)?` · has had the GPU ${dur(h.hold_s)}`:""}</span></p><div className="ai-queue__release"><button className={'m3-btn m3-btn--tonal m3-state secondary-button'+(h.state==='working'?' ai-queue__force':'')} disabled={releasing} onClick={()=>askRelease(h)}>{h.state==='working'?'Force release':'Release lease'}</button><p className="source-note" style={{margin:0}}>{h.state==='working'?'It is mid-turn, so releasing interrupts it.':'Lets the next waiting session start now.'}</p></div></>:<p className="ai-queue__line">No session holds the GPU right now.</p>}{waiting.length?<><p className="ai-queue__label">Waiting</p><ol className="ai-queue__list" aria-label="Waiting sessions">{waiting.map(q=><li key={q.position}>{who(q)} · waiting {dur(q.age_s)}</li>)}</ol>{turnLeft!==null&&<p className="source-note">Next turn within about {dur(turnLeft)} (each session gets up to {dur(queueTurnS)} while others wait).</p>}</>:(queue.enabled?<p className="source-note">No one waiting in line.</p>:null)}</div>})()}
   <details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Connection details</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Model status: 192.168.0.12:8080 · llama.cpp · {live?'Online':'Unavailable'}; 192.168.0.12:8092 · llama.cpp KV streaming (27B) · {kvLive?'Online':'Unavailable'}; 192.168.0.12:8093 · NInfer-all (Inkling 2 Mini) · {inkLive?'Online':'Unavailable'}; Strata 192.168.0.12:8088 · {strataLive?'Online':'Unavailable'}; Strata Coder 192.168.0.12:8089 · {coderLive?'Online':'Unavailable'}. Chats go through the GPU broker (192.168.0.2), which gives the GPU to whichever engine is asked for. {pc.last_success_at?`Last read ${new Date(pc.last_success_at*1000).toLocaleTimeString()}.`:''} Context values show server settings. Live speeds are a rolling 5-second average during generation; recorded speeds are earlier benchmarks. Ask about the homelab runs Nemotron Bolt E4B on the Unraid A310 (loads in ~10 s), separately from the gaming PC.</p><SourceNote source={pc}/></div></details>
@@ -789,7 +793,7 @@ function AskQwen({gpu,ai,slim=false,task=false}){
  const active=posting||['queued','loading','generating','busy'].includes(job?.status);
  // "· off" means the PC is truly unreachable: llama down alone is not enough, because Strata and the Coder run on the
  // same PC and can be up while llama-server is stopped (15 Nov audit).
- const pcOff=ai?.desktop?.online===false&&!sourceFresh(ai?.strata)&&!sourceFresh(ai?.coder);
+ const pcOff=!pcOnlineOf(ai);
  // A finished answer joins this tab's chat, once: a reload or another poll of the same job must not store a copy.
  const appendTurn=result=>{
   if(result?.status!=='complete'||typeof result.answer!=='string'||!result.answer)return;
