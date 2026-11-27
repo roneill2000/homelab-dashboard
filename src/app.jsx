@@ -842,25 +842,21 @@ function AskQwen({gpu,ai,slim=false,task=false}){
  const coarse=useMemo(()=>window.matchMedia('(pointer: coarse)').matches,[]),[typing,setTyping]=useState(false),tapCollapsed=useRef(false);
  const noKbd=coarse&&slim&&!typing;
  useEffect(()=>{if(collapsed)setTyping(false)},[collapsed]);
-  const sectionRef=useRef(null),lastH=useRef(0),lastMB=useRef(0),lastCollapsed=useRef(collapsed),anim=useRef(null);
+  const sectionRef=useRef(null),lastCollapsed=useRef(collapsed),anim=useRef(null);
   // Text shared from another Android app (window.__homelabAsk): fill the box, show it, focus it; you pick the model and send.
   useEffect(()=>{if(!task)return;const take=()=>{const p=window.__homelabPendingAsk;if(!p)return;window.__homelabPendingAsk=null;if(p.text)setPrompt(p.text);setExpanded(true);
    setTimeout(()=>{sectionRef.current?.scrollIntoView({block:'center',behavior:'smooth'});document.getElementById('qwen-prompt')?.focus({preventScroll:true})},350)};
    take();window.addEventListener('homelab-ask',take);return()=>window.removeEventListener('homelab-ask',take)},[task]);
  useLayoutEffect(()=>{const el=sectionRef.current;if(!el)return;
-  const flip=lastCollapsed.current!==collapsed,run=anim.current;
-  // Interrupted mid-way: start from where the box is on screen now and drop the old animation, so they never stack.
-  const from=run?el.getBoundingClientRect().height:lastH.current,fromMB=run?parseFloat(getComputedStyle(el).marginBottom):lastMB.current;
-  if(flip&&run){run.cancel();anim.current=null}
-  const to=el.offsetHeight,toMB=parseFloat(getComputedStyle(el).marginBottom);
-  if(flip&&from&&from!==to&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches&&el.animate){
-   // Open: an even ease so the growth is visible. Close: quick ease-out, since the hidden content leaves an empty gap.
-   // The bottom margin changes with the state too; animating it with the height keeps the content below from jumping.
-   const a=el.animate([{height:from+'px',marginBottom:fromMB+'px',overflow:'hidden'},{height:to+'px',marginBottom:toMB+'px',overflow:'hidden'}],collapsed?{duration:180,easing:'cubic-bezier(0.2,0,0,1)'}:{duration:420,easing:'cubic-bezier(0.4,0,0.2,1)'});
+  const flip=lastCollapsed.current!==collapsed;
+  // 27 Nov audit, O2: expand/collapse animates transform + opacity only (never height/margin), max 300 ms.
+  if(flip&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches&&el.animate){
+   anim.current?.cancel();
+   const a=el.animate([{opacity:.55,transform:'translateY(-6px) scale(.99)'},{opacity:1,transform:'none'}],{duration:260,easing:'cubic-bezier(0.2,0,0,1)'});
    anim.current=a;a.onfinish=a.oncancel=()=>{if(anim.current===a)anim.current=null};
-   if(!collapsed)el.querySelectorAll('.qwen-heading,label[for=qwen-prompt],.qwen-help,.qwen-status,.qwen-gpu').forEach((c,i)=>c.animate([{opacity:0,transform:'translateY(-8px)'},{opacity:1,transform:'none'}],{duration:300,delay:120+i*40,easing:'cubic-bezier(0.2,0,0,1)',fill:'backwards'}));
+   if(!collapsed)el.querySelectorAll('.qwen-heading,label[for=qwen-prompt],.qwen-help,.qwen-status,.qwen-gpu').forEach((c,i)=>c.animate([{opacity:0,transform:'translateY(-8px)'},{opacity:1,transform:'none'}],{duration:240,delay:i*30,easing:'cubic-bezier(0.2,0,0,1)',fill:'backwards'}));
   }
-  lastCollapsed.current=collapsed;if(flip||!anim.current){lastH.current=to;lastMB.current=toMB}});
+  lastCollapsed.current=collapsed});
   const labels={idle:'Ready',queued:'Queued',loading:'Loading model',generating:'Writing answer',complete:'Answer ready',failed:'Request failed',busy:'Model in use'};
  return <section ref={sectionRef} className={'qwen-section'+(collapsed?' qwen-collapsed':'')+(slim?' qwen-slim':'')+(task?' ai-task ai-task--ask':'')} aria-labelledby="qwen-heading"><div className="qwen-heading">{task&&<span className="ai-task__icon"><Icon name="psychology" size={24}/></span>}<h2 id="qwen-heading">{task?'Ask about the homelab':'Ask AI'}</h2><span className="qwen-model">{job?.model&&['queued','loading','generating'].includes(job.status)?job.model:targetLabel(target)}</span></div><div className="m3-card m3-card--outlined panel qwen-panel">{history.length>0&&<div className="qwen-history"><div className="qwen-history-bar"><button className="m3-btn m3-btn--text m3-state text-button qwen-new-chat" type="button" disabled={active} onClick={()=>{haptic('tap');saveAskHistory([]);setHistory([])}}>New chat</button><p className="source-note">Switching the model keeps this chat.</p></div>{shownTurns.map((t,i)=><div className="qwen-turn" key={i}><p className="qwen-history-question"><strong>Question</strong>{t.q}</p><div className="qwen-history-answer"><SafeMarkdown text={t.a}/></div><p className="source-note">{t.model||'Model not named'}</p></div>)}</div>}<form onSubmit={submit} onFocus={()=>setFocused(true)} onBlur={ev=>{if(!ev.currentTarget.contains(ev.relatedTarget))setFocused(false)}}><label htmlFor="qwen-prompt">Your question</label><div className="qwen-input-row"><textarea id="qwen-prompt" readOnly={noKbd} onPointerDown={()=>{tapCollapsed.current=collapsed}} onClick={e=>{if(noKbd&&!tapCollapsed.current){const t=e.currentTarget;setTyping(true);t.readOnly=false;t.blur();t.focus()}}} onKeyDown={ev=>{if(ev.key==='Enter'&&(ev.metaKey||ev.ctrlKey)){ev.preventDefault();submit(ev)}}} rows={collapsed?1:2} maxLength="3000" value={prompt} onChange={event=>setPrompt(event.target.value)} placeholder={homelab?'How busy is the scratch disk right now?':(slim&&collapsed?'Ask AI a question…':'Ask anything, or enable homelab data below…')} aria-describedby="qwen-help qwen-count"/><MenuSelect className="m3-select--qwen qwen-target" aria-label="Which model answers" value={target} disabled={active} onChange={v=>{haptic('tap');setTarget(v);try{localStorage.setItem('qwenTarget',v)}catch{}}}
   options={[{value:'a310',label:'Nemotron Bolt E4B · small, always on',group:'Unraid (A310)'},
@@ -1178,7 +1174,7 @@ function App(){
     navigatedRef.current=true;
     withPageTransition(()=>{setRoute({view:r.view,tab:r.tab});setFilter('all')});
    }else if(r.tab!==tabRef.current){
-    setRoute({view:r.view,tab:r.tab});
+    withPageTransition(()=>{setRoute({view:r.view,tab:r.tab})},null,null,{animateTitle:false});
    }
   };
   window.addEventListener('popstate',on);return()=>window.removeEventListener('popstate',on);
@@ -1419,8 +1415,8 @@ function App(){
    lastSource.current=null;lastNav.current=null;
    withPageTransition(()=>{window.scrollTo({top:0,behavior:'instant'});setScrolled(false);setRoute({view:nextView,tab:nextTab});setFilter(opts.filter||'all')},src,origin).then(()=>section&&jump(section));
   }else if(nextTab!==tab){
-   window.scrollTo({top:0,behavior:'instant'});
-   setRoute({view:nextView,tab:nextTab});setFilter(opts.filter||'all');if(section)requestAnimationFrame(()=>jump(section));
+   navigatedRef.current=false;
+   withPageTransition(()=>{window.scrollTo({top:0,behavior:'instant'});setScrolled(false);setRoute({view:nextView,tab:nextTab});setFilter(opts.filter||'all')},null,null,{animateTitle:false}).then(()=>section&&jump(section));
   }else{
    setFilter(opts.filter||'all');if(section)jump(section);
   }

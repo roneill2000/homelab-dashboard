@@ -114,9 +114,8 @@ button.m3-chip[aria-pressed=true] .material-symbols-rounded{color:inherit}
   .live-chip.has-icon{padding:0 4px}
 }
 .m3-top-app-bar .m3-chip{flex-shrink:0}
-.m3-btn,.primary-button,.secondary-button{transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
-  box-shadow var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects),
-  padding var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial)}
+.m3-btn,.primary-button,.secondary-button{transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
+  box-shadow var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects)}
 .quick-actions{gap:var(--md-comp-button-group-standard-gap)}
 .segments,.m3-segmented{gap:var(--md-comp-button-group-connected-gap);box-shadow:none;border:0;background:transparent;overflow-x:auto;overflow-y:hidden;padding:0;max-width:100%;scrollbar-width:none}
 .segments button,.m3-segment{border:0;margin:0;border-radius:var(--md-comp-button-group-connected-inner-corner);transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
@@ -128,8 +127,10 @@ button.m3-chip[aria-pressed=true] .material-symbols-rounded{color:inherit}
 .segments button.selected,.segments button[aria-pressed=true],.m3-segment[aria-pressed=true]{border-radius:var(--md-sys-shape-corner-full)}
 /* The check is always in the layout and opens to its width when chosen, so switching never makes both buttons jump to a
    new size in one frame (the old display:none flip re-laid out the whole row mid-animation). */
-.m3-segment .m3-segment__check{display:inline-block;width:0;margin-right:-8px;opacity:0;overflow:hidden;flex:none}
-.m3-segment[aria-pressed=true] .m3-segment__check{width:18px;margin-right:0;opacity:1}
+/* The check is pinned in the segment's own padding and appears with opacity/transform only
+   (transform/opacity, never width/margin — 27 Nov audit, O2). */
+.m3-segment .m3-segment__check{display:inline-block;flex:none;width:18px;opacity:0;transform:translateX(-6px) scale(.6);pointer-events:none}
+.m3-segment[aria-pressed=true] .m3-segment__check{opacity:1;transform:none}
 .m3-btn,.primary-button,.secondary-button{padding-left:16px;padding-right:16px}
 .m3-btn--text{padding-left:12px;padding-right:12px}
 .m3-btn:active:not(:disabled),.primary-button:active:not(:disabled),.secondary-button:active:not(:disabled){border-radius:var(--md-sys-shape-corner-small)}

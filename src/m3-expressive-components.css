@@ -5,9 +5,9 @@
 .m3-xprogress__track{stroke:var(--md-sys-color-secondary-container)}
 
 /* ---------- Shape morph on press (buttons and icon buttons go from round to rounded-square) ---------- */
-.m3-icon-btn{transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
+.m3-icon-btn{transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
   box-shadow var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects),
-  padding var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial)}
+  transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
 .m3-icon-btn:active:not(:disabled){border-radius:var(--md-sys-shape-corner-medium)}
 /* ---------- Standard button group (Overview quick actions): 12px gap; the pressed button widens ~15% ---------- */
 /* ---------- Connected button group (replaces segmented buttons in Expressive) ----------
@@ -29,8 +29,7 @@
    Expanded: 280px (spec range 220-360), items 56px tall, icon + label in a full-width pill.
    On 840-1199px the expanded rail is modal (overlays the page, surface-container, corner-large, level 2). */
 .m3-xrail{display:flex;flex-direction:column;position:sticky;top:0;z-index:30;height:100vh;width:var(--md-comp-nav-rail-collapsed-width);overflow-y:auto;overflow-x:hidden;
-  padding:0 0 20px;background:var(--md-sys-color-surface);scrollbar-width:none;
-  transition:width var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial)}
+  padding:0 0 20px;background:var(--md-sys-color-surface);scrollbar-width:none}
 .m3-xrail.is-expanded{width:280px}
 .m3-xrail.is-modal{position:fixed;left:0;top:0;z-index:45;background:var(--md-sys-color-surface-container);border-radius:0 var(--md-sys-shape-corner-large) var(--md-sys-shape-corner-large) 0;box-shadow:var(--md-sys-elevation-level2)}
 .m3-xrail__top{display:flex;align-items:center;gap:12px;min-height:var(--md-comp-nav-rail-top-space);padding:16px 24px 20px}
@@ -52,6 +51,8 @@
 .m3-xrail.is-expanded .m3-xrail__item:hover:not([aria-current=page]){background:color-mix(in srgb,var(--md-sys-color-on-surface) 8%,transparent)}
 .m3-xrail.is-expanded .m3-xrail__count{display:inline;margin-left:auto}
 .m3-xrail__meta{margin:auto 0 0;padding:16px 28px 0;color:var(--md-sys-color-on-surface-variant);white-space:nowrap}
+.m3-xrail__brand,.m3-xrail__meta,.m3-xrail__count{animation:m3-rail-in 240ms cubic-bezier(0.2,0,0,1) backwards}
+@keyframes m3-rail-in{from{opacity:0;transform:translateX(-8px)}}
 /* Grid: 80px narrow rail on medium, 96px collapsed rail from 840px, 280px expanded rail from 1200px unless collapsed. */
 @media (min-width:840px){
   .m3-app{grid-template-columns:96px 1fr}
@@ -60,7 +61,8 @@
   .m3-app{grid-template-columns:280px 1fr}
   .m3-app.m3-app--rail-collapsed{grid-template-columns:96px 1fr}
 }
-.m3-app{transition:grid-template-columns var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial)}
+/* 27 Nov audit, B2: the page grid snaps with the rail instead of re-laying out every frame of a 484 ms transition. */
+.m3-app{transition:none}
 /* Modal drawer on phones/tablets uses the modal rail colours. */
 .m3-nav-drawer.is-modal{background:var(--md-sys-color-surface-container);box-shadow:none}
 .m3-nav-drawer.is-modal.open{box-shadow:var(--md-sys-elevation-level2)}
@@ -153,15 +155,8 @@
 ::view-transition-group(page){animation-duration:var(--md-sys-motion-spring-expressive-default-spatial-duration)}
 @keyframes m3-fade-out{to{opacity:0}}
 @keyframes m3-fade-in{from{opacity:0;transform:scale(.96)}}
-/* Cards and tiles rise in when a page mounts, staggered 30ms each (first 8), on the Expressive fast spatial spring. */
-.summary-stat,.panel,.service-card,.m3-card{animation:m3-rise var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial) both}
-
-
-
-
-
-
-@keyframes m3-rise{from{opacity:0;transform:translateY(16px)}}
+/* No card/panel page-entrance animation here: the single page switch entrance is the WAAPI
+   transition in m3.jsx (27 Nov audit, O1). The focus-morph shared element keeps its rules above. */
 @media (prefers-reduced-motion:reduce){
   ::view-transition-old(page),::view-transition-new(page),::view-transition-group(page){animation:none}
 }

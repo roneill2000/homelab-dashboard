@@ -35,7 +35,8 @@ const skipViewTransition=()=>reducedMotion()||inWebView();
 // morphs from the old title (or the tapped element) into the new one: a copy of the old one glides and resizes onto the
 // new title while it fades in. A view transition did this before, but it captured the whole page first, which dropped
 // one or two frames per switch at 120 Hz, and Android WebView mis-composited it, so this also runs in the app.
-export function withPageTransition(update,from,origin){
+export function withPageTransition(update,from,origin,opts={}){
+  const {animateTitle=true}=opts;
   const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
   if(reducedMotion()){update();return settle()}
   const src=from?.isConnected?from:null;let ghost=null,r0=null;
@@ -46,7 +47,8 @@ export function withPageTransition(update,from,origin){
   ReactDOM.flushSync(update);
   const content=document.querySelector('.m3-app__content');if(!content?.animate)return settle();
   const css=getComputedStyle(document.documentElement),easing=css.getPropertyValue('--md-sys-motion-spring-expressive-slow-spatial').trim()||'cubic-bezier(0.2,0,0,1)';
-  const duration=parseFloat(css.getPropertyValue('--md-sys-motion-spring-expressive-slow-spatial-duration'))||600;
+  // 250-350 ms page entrance (27 Nov audit, O1): one WAAPI entrance per switch, transform/opacity only.
+  const duration=Math.min(parseFloat(css.getPropertyValue('--md-sys-motion-spring-expressive-slow-spatial-duration'))||600,300);
   const title=content.querySelector('.m3-page-header__title'),header=title?.closest('.m3-page-header');
   // The header itself holds still so the title's own motion isn't added to the slide; its other parts slide with the page.
   const parts=[...content.children].flatMap(c=>c.classList.contains('m3-top-app-bar')?[]:c===header?[...header.querySelectorAll('.m3-page-header__subtitle'),...[...header.children].slice(1)]:[c]);
@@ -59,11 +61,13 @@ export function withPageTransition(update,from,origin){
   // ones drop in from above), since the rail sits beside the content and scale alone moves it little.
   const lift=origin&&window.innerWidth>=840?Math.max(-100,Math.min(100,(origin.y-window.innerHeight/2)*.5)):0;
   const grow=el=>{const r=el.getBoundingClientRect();return [{opacity:0,transformOrigin:`${origin.x-r.left}px ${origin.y-r.top}px`,transform:`translateY(${lift}px) scale(${startScale})`},{opacity:1,transformOrigin:`${origin.x-r.left}px ${origin.y-r.top}px`,transform:'none'}]};
-  const runs=parts.map(c=>c.animate(origin?grow(c):rise,{duration,easing}));
+  // One entrance per switch; the first few parts are staggered lightly so the layers do not
+  // all animate in the same frame (27 Nov audit, O1: stagger capped at ~120 ms total).
+  const runs=parts.map((c,i)=>c.animate(origin?grow(c):rise,{duration,easing,delay:Math.min(i*30,120),fill:'backwards'}));
   // Nav switches: the old title leaves with the old page and the new one rises in (a fading copy of the old word read
   // as the wrong title). A tapped element (from) still morphs into the title.
-  if(title&&!from)runs.push(title.animate(origin?grow(title):[{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'none'}],{duration:Math.min(duration,origin?duration:420),easing}));
-  else if(title&&ghost&&r0){const r1=title.getBoundingClientRect();
+  if(animateTitle&&title&&!from)runs.push(title.animate(origin?grow(title):[{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'none'}],{duration:Math.min(duration,origin?duration:420),easing}));
+  else if(animateTitle&&title&&ghost&&r0){const r1=title.getBoundingClientRect();
     if(r1.width&&r1.height&&r0.width&&r0.height){document.body.appendChild(ghost);
       // One uniform scale (never separate x/y, which squashed and stretched the text), kept near 1 so a big tile doesn't balloon the title.
       const dx=r0.left-r1.left,dy=r0.top-r1.top,k=Math.max(.6,Math.min(1.4,Math.min(r0.width/r1.width,r0.height/r1.height))),sx=k,sy=k;
@@ -140,7 +144,7 @@ export function IconButton({icon,label,selected,tonal,touch,className,href,iconS
 export function Segmented({label,options,value,onChange,className}){
   return <div className={cx('m3-segmented',className)} role="group" aria-label={label}>
     {options.map(([v,text])=><button type="button" key={v} className="m3-segment m3-state" aria-pressed={value===v} onClick={()=>onChange(v)}>
-      <Icon name="check" size={18} className="m3-segment__check"/>{text}</button>)}
+      {text}<Icon name="check" size={18} className="m3-segment__check"/></button>)}
   </div>;
 }
 

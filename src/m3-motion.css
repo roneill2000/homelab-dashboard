@@ -11,21 +11,9 @@
 @keyframes m3-page-out{to{opacity:0;transform:translateY(-12px)}}
 @keyframes m3-page-in{from{opacity:0;transform:translateY(40px)}}
 
-/* Content arrives in a stagger: each item rises 28px and grows from 96%, 45ms after the one before (first 10 per group). */
-.ov-hero,.summary-stat,.summary-tile,.disk-row,.ai-task,.ai-model--row,.page-summary,.panel,.m3-card,.service-card,.service-group{
-  animation:m3-arrive var(--md-sys-motion-spring-expressive-slow-spatial-duration) var(--md-sys-motion-spring-expressive-slow-spatial) backwards}
-.service-card.service-card--row{animation:m3-arrive var(--md-sys-motion-spring-expressive-slow-spatial-duration) var(--md-sys-motion-spring-expressive-slow-spatial) backwards}
-@keyframes m3-arrive{from{opacity:0;transform:translateY(28px) scale(.96)}}
-:is(.summary-grid,.summary-tiles,.disk-rows,.service-list,.service-grid,.ai-model-list,.ai-tasks,.two-grid,.host-grid)>:nth-child(2){animation-delay:45ms}
-:is(.summary-grid,.summary-tiles,.disk-rows,.service-list,.service-grid,.ai-model-list,.ai-tasks,.two-grid,.host-grid)>:nth-child(3){animation-delay:90ms}
-:is(.summary-grid,.summary-tiles,.disk-rows,.service-list,.service-grid,.ai-model-list,.ai-tasks,.two-grid,.host-grid)>:nth-child(4){animation-delay:135ms}
-:is(.summary-grid,.summary-tiles,.disk-rows,.service-list,.service-grid,.ai-model-list,.ai-tasks,.two-grid,.host-grid)>:nth-child(5){animation-delay:180ms}
-:is(.summary-grid,.summary-tiles,.disk-rows,.service-list,.service-grid,.ai-model-list,.ai-tasks,.two-grid,.host-grid)>:nth-child(6){animation-delay:225ms}
-:is(.summary-grid,.summary-tiles,.disk-rows,.service-list,.service-grid,.ai-model-list,.ai-tasks,.two-grid,.host-grid)>:nth-child(7){animation-delay:270ms}
-:is(.summary-grid,.summary-tiles,.disk-rows,.service-list,.service-grid,.ai-model-list,.ai-tasks,.two-grid,.host-grid)>:nth-child(8){animation-delay:315ms}
-:is(.summary-grid,.summary-tiles,.disk-rows,.service-list,.service-grid,.ai-model-list,.ai-tasks,.two-grid,.host-grid)>:nth-child(n+9){animation-delay:360ms}
-.ov-hero .summary-stat:nth-child(1){animation-delay:120ms}.ov-hero .summary-stat:nth-child(2){animation-delay:165ms}
-.ov-hero .summary-stat:nth-child(3){animation-delay:210ms}.ov-hero .summary-stat:nth-child(4){animation-delay:255ms}
+/* No card/panel page-entrance animation here: the single page switch entrance is the WAAPI
+   transition in m3.jsx (one entrance per switch, 300 ms, transform/opacity only — 27 Nov audit, O1).
+   The m3-arrive keyframe stays for the sheet items below. */
 
 /* Hero: the status shape pops in turning, then keeps a slow turn (the icon counter-rotates so it stays upright). */
 /* One animation per element: two transform animations on the same element push both onto the main thread (Chrome's
@@ -42,8 +30,8 @@
 
 /* Shape morph on interaction: surfaces you can press round their corners further on hover and squeeze on press. */
 .service-card,.summary-link,.ai-model--row,.disk-row,.summary-tile,.m3-nav-drawer__item{
-  transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
-             transform var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial)}
+  transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
+             transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
 @media (hover:hover){
   .service-card:not(.service-card--row):hover,.summary-link:hover{border-radius:var(--md-sys-shape-corner-extra-large)}
   .service-card.service-card--row:hover,.ai-model--row:hover{border-radius:var(--md-sys-shape-corner-large);z-index:1}
@@ -73,6 +61,7 @@
 .segments button[aria-pressed=true] .material-symbols-rounded,:is(.segments button,.m3-segment).selected .material-symbols-rounded{animation:m3-pop var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) backwards}
 .is-sheet.open .m3-sheet__handle{animation:m3-handle var(--md-sys-motion-spring-expressive-slow-spatial-duration) var(--md-sys-motion-spring-expressive-slow-spatial) 120ms backwards}
 @keyframes m3-handle{from{transform:scaleX(.3)}}
+@keyframes m3-arrive{from{opacity:0;transform:translateY(28px) scale(.96)}}
 .is-sheet.open .m3-nav-drawer__item{animation:m3-arrive var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial) backwards}
 .is-sheet.open .m3-nav-drawer__item:nth-of-type(2){animation-delay:30ms}.is-sheet.open .m3-nav-drawer__item:nth-of-type(3){animation-delay:60ms}.is-sheet.open .m3-nav-drawer__item:nth-of-type(4){animation-delay:90ms}.is-sheet.open .m3-nav-drawer__item:nth-of-type(5){animation-delay:120ms}
 .m3-snackbar{animation:m3-snack var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial) backwards}
@@ -82,8 +71,8 @@
    it off to a small corner and squashes it 5%; release springs back past round (spatial spring overshoot). Icon buttons
    morph circle -> squircle. Arrow and open-in-new icons nudge toward where they go. Width never changes (no re-flow). */
 .m3-btn,.primary-button,.secondary-button,.text-button,.issue-chip,.segments button,.m3-segment{
-  transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
-             transform var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
+  transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
+             transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
              background-color var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects),
              box-shadow var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects)}
 @media (hover:hover){
@@ -92,12 +81,12 @@
   .m3-icon-btn:not(:disabled):hover{border-radius:var(--md-sys-shape-corner-large)}
   .m3-btn:not(:disabled):hover .material-symbols-rounded:is(:last-child){transform:translateX(3px)}
 }
-.m3-btn .material-symbols-rounded,.m3-icon-btn .material-symbols-rounded{transition:transform var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial)}
+.m3-btn .material-symbols-rounded,.m3-icon-btn .material-symbols-rounded{transition:transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
 /* Press = .is-pressing (added on pointerdown by m3.jsx, held for at least 240ms so a quick tap shows the whole morph) or
    :active (keyboard). Text buttons morph shape only - squashing a wide pill reads as a jump; small controls also squeeze. */
 :is(.m3-btn,.primary-button,.secondary-button,.issue-chip,.segments button,.m3-segment):not(:disabled):is(.is-pressing,:active){border-radius:var(--md-sys-shape-corner-small)}
 :is(.issue-chip,.segments button,.m3-segment):not(:disabled):is(.is-pressing,:active){transform:scale(.96)}
-.m3-icon-btn{transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),transform var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),background-color var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects)}
+.m3-icon-btn{transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial),background-color var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects)}
 .m3-icon-btn:not(:disabled):is(.is-pressing,:active){transform:scale(.9);border-radius:var(--md-sys-shape-corner-medium)}
 .m3-icon-btn:not(:disabled):is(.is-pressing,:active) .material-symbols-rounded{transform:scale(.9)}
 [aria-label="Refresh telemetry"]:is(.is-pressing,:active) .material-symbols-rounded{transform:rotate(-120deg)}
@@ -107,12 +96,9 @@
 /* Segmented buttons: fill and label colour switch at once. Fading them crossed light text over a light fill halfway
    through, so for a moment both labels vanished (the "laggy" look on the phone). The motion is the shape: corners
    morph, the chosen button settles with a small overshoot and its check slides open. */
-.m3-segmented .m3-segment{transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
-  transform var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial)}
-.m3-segmented .m3-segment__check{transition:width var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
-  margin-right var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
-  opacity var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects)}
-.m3-segmented .m3-segment:not([aria-pressed=true]) .m3-segment__check{transition-property:width,margin-right,opacity;transition-duration:var(--md-sys-motion-spring-expressive-fast-spatial-duration),var(--md-sys-motion-spring-expressive-fast-spatial-duration),0s}
+.m3-segmented .m3-segment{transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
+  transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
+.m3-segmented .m3-segment__check{transition:transform 280ms cubic-bezier(0.2,0,0,1),opacity 160ms linear}
 }
 /* Service icons sit on a Material shape that names their category (media clover, AI soft burst, network 4-sided cookie,
    infrastructure 12-sided cookie, tools sunny). The shape is drawn on ::before so the status dot is not clipped; on hover
