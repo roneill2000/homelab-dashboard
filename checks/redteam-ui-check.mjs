@@ -67,12 +67,13 @@ try{
   expect(/—\s*\/\s*—/.test(tile)).toBe(true);
   await p.context().close()});
 
- await test('6 Escape+Back stays on the page',async()=>{
+ await test('6 Escape then an explicit Back navigates (audit #2 B5: user navigation is never undone)',async()=>{
   const p=await page({w:412,h:915,phone:true});await p.goto(base+'#/overview');await p.waitForTimeout(1200);
   await p.goto(base+'#/storage');await p.waitForTimeout(1200);
   await p.getByRole('button',{name:/More/}).last().click();await p.waitForTimeout(600);
   await p.keyboard.press('Escape');await p.evaluate(()=>history.back());await p.waitForTimeout(1200);
-  expect(await p.evaluate(()=>location.hash)).toBe('#/storage');
+  expect(await p.evaluate(()=>location.hash)).toBe('#/overview');
+  expect(await p.locator('main h1').first().innerText()).toMatch(/Overview/);
   await p.context().close()});
 
  await test('7 Forward then one Back leaves the page',async()=>{

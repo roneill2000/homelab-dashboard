@@ -1150,7 +1150,7 @@ function App(){
   }else if(overlayPushedRef.current){
    overlayPushedRef.current=false;
    ignoreNextPopRef.current=true;
-   progBackAtRef.current=performance.now();
+   progBackAtRef.current={at:performance.now(),hash:location.hash}; // stamp the entry our back() lands on: the overlay entry shares its URL, so a duplicate pop of this close lands on the same hash
    history.back();
   }
  },[anyOverlay,useOverlayHistory]);
@@ -1162,9 +1162,14 @@ function App(){
  useEffect(()=>{
   const on=ev=>{
    if(ignoreNextPopRef.current){ignoreNextPopRef.current=false;return}
-   // A Back within 400 ms of our own history.back() (overlay closed by X, scrim or Escape) belongs to that close: undo it.
+   // A pop inside the overlay-close window belongs to that close only when it lands on the entry the close already
+   // landed on (a duplicate of our own history.back(), e.g. Android firing the system traversal on top of ours).
+   // A pop that lands anywhere else is a user navigation (Back press, hash change, pushState) and must be honoured -
+   // audit #2 B5: the old blind 400 ms guard history.forward()ed every such pop and bounced users to the old page.
    const r=parseRoute(location.hash);
-   if(progBackAtRef.current&&performance.now()-progBackAtRef.current<400&&!r.redirect){progBackAtRef.current=0;ignoreNextPopRef.current=true;history.forward();return}
+   const pb=progBackAtRef.current;
+   if(pb&&performance.now()-pb.at<400&&location.hash===pb.hash&&!r?.redirect){progBackAtRef.current=0;ignoreNextPopRef.current=true;history.forward();return}
+   progBackAtRef.current=0;
    // Forward into an old overlay entry: skip it rather than leave a dead Back press.
    if(ev.state?.overlay){if(!overlayPushedRef.current){ignoreNextPopRef.current=true;history.back()}return}
    if(overlayPushedRef.current){
