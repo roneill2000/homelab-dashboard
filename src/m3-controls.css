@@ -489,6 +489,11 @@ details[open]>summary:not(:has(.material-symbols-rounded))::after{transform:rota
 .text-button.inline{position:relative}
 .text-button.inline::after{content:'';position:absolute;left:0;right:0;top:50%;height:44px;transform:translateY(-50%)}
 .update-detail__link{min-height:44px}
+/* Phones: every touch target is 48 px tall (M3). Desktop keeps the 44 px look above. */
+@media (max-width:599px){
+  .text-button.inline::after{height:48px}
+  .update-detail__link,summary.update-group__title{min-height:48px}
+}
 /* Stacked Ask controls (narrow phones, zoomed text) never grow past the card. */
 .qwen-input-row>*,.ai-task--ask .qwen-input-row .m3-select--qwen{max-width:100%}
 /* The hidden top-bar title takes a fixed share of the bar (not its text width), so the search bar never shifts between pages. */
