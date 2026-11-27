@@ -1667,6 +1667,14 @@ function App(){
  const brandTitle=!fresh?'Waiting for data':hard?`${hard} ${hard===1?'thing needs':'things need'} attention`:calm;
  const brandSub=fresh?`${online} of ${known.length} monitored`:'Telemetry is reconnecting';
  const lastRead=valid(data.updated_at)?new Date(data.updated_at*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):null;
+ // Overview calm card (SPEC 2026-11-27): one supporting line under the title and a label/value/context tile each.
+ const calmSupport=bkPending?(lastRead?`Telemetry checked ${lastRead} · backups still loading`:'Backups still loading'):bkUnknown?(lastRead?`Telemetry checked ${lastRead} · backup status unavailable`:'Backup status unavailable'):(lastRead?`Everything reachable · checked ${lastRead}`:'Everything reachable');
+ const calmServicesCtx=known.length&&online<known.length?`${known.length-online} down`:'all reachable';
+ const calmDevices=sourceFresh(data.netalertx)&&valid(data.netalertx.connected);
+ const calmDevicesCtx=calmDevices?'on the network':'no reading yet';
+ const calmDnsCtx=dnsFresh&&valid(dns.pct)?`${num(dns.pct,1)}% blocked`:dnsFresh?(dns.blocking===true?'both Pi-holes protecting':dns.blocking===false?'both Pi-holes paused':'no readings'):'no reading yet';
+ const calmLogsFresh=sourceFresh(sys);
+ const calmLogsCtx=calmLogsFresh?(Number(alerts)===0?'quiet':`${num(sys.errors_24h)} errors · ${num(sys.warnings_24h)} warnings`):'no reading yet';
  const brand=cls=><a className={cls+' m3-brand'+(hard?' is-attention':'')+(!fresh?' is-stale':'')} href="#/overview" aria-label={`Overview. ${brandTitle}, ${brandSub}`} onClick={ev=>{ev.preventDefault();navigate('overview')}}><LogoMark size={32}/><span className="m3-brand__text"><strong>{brandTitle}</strong><small>{brandSub}</small></span></a>;
  const drawerBody=modal=><>{modal&&<span className="m3-sheet__handle" aria-hidden="true"/>}{modal&&<IconButton icon="close" label="Close navigation" className="m3-nav-drawer__close" touch onClick={()=>setMenu(false)}/>}{win==='compact'&&<h2 className="m3-sheet__title">More</h2>}{win!=='compact'&&brand('m3-nav-drawer__brand')}{drawerItems(modal)}{win!=='compact'&&<div className="m3-nav-drawer__footer"><Divider/><p className="m3-nav-drawer__meta m3-body-medium"><span className="live-dot"/> Local network 192.168.0.0/24 · {num(sourceFresh(data.netalertx)?data.netalertx.connected:null)} devices</p></div>}</>;
  const railItem=([id,label,icon],extra='')=><button key={id} type="button" className={'m3-nav-rail__item nav-item '+extra} onClick={()=>navigate(id)} aria-current={view===id?'page':undefined} aria-label={navName(id,label)+(id==='fleet'&&updBadge?` ${updBadge} pending`:'')}><span className="m3-nav-indicator"><BadgeHost count={id==='fleet'?updBadge:undefined}><Icon name={icon} size={24}/></BadgeHost></span><span className="m3-nav-label">{SHORT[id]}</span></button>;
@@ -1770,13 +1778,14 @@ function App(){
   {isCalm?<>
    <div className="ov-hero__head"><span className="ov-hero__glyph"><Icon name={bkPending?'schedule':bkUnknown?'help':'check_circle'} filled size={24}/></span>
     <div className="ov-hero__calm-text"><h2 id="ov-health" className="ov-hero__title">{calm}</h2>
+     <p className="ov-hero__sub">{calmSupport}</p>
      {issues.length>0&&<div className="status-line ok" role="status">{issues.map((i,k)=><button key={k} className="issue-chip soft" onClick={i.go}>{i.label}<Icon name="arrow" size={14}/></button>)}</div>}
     </div></div>
    <div className="ov-strip__stats">
-    <button className="summary-stat summary-link" onClick={()=>navigate('services')}><small>Services</small><strong>{online}<em>/{known.length}</em></strong></button>
-    <button className="summary-stat summary-link" onClick={()=>navigate('network')}><small>Devices</small><strong>{sourceFresh(data.netalertx)&&valid(data.netalertx.connected)?num(data.netalertx.connected):'—'}</strong></button>
-    <button className="summary-stat summary-link" onClick={()=>navigate('network')}><small>DNS</small><strong className="text-value">{dnsLabel}</strong></button>
-    <button className="summary-stat summary-link" onClick={()=>navigate('ops','ops-logs',{tab:'logs'})}><small>Logs 24h</small><strong>{sourceFresh(sys)?num(alerts):'—'}</strong></button>
+    <button className="summary-stat summary-link" onClick={()=>navigate('services')} aria-label={`Services ${online} of ${known.length}, ${calmServicesCtx}`}><small className="ov-strip__label">Services</small><strong>{online}<em>/{known.length}</em></strong><span className="ov-strip__context">{calmServicesCtx}</span></button>
+    <button className="summary-stat summary-link" onClick={()=>navigate('network')} aria-label={`Devices ${calmDevices?num(data.netalertx.connected):'no reading'}, ${calmDevicesCtx}`}><small className="ov-strip__label">Devices</small><strong>{calmDevices?num(data.netalertx.connected):'—'}</strong><span className="ov-strip__context">{calmDevicesCtx}</span></button>
+    <button className="summary-stat summary-link" onClick={()=>navigate('network')} aria-label={`DNS ${dnsLabel}, ${calmDnsCtx}`}><small className="ov-strip__label">DNS</small><strong className="text-value">{dnsLabel}</strong><span className="ov-strip__context">{calmDnsCtx}</span></button>
+    <button className="summary-stat summary-link" onClick={()=>navigate('ops','ops-logs',{tab:'logs'})} aria-label={`Logs 24h ${calmLogsFresh?num(alerts):'no reading'}, ${calmLogsCtx}`}><small className="ov-strip__label">Logs 24h</small><strong>{calmLogsFresh?num(alerts):'—'}</strong><span className="ov-strip__context">{calmLogsCtx}</span></button>
    </div>
   </>:<>
    <div className="ov-hero__head"><span className="ov-hero__glyph"><Icon name={!fresh?'schedule':'warning'} filled size={32}/></span>
