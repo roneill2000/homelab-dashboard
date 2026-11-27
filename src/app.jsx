@@ -1,3 +1,4 @@
+import {aiPollInterval} from './ai-poll.mjs';
 import {catalogRows} from './catalog.mjs';
 import {tokens as m3Tokens,SEED as PINE} from '../m3-tokens.mjs';
 import {LogoMark,withPageTransition,morph,CountUp,Icon,Button,IconButton,Segmented,Chip,BadgeHost,Card,LinearProgress,IndeterminateProgress,LoadingIndicator,tabbables,lockScroll,TextField,Dialog,Snackbar,ListItem,Divider,PageHeader,Section,useWindowClass,Skeleton,MenuSelect} from './m3.jsx';
@@ -61,7 +62,7 @@ function Chart({labels={},points:allPoints=[],keys=['read_bps','write_bps'],colo
  return <div ref={chartRef} className={'chart'+(inDialog?' chart--dialog':'')} onMouseLeave={()=>{if(!chartRef.current?.contains(document.activeElement))setHover(null)}} onDoubleClick={inDialog?undefined:openBig}>{legend&&!inDialog&&<div className="chart-legend" aria-hidden="true">{keys.map((k,i)=><span key={k}><i style={{background:colors[i]}}/>{labels[k]||k.split('_')[0]}</span>)}</div>}{!inDialog&&clean.length>=2&&<IconButton icon="open_in_full" label="Open larger chart" className="chart__expand" touch onClick={openBig}/>}{big&&<Dialog headline={big} labelId={'chart-dlg-'+(big||'').replace(/\W+/g,'-')} onClose={()=>setBig(null)} actions={<Button variant="text" onClick={()=>setBig(null)}>Close</Button>}><div className="chart-legend-big">{keys.map((k,i)=><span key={k}><i style={{background:colors[i]}}/>{labels[k]||k.split('_')[0]}</span>)}<span className="chart-legend-big__unit">{unit}</span></div><Chart {...props} height={Math.min(520,Math.round(window.innerHeight*.55))} inDialog/></Dialog>}
  {inDialog&&<div className="chart-zoom"><Segmented label="Y axis" value={fit?'fit':'full'} onChange={v=>setFit(v==='fit')} options={[['full','Full scale'],['fit','Fit to data']]}/><span className="chart-zoom__btns"><IconButton icon="zoom_out" label="Zoom out" disabled={!view} onClick={()=>zoomAt((start+end)/2,2)}/><IconButton icon="zoom_in" label="Zoom in" onClick={()=>zoomAt((start+end)/2,.5)}/><IconButton icon="restart_alt" label="Reset zoom" disabled={!view&&!fit} onClick={()=>{setView(null);setFit(false)}}/></span><small className="chart-zoom__hint">{coarseInput?'Pinch to zoom · two fingers to pan':'Drag across to zoom · scroll to zoom in or out'}</small></div>}
  <svg style={inDialog?{touchAction:'none'}:undefined} viewBox={`0 0 ${W} ${H}`} role="img" tabIndex="0" aria-label={`${keys.map(k=>(labels[k]||k.split('_')[0])).join(' and ')} history in ${unit}. Latest: ${keys.map(k=>`${(labels[k]||k.split('_')[0])} ${valid(points.at(-1)?.[k])?num(points.at(-1)[k]/divisor,1):'unavailable'}`).join(', ')}. Tap or use arrow keys to inspect samples.`} onPointerMove={ev=>{if(zMove(ev))return;if(ev.pointerType!=='touch'||ev.buttons)trackPointer(ev)}} onPointerDown={ev=>{zDown(ev);if(ev.pointerType!=='touch')trackPointer(ev)}} onPointerUp={zUp} onPointerCancel={zUp} onClick={trackPointer} onKeyDown={inspectKey} onFocus={()=>setHover(1)} onBlur={()=>setHover(null)}>
- {!inDialog&&<text x="42" y="11" className="chart-label chart-unit">{unit}</text>}{[0,.5,1].map(f=><g key={f}><line x1="42" x2={W-10} y1={H-25-f*(H-50)} y2={H-25-f*(H-50)} className="chart-grid"/><text x="1" y={H-22-f*(H-50)} className="chart-label">{num(f*max,max<10?2:0)}</text></g>)}
+ {!inDialog&&<text x="42" y="11" className="chart-label chart-unit">{unit}</text>}{[0,.5,1].map(f=><g key={f}><line x1="42" x2={W-10} y1={H-25-f*(H-50)} y2={H-25-f*(H-50)} className="chart-grid"/><text x="1" y={H-22-f*(H-50)} className="chart-label">{num(f*max,max<100?1:0)}</text></g>)}
  {drawn&&clean.length>=2&&keys.map((key,i)=>segments(key).map((part,j)=><path key={key+j} className="chart-line" d={part.map((p,n)=>`${n?'L':'M'}${x(p)},${y(p[key])}`).join(' ')} style={{stroke:colors[i]}} strokeWidth="2" strokeLinecap="round" fill="none" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/>))}
  {selected&&<line x1={x(selected)} x2={x(selected)} y1="10" y2={H-25} className="chart-cursor"/>}{selected&&keys.map((k,i)=>valid(selected[k])&&<circle key={k} cx={x(selected)} cy={y(selected[k])} r="4.5" className="chart-point" style={{fill:colors[i]}}/>)}
  {brush&&<rect className="chart-brush" x={x({ts:Math.min(...brush)})} y="10" width={Math.abs(x({ts:brush[1]})-x({ts:brush[0]}))} height={H-35}/>}
@@ -305,9 +306,9 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
  const [pausing,setPausing]=useState(false),[releasing,setReleasing]=useState(false);
  const qErr=d=>typeof d?.error==='string'?d.error:d?.error?.message||null;
  const qWho=x=>{const people=[queue?.holder,...(queue?.queue||[])].filter(Boolean);const n=queueClients[x?.client]||x?.client||'a session';return people.filter(y=>y.client===x?.client).length>1&&x?.session?`${n} · …${String(x.session).slice(-4)}`:n};
- async function runPause(v){setPausing(true);try{const d=await postAction('/api/action/ai-pause',{paused:v});ask(null);if(d.ok)notify(v?'AI paused: models unloaded, requests held until you resume.':'Local AI is running again.');else notify(qErr(d)||'The pause state could not be set.');refreshQueue?.()}catch{ask(null);notify('The pause state could not be set.');}finally{setPausing(false)}}
+ async function runPause(v){window.dispatchEvent(new Event('homelab-ai-action'));setPausing(true);try{const d=await postAction('/api/action/ai-pause',{paused:v});ask(null);if(d.ok)notify(v?'AI paused: models unloaded, requests held until you resume.':'Local AI is running again.');else notify(qErr(d)||'The pause state could not be set.');refreshQueue?.()}catch{ask(null);notify('The pause state could not be set.');}finally{setPausing(false)}}
  function togglePause(){const v=!paused;ask({type:'ai-pause',icon:v?'savings':'play_arrow',title:v?'Unload models & pause AI?':'Resume Local AI?',text:v?'Unloads any model in RTX 5070 Ti VRAM and holds incoming pi, Pocket and Open WebUI requests until you resume. Useful before launching a game.':'Allows pi, Pocket and Open WebUI requests to load models on the gaming PC again.',confirmLabel:v?'Pause AI · Free VRAM':'Resume AI',run:()=>runPause(v)})}
- async function runRelease(force,h){setReleasing(true);try{const d=await postAction('/api/action/ai-queue-release',force?{session:h.session,force:true}:{});ask(null);if(d.ok&&d.released===false)notify(d.reason?'The lease could not be released: '+d.reason+'.':'The lease could not be released.');else if(d.ok)notify('GPU lease released.');else notify(qErr(d)||'The lease could not be released.');refreshQueue?.()}catch{ask(null);notify('The lease could not be released.');}finally{setReleasing(false)}}
+ async function runRelease(force,h){window.dispatchEvent(new Event('homelab-ai-action'));setReleasing(true);try{const d=await postAction('/api/action/ai-queue-release',force?{session:h.session,force:true}:{});ask(null);if(d.ok&&d.released===false)notify(d.reason?'The lease could not be released: '+d.reason+'.':'The lease could not be released.');else if(d.ok)notify('GPU lease released.');else notify(qErr(d)||'The lease could not be released.');refreshQueue?.()}catch{ask(null);notify('The lease could not be released.');}finally{setReleasing(false)}}
  function askRelease(h){const force=h.state==='working';ask({type:force?'ai-queue-force':'ai-queue',icon:force?'warning':'bolt',title:force?'Force-release active GPU lease?':'Release GPU lease?',text:force?`${qWho(h)} is working right now. Releasing it lets another session interrupt it and swap the GPU mid-turn.`:`${qWho(h)} is not mid-turn, so the lease can go now: the next waiting session can start, and the released session keeps running normally on its next turn.`,confirmLabel:force?'Force release':'Release lease',run:()=>runRelease(force,h)})}
  // Strata is a second engine on the same GPU; the GPU broker loads whichever engine a chat asks for, so it is listed as one more model.
  const strata=ai?.strata||{},strataLive=sourceFresh(strata);
@@ -329,13 +330,13 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
  const speed=m=>{const profile=modelProfiles[m.id];const g=liveFeed&&'is_active' in liveFeed?liveFeed:pc;/* the 2 s live feed beats the 10 s storage snapshot (7 Nov) */const isLiveGen=g?.is_active&&g?.active_model===m.id&&valid(g?.active_speed);return isLiveGen?`${Number(g.active_speed).toFixed(1)} tok/s ${g?.is_recent?'recent':'live'}`:valid(profile?.speed)?`${profile.speed.toFixed(1)} tok/s recorded`:null};
  const facts=m=>[speed(m),valid(m.context_tokens)?`${num(m.context_tokens)} tokens context${!fresh(m)?' · last seen':''}`:null].filter(Boolean).join(' · ');
  const modelRow=m=><article className="m3-card panel ai-model ai-model--row" key={m.id}><div className="ai-model-title"><div><h3>{PC_MODEL_NAMES[m.id]||m.id}</h3><p className="ai-role">{[modelProfiles[m.id]?.role,facts(m)].filter(Boolean).join(' · ')}</p></div><Badge state={fresh(m)&&m.state==='failed'?false:null} label={fresh(m)?(labels[m.state]||'Unknown'):'Unavailable'}/></div>
-  {canChat(m)?<a className="m3-btn m3-btn--text m3-state text-button" href={chat(m.id)} target="_blank" rel="noreferrer">Open chat <Icon name="external" size={16}/></a>:<button className="m3-btn m3-btn--text m3-state text-button" disabled>{fresh(m)?'Web UI unavailable':'PC unavailable'}</button>}</article>;
+  {canChat(m)?<a className="m3-btn m3-btn--text m3-state text-button" href={chat(m.id)} target="_blank" rel="noreferrer" onClick={()=>window.dispatchEvent(new Event('homelab-ai-action'))}>Open chat <Icon name="external" size={16}/></a>:<button className="m3-btn m3-btn--text m3-state text-button" disabled>{fresh(m)?'Web UI unavailable':'PC unavailable'}</button>}</article>;
  return <section className="local-ai-section">
   <div className="ai-tasks">
    <article className="ai-task ai-task--chat" aria-labelledby="ai-chat-heading">
     <div className="ai-task__head"><span className="ai-task__icon"><Icon name="forum" size={24}/></span><div><h2 id="ai-chat-heading">Chat with a model</h2><p>Desktop models on the gaming PC, in Open WebUI</p></div></div>
     {loaded.map(m=><div className="ai-model is-featured" key={m.id}><div className="ai-model-title"><div><span className="ai-featured__badge">Loaded now</span><h3>{PC_MODEL_NAMES[m.id]||m.id}</h3>{modelProfiles[m.id]&&<p className="ai-role">{modelProfiles[m.id].role}</p>}<p className="ai-facts">{facts(m)}</p></div></div>
-     {canChat(m)?<a className="m3-btn m3-btn--filled m3-state" href={chat(m.id)} target="_blank" rel="noreferrer">Open chat <Icon name="external" size={18}/></a>:<button className="m3-btn m3-btn--filled m3-state" disabled>Web UI unavailable</button>}</div>)}
+     {canChat(m)?<a className="m3-btn m3-btn--filled m3-state" href={chat(m.id)} target="_blank" rel="noreferrer" onClick={()=>window.dispatchEvent(new Event('homelab-ai-action'))}>Open chat <Icon name="external" size={18}/></a>:<button className="m3-btn m3-btn--filled m3-state" disabled>Web UI unavailable</button>}</div>)}
     {live&&!loaded.length&&<p className="ai-task__note">No model is loaded. Choosing one in Open WebUI loads it (about 30 s).</p>}
     {!live&&<p className="ai-task__note ai-offline" role="status"><strong>{pcStatus}.</strong>{anyEngine?' The gaming PC is on; only its desktop model server is stopped, so the other engines keep working.':' It may be off, asleep, or its model server stopped. Wake it to chat;'} Status checks resume automatically.</p>}
     {live&&others.length>0&&<details className="ai-others"><summary>Other models <span className="count">{others.length}</span><Icon name="down" size={20} className="ai-others__chevron"/></summary><div className="ai-model-list">{others.map(modelRow)}</div><p className="source-note">One desktop model loads at a time. Opening a chat with another model switches to it (Strata takes about 2 minutes).</p></details>}
@@ -354,7 +355,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,power,ask,notify,refreshQueue}){
 
 // Gaming PC GPU (RTX 5070 Ti): server history from the storage collector (always recorded, 10 s samples, 24 h retention);
 // the 2 s ping to /api/ai/live only feeds the big live readings at the top.
-const pcGpuColors=['var(--md-chart-1)'],pcGpuMetrics={power:['power_w','Power','W'],cpu:['cpu_w','CPU power','W'],temperature:['temperature_c','Temperature','°C'],load:['utilization_pct','GPU load','%'],vram:['vram_used_mib','VRAM','MiB']};
+const pcGpuColors=['var(--md-chart-1)'],pcGpuMetrics={power:['power_w','Power','W'],cpu:['cpu_w','CPU power','W'],temperature:['temperature_c','Temperature','°C'],load:['utilization_pct','GPU load','%'],vram:['vram_used_mib','VRAM','GiB']};
 // NVML clocks event reasons (nvml.h nvmlClocksEventReason*): the driver's bitmask for what is holding the clocks down.
 // 0 means nothing is limiting them. A bit this table does not know is shown as hex, so a rare reason is never hidden.
 const gpuClockReasons=[[0x1,'idle'],[0x2,'application clock setting'],[0x4,'power limit'],[0x8,'hardware slowdown'],[0x20,'thermal (software)'],[0x40,'thermal (hardware)'],[0x80,'power brake'],[0x100,'display clock'],[0x400,'reliability policy']];
@@ -504,9 +505,12 @@ function EmGpuCard({gpu}){
  </article>}
 // The gaming PC beside the GPU: CPU load, disk reads, RAM and the driver, from the PC's own exporter
 // (pc/gpu_metrics.py). Basalt shows the same card on its sidebar (its "System" card).
+// Basalt reports the CPU as a raw OS string (e.g. Windows' "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel"):
+// show a friendly name instead. Unknown strings pass through unchanged.
+const friendlyCpuName=s=>({'Intel64 Family 6 Model 198 Stepping 2, GenuineIntel':'Intel Core Ultra 7 265KF'})[s]||s;
 function EmSystemCard({sys}){
  if(!sys)return null;
- const v=k=>valid(sys[k])?Number(sys[k]):null,cpu=v('cpu_pct'),disk=v('disk_read_mb'),ramU=v('ram_used_mib'),ramT=v('ram_total_mib');
+ const v=k=>valid(sys[k])?Number(sys[k]):null,cpu=v('cpu_pct'),disk=v('disk_read_mb'),ramU=v('ram_used_mib'),ramT=v('ram_total_mib'),cpuName=typeof sys.cpu_name==='string'?friendlyCpuName(sys.cpu_name):null;
  if(!cpu&&!disk&&!ramU&&!sys.driver&&!sys.cuda)return null;
  return <article className="m3-card m3-card--outlined panel emon-card emon-card--system">
   <header className="emon-hd"><b>System</b><span>{valid(sys.cores)?`${num(sys.cores)} cores`:''}</span></header>
@@ -516,7 +520,7 @@ function EmSystemCard({sys}){
    {ramU!==null&&<Meter label="RAM" value={ramT>0?100*ramU/ramT:null} detail={mibText(ramU,ramT)} color="var(--md-chart-1)"/>}
   </dl>
   {(sys.driver||sys.cuda)&&<p className="emon-foot">{[sys.driver&&`Driver ${sys.driver}`,sys.cuda&&`CUDA ${sys.cuda}`].filter(Boolean).join(' · ')}</p>}
-  {sys.cpu_name&&<p className="emon-foot">{sys.cpu_name}</p>}
+  {cpuName&&<p className="emon-foot">{cpuName}</p>}
  </article>}
 const spillText=s=>valid(s?.experts)?`${num(s.experts)} experts on SSD${valid(s.bytes)?` (${num(s.bytes/1073741824,1)} GiB)`:''}`:null;
 // Basalt's Experts card: the tier split of the last request's routed lookups (its drawSide), or for a dense model
@@ -696,7 +700,7 @@ function PcGpuPanel({live,history:h,ranges}){
  const gFresh=liveG&&liveAge!==null&&liveAge>=-5&&liveAge<=10,serverFresh=serverG&&sAge!==null&&sAge>=-5&&sAge<=30;
  const g=gFresh?liveG:serverFresh?serverG:(liveG||serverG);const fresh=gFresh||serverFresh;
  const v=k=>g&&valid(g[k])?g[k]:null;const name=(g?.name||'').replace(/^NVIDIA (GeForce )?/,'')||'Gaming PC GPU';
- const speed=live?.is_active&&valid(live.active_speed)?live.active_speed:null;const [key,label,unit]=pcGpuMetrics[metric];
+ const speed=live?.is_active&&valid(live.active_speed)?live.active_speed:null;const [key,label,unit0]=pcGpuMetrics[metric];const isVram=key==='vram_used_mib',unit=isVram?'GiB':unit0;
  // A reading counts only with a valid timestamp: the collector can hold an empty object ({}), and
  // new Date(undefined*1000) prints "Last reading Invalid Date" (15 Nov audit).
  const status=fresh?'Live':valid(g?.observed_at)?`Last reading ${new Date(g.observed_at*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}`:'Unavailable';
@@ -710,9 +714,9 @@ function PcGpuPanel({live,history:h,ranges}){
  return <section className="gpu-section pc-gpu"><div className="section-heading"><h2>Gaming PC GPU</h2>{ranges}</div><article className="m3-card m3-card--outlined panel gpu-panel">
   <header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="activity"/></span><div><h3>{name}</h3><p>{valid(v('power_limit_w'))?`${num(v('power_limit_w'))} W limit · `:''}readings recorded every 10 s, 24 h history</p></div></div><Badge state={fresh?true:null} label={status}/></header>
   {g?<><div className={'gpu-readings'+(fresh?'':' is-stale')}>{tiles.map(([k,l,u,dp])=><div key={k}><small>{l}</small><strong>{num(v(k),dp)}<em>{u}</em></strong></div>)}<div><small>Generation</small><strong>{speed!==null?num(speed,1):'—'}<em>tok/s</em></strong></div></div>
-  <div className="gpu-memory"><Meter label="VRAM" value={valid(v('vram_used_mib'))&&v('vram_total_mib')>0?100*v('vram_used_mib')/v('vram_total_mib'):null} detail={`${num(valid(v('vram_used_mib'))?v('vram_used_mib')/1024:null,1)} / ${num(valid(v('vram_total_mib'))?v('vram_total_mib')/1024:null,1)} GiB`} color="var(--md-custom-purple)"/></div>
+  <div className="gpu-memory"><Meter label="VRAM" value={valid(v('vram_used_mib'))&&v('vram_total_mib')>0?100*v('vram_used_mib')/v('vram_total_mib'):null} detail={`${num(valid(v('vram_used_mib'))?v('vram_used_mib')/1024:null,1)} / ${num(valid(v('vram_total_mib'))?v('vram_total_mib')/1024:null,1)} GiB`} color="var(--md-custom-purple)"/><p className="vram-hint" title="The PC exporter reads NVML directly; its VRAM runs ~300 MiB above nvidia-smi, which excludes reserved memory.">NVML reading from the PC exporter · ~300 MiB above nvidia-smi (reserved memory)</p></div>
   <div className="gpu-toolbar"><div className="segments" role="group" aria-label="Gaming PC GPU metric">{Object.entries(pcGpuMetrics).map(([k,[,l]])=><button key={k} className={metric===k?'selected':''} aria-pressed={metric===k} onClick={()=>setMetric(k)}>{l}</button>)}</div></div>
-  {points.length>1?<Chart points={points} keys={[key]} colors={pcGpuColors} labels={{[key]:label}} unit={unit} divisor={1} height={200} maxValue={key==='power_w'?v('power_limit_w'):key==='vram_used_mib'?v('vram_total_mib'):null} gapSeconds={Math.max(30,(h?.bucket_seconds||10)*2.5)}/>:<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No GPU history yet. Readings are recorded every 10 seconds while the gaming PC is awake.</p>}
+  {points.length>1?<Chart points={points} keys={[key]} colors={pcGpuColors} labels={{[key]:label}} unit={unit} divisor={isVram?1024:1} height={200} maxValue={key==='power_w'?v('power_limit_w'):isVram?(valid(v('vram_total_mib'))?v('vram_total_mib')/1024:null):null} gapSeconds={Math.max(30,(h?.bucket_seconds||10)*2.5)}/>:<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No GPU history yet. Readings are recorded every 10 seconds while the gaming PC is awake.</p>}
   <details className="storage-explainer"><summary>Metric details</summary><p>~10 s samples, recorded all the time · 24 h history · gaps = PC asleep or unreachable. Short bursts between samples can be missed.</p><p>{h?.history_since?`History starts ${new Date(h.history_since*1000).toLocaleString()}.`:'Waiting for samples.'}</p></details></>
   :<p className="source-note">{live?.gpu?.error||!h?'No reading from the gaming PC. It may be off or asleep, or the GPU metrics task isn’t installed (pc/Install-GpuMetrics.ps1).':'Waiting for the first reading…'}</p>}
  </article></section>}
@@ -815,6 +819,7 @@ function AskQwen({gpu,ai,slim=false,task=false}){
  async function submit(event){
   event.preventDefault();const text=prompt.trim();if(!text||text.length>3000||active)return;
   version.current++;setPosting(true);setError('');setExpanded(true);
+  window.dispatchEvent(new Event('homelab-ai-action'));
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
   try{const response=await fetch('/api/qwen',{method:'POST',headers:{'Content-Type':'application/json','X-Qwen-Request':'1'},body:JSON.stringify({prompt:text,target,homelab,history:askHistoryToSend()}),signal:controller.signal});const result=await response.json();if(!mounted.current)return;
    if(response.status===409){accept({...result,status:'busy',error:result.error||'The local model is in use. Waiting for it to become available.'});requestRef.current?.();}
@@ -1339,6 +1344,15 @@ function App(){
  },[]);
  useEffect(()=>{const label=view==='overview'?'Overview':navigation.find(n=>n[0]===view)?.[1];document.title=`${label} · Homelab`;
   if(navigatedRef.current&&!navModal){navigatedRef.current=false;requestAnimationFrame(()=>document.querySelector('main h1')?.focus({preventScroll:true}))}},[view,navModal]);
+ // Sub-tab changes (clicks and hash/popstate) focus the newly selected tab, not the previously clicked one. Page-level
+ // switches keep the h1 focus above; first page load and live data refreshes do nothing.
+ const prevSubTabRef=useRef(null);
+ useEffect(()=>{
+  const prev=prevSubTabRef.current;
+  prevSubTabRef.current={view,tab};
+  if(!prev||prev.view!==view||prev.tab===tab)return;
+  requestAnimationFrame(()=>{const el=document.querySelector('main [role="tab"][aria-selected="true"]');if(el&&el.getClientRects().length)el.focus({preventScroll:true});});
+ },[view,tab]);
  const trapTab=ev=>{if(ev.key!=='Tab')return;const n=tabbables(ev.currentTarget);if(!n.length)return;
   if(ev.shiftKey&&document.activeElement===n[0]){ev.preventDefault();n.at(-1).focus()}else if(!ev.shiftKey&&document.activeElement===n.at(-1)){ev.preventDefault();n[0].focus()}};
  const searchOpener=useRef(null);
@@ -1437,17 +1451,23 @@ function App(){
  // llama.cpp's idle sleep (fast /slots polling kept it loaded for hours). AbortController + in-flight guard.
  useEffect(()=>{
   if(view!=='ai'||tab==='history'){setAiLive(null);return}
-  let alive=true,controller,inflight=false;
+  let alive=true,controller,inflight=false,timer=null;
+  function schedule(){
+   clearTimeout(timer);if(!alive)return;
+   if(document.hidden){timer=setTimeout(schedule,10000);return}
+   timer=setTimeout(get,aiPollInterval({generating:aiGeneratingRef.current,queueHolder:queueHolderRef.current,forced:fastUntilRef.current>Date.now()}));
+  }
   async function get(){
    if(inflight)return;
    inflight=true;controller=new AbortController();const t=setTimeout(()=>controller.abort(),15000);
    try{const r=await fetch('/api/ai/live',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();if(alive)setAiLive(await r.json())}
    catch{if(alive&&!(controller.signal.aborted&&document.hidden))setAiLive(null)}
-   finally{clearTimeout(t);inflight=false}
+   finally{clearTimeout(t);inflight=false;schedule()}
   }
-  get();const iv=setInterval(()=>{if(!document.hidden)get()},2000);
-  const vis=()=>{if(!document.hidden)get()};document.addEventListener('visibilitychange',vis);
-  return()=>{alive=false;controller?.abort();clearInterval(iv);document.removeEventListener('visibilitychange',vis)}
+  fastGetters.current.add(get);
+  get();
+  const vis=()=>{if(!document.hidden){fastUntilRef.current=Date.now()+10000;get()}};document.addEventListener('visibilitychange',vis);
+  return()=>{alive=false;clearTimeout(timer);fastGetters.current.delete(get);controller?.abort();document.removeEventListener('visibilitychange',vis)}
  },[view,tab]);
  // /api/ai/monitor (Engine monitor, 21 Nov 2026): the same 2 s beat as /api/ai/live, on the same tabs only, and only
  // while the page is visible. Asking it is what tells the server it may poll the gaming PC; the browser never
@@ -1455,17 +1475,23 @@ function App(){
  useEffect(()=>{
   if(view!=='ai'||tab==='history'){setEmon(null);return}
   setEmon(emonCache.data&&Date.now()-emonCache.at<EMON_KEEP_MS?emonCache.data:EMON_LOADING);
-  let alive=true,controller,inflight=false;
+  let alive=true,controller,inflight=false,timer=null;
+  function schedule(){
+   clearTimeout(timer);if(!alive)return;
+   if(document.hidden){timer=setTimeout(schedule,10000);return}
+   timer=setTimeout(get,aiPollInterval({generating:aiGeneratingRef.current,queueHolder:queueHolderRef.current,forced:fastUntilRef.current>Date.now()}));
+  }
   async function get(){
    if(inflight)return;
    inflight=true;controller=new AbortController();const t=setTimeout(()=>controller.abort(),15000);
    try{const r=await fetch('/api/ai/monitor',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const d=await r.json();emonCache.data=d;emonCache.at=Date.now();if(alive)setEmon(d)}
    catch{if(alive&&!(controller.signal.aborted&&document.hidden))setEmon(null)}
-   finally{clearTimeout(t);inflight=false}
+   finally{clearTimeout(t);inflight=false;schedule()}
   }
-  get();const iv=setInterval(()=>{if(!document.hidden)get()},2000);
-  const vis=()=>{if(!document.hidden)get()};document.addEventListener('visibilitychange',vis);
-  return()=>{alive=false;controller?.abort();clearInterval(iv);document.removeEventListener('visibilitychange',vis)}
+  fastGetters.current.add(get);
+  get();
+  const vis=()=>{if(!document.hidden){fastUntilRef.current=Date.now()+10000;get()}};document.addEventListener('visibilitychange',vis);
+  return()=>{alive=false;clearTimeout(timer);fastGetters.current.delete(get);controller?.abort();document.removeEventListener('visibilitychange',vis)}
  },[view,tab]);
  // /api/ai/queue (Spec C, Part D): Local AI Live tab only - the GPUs tab doesn't render the queue card.
  useEffect(()=>{
@@ -1485,6 +1511,11 @@ function App(){
  },[view,tab]);
  // Tells the Android splash screen the dashboard has painted.
  useEffect(()=>{requestAnimationFrame(()=>requestAnimationFrame(()=>{try{window.AndroidBridge?.ready?.()}catch{}}))},[]);
+ // Fast-poll triggers (Ask, engine switch, queue actions): the two 2 s-beat effects below keep their own timers,
+ // but an immediate get() is requested by the trigger and the next interval is short while forced.
+ const fastUntilRef=useRef(0),aiGeneratingRef=useRef(false),queueHolderRef=useRef(false),fastGetters=useRef(new Set());
+ const triggerFast=()=>{fastUntilRef.current=Date.now()+15000;for(const g of [...fastGetters.current]){try{g()}catch{}}};
+ useEffect(()=>{const on=()=>triggerFast();window.addEventListener('homelab-ai-action',on);return()=>window.removeEventListener('homelab-ai-action',on)},[]);
  const [aiLive,setAiLive]=useState(null),[emon,setEmon]=useState(null),[aiQueue,setAiQueue]=useState(null),aiQueueGet=useRef(null),[upd,setUpd]=useState(null),[updData,setUpdData]=useState(null),[fleet,setFleet]=useState(()=>{try{return JSON.parse(localStorage.getItem('homelab.fleet.v1'))}catch{return null}}),[fleetError,setFleetError]=useState(false);
  // Fleet and backup state: the last copy shows at once (this browser's, then the server's cache), so the Overview
  // never reads green just because the ~8 s Proxmox probe hasn't answered. An old server copy triggers a quick re-ask.
@@ -1528,6 +1559,17 @@ function App(){
  useEffect(()=>{const onKey=ev=>{const editing=['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);const modal=document.querySelector('.m3-dialog,.m3-nav-drawer.is-modal.open,.m3-xrail.is-modal');if(((ev.key==='k'&&(ev.metaKey||ev.ctrlKey))||(ev.key==='/'&&!editing))&&!modal){ev.preventDefault();if(command&&!cmdClosing)closeCommand();else{setCmdClosing(false);setCmdIndex(0);setCommand(true)}}if(ev.key==='Escape'){if(command)closeCommand();if(!busy)setDialog(null);setMenu(false);setRailModal(false)}};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey)},[busy,command,cmdClosing]);
  useEffect(()=>{if(command)setCmdIndex(0)},[cmdSearch,command]);
  useEffect(()=>{if(!menu)return;const previous=document.activeElement;document.querySelector('.sidebar .nav-item')?.focus();return()=>{if(previous?.isConnected)previous.focus()}},[menu]);
+ // Idle-poll state: the two 2 s-beat effects re-read these on each reschedule.
+ const aiGenerating=(emon?.state==='generating'||emon?.state==='reading')||aiLive?.is_active===true;
+ aiGeneratingRef.current=aiGenerating;
+ queueHolderRef.current=!!aiQueue?.holder;
+ const wasActiveRef=useRef(false);
+ useEffect(()=>{
+  const active=aiGenerating||!!aiQueue?.holder;
+  if(active&&!wasActiveRef.current)for(const g of [...fastGetters.current]){try{g()}catch{}}
+  wasActiveRef.current=active;
+ },[aiGenerating,aiQueue?.holder]);
+
  const fresh=!!data.updated_at&&!error&&now/1000-data.updated_at<45;
  const dashboardData={...data,ai:storage?.ai};
  // First load only: a page/tab whose required slice hasn't arrived yet shows a skeleton; after a failure the normal states take over.

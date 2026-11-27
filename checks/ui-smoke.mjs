@@ -65,6 +65,20 @@ await page.getByRole('tab',{name:'Logs & review'}).click();
 assert.equal(await page.evaluate(()=>location.hash),'#/ops/logs');
 await page.getByRole('tab',{name:'Timeline'}).click();
 assert.equal(await page.evaluate(()=>location.hash),'#/ops/timeline');
+// Sub-tab focus (B5, 27 Nov audit): a click and a Back press both focus the newly selected tab.
+await page.goto((process.env.DASHBOARD_URL||'http://192.168.0.2/')+'#/ops/backups',{waitUntil:'domcontentloaded'});
+await page.getByRole('tab',{name:'Energy'}).click();
+await page.waitForTimeout(400);
+assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('role')),'tab');
+assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('aria-selected')),'true');
+await page.getByRole('tab',{name:'Logs & review'}).click();
+await page.waitForTimeout(400);
+await page.goBack();
+await page.waitForTimeout(600);
+assert.equal(await page.evaluate(()=>location.hash),'#/ops/energy');
+assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('role')),'tab');
+assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('aria-selected')),'true');
+
 // Local AI sub-tabs (and no duplicated Nightly log review on Local AI)
 await page.getByRole('button',{name:'Local AI',exact:true}).click();
 assert.equal(await page.getByRole('heading',{name:'Nightly log review'}).count(),0);
@@ -81,7 +95,47 @@ await page.setViewportSize({width:390,height:844});
 await page.getByRole('button',{name:/^(More|Open navigation)$/}).click();
 await page.getByRole('button',{name:'Storage',exact:true}).click();
 assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+
+// Tap targets >= 44x44 on every nav rail/bar, header and hero element (27 Nov audit, B7.1).
+for (const sel of ['.m3-nav-bar__item','.m3-nav-rail__item','.m3-xrail__item','.m3-top-app-bar button','.m3-search-bar']) {
+  const els = await page.locator(sel).all();
+  for (const el of els) {
+    const box = await el.boundingBox();
+    assert.ok(box && box.width >= 44 && box.height >= 44, `tap target < ${Math.round(box ? box.width : 0)}x${Math.round(box ? box.height : 0)} (< 44x44): ${sel}`);
+  }
+}
 await page.screenshot({path:'.preview/mobile.png',fullPage:true});
+// Calm hero: touch targets >= 48 px at 412 px (B6, 27 Nov audit). Calm state is stubbed, so the strip renders.
+const calmCtx = await browser.newContext({viewport:{width:412,height:915},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+await calmCtx.route('**/api/telemetry',r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({updated_at:Math.floor(Date.now()/1000),services:{},disks:[],netalertx:{connected:2,total:2,online:true,last_success_at:Math.floor(Date.now()/1000)},syslog:{errors_24h:0,warnings_24h:0,online:true,last_success_at:Math.floor(Date.now()/1000)},pihole:{primary:{online:true,last_success_at:Math.floor(Date.now()/1000)},secondary:{online:true,last_success_at:Math.floor(Date.now()/1000)},status:'ok',blocking:true},speedtest:{online:true}})}));
+const calmPage = await calmCtx.newPage();
+await calmPage.goto(process.env.DASHBOARD_URL||'http://192.168.0.2/',{waitUntil:'domcontentloaded'});
+await calmPage.locator('.ov-strip__stats .summary-stat').first().waitFor();
+for (const el of await calmPage.locator('.ov-strip__stats .summary-stat').all()) {
+  const h = await el.evaluate(e => e.getBoundingClientRect().height);
+  assert.ok(h >= 48, `hero stat height ${h} must be >= 48 px`);
+}
+await calmCtx.close();
+
+
+// Visible focus ring while tabbing: the first 12 Tab stops must each show an outline or ring (B7.1).
+await page.setViewportSize({width:1440,height:1000});
+await page.locator('body').click();
+let ringSeen = 0;
+for (let i = 0; i < 12; i++) {
+  await page.keyboard.press('Tab');
+  const ring = await page.evaluate(() => {
+    const e = document.activeElement;
+    if (!e || e === document.body) return null;
+    const cs = getComputedStyle(e);
+    if (cs.outlineStyle && cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) return 'outline';
+    if (cs.boxShadow && cs.boxShadow !== 'none') return 'box-shadow';
+    return null;
+  });
+  if (ring) ringSeen++;
+}
+assert.ok(ringSeen >= 2, `focus ring seen ${ringSeen} times in 12 Tab stops`);
+
 await page.getByRole('button',{name:'Find a service',exact:true}).click();
 await page.getByRole('combobox',{name:'Search service names, IPs or the web'}).fill('pve');
 await page.keyboard.press('Escape');

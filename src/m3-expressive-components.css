@@ -727,7 +727,7 @@ summary.update-group__title::-webkit-details-marker{display:none}
   .ov-hero--calm .ov-hero__glyph{width:36px;height:36px}
   .ov-hero--calm .ov-hero__title{font-size:var(--md-sys-typescale-title-medium-size);line-height:var(--md-sys-typescale-title-medium-line-height)}
   .ov-strip__stats{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-  .ov-hero--calm .summary-stat{justify-content:space-between;min-height:44px;padding:8px 10px;width:100%}
+  .ov-hero--calm .summary-stat,.ov-strip__stats .summary-stat{justify-content:space-between;min-height:48px;padding:8px 10px;width:100%}
 }
 
 /* URL-synced page sub-tabs (Operations, Hosts & containers, Local AI). */
@@ -793,3 +793,6 @@ summary.update-group__title::-webkit-details-marker{display:none}
 .m3-search-view .command-web{border-top:1px solid var(--md-sys-color-outline-variant)}
 .m3-search-view__footer{display:none;align-items:center;gap:16px;padding:8px 16px;border-top:1px solid var(--md-sys-color-outline-variant);font-size:12px;color:var(--md-sys-color-on-surface-variant)}
 @media (min-width:840px){.m3-search-view__footer{display:flex}}
+
+/* VRAM hint under the exporter's reading (NVML runs ~300 MiB above nvidia-smi). */
+.gpu-memory .vram-hint{margin:4px 0 0;font-size:11px;color:var(--md-sys-color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
