@@ -64,6 +64,14 @@ export function withPageTransition(update,from,origin,opts={}){
   // One entrance per switch; the first few parts are staggered lightly so the layers do not
   // all animate in the same frame (27 Nov audit, O1: stagger capped at ~120 ms total).
   const runs=parts.map((c,i)=>c.animate(origin?grow(c):rise,{duration,easing,delay:Math.min(i*30,120),fill:'backwards'}));
+  // Late parts (27 Nov, Ryan: the Local AI graph popped in): sections that mount a frame or two after the switch (state
+  // set in an effect, e.g. the Engine monitor) were not in `parts` and appeared at full opacity. Give any child added
+  // while the entrance runs the same entrance, ending with the rest of the page (never a second animation).
+  const t0=performance.now();
+  const late=new MutationObserver(list=>{const left=duration+120-(performance.now()-t0);if(left<60){late.disconnect();return}
+    for(const m of list)for(const n of m.addedNodes)if(n.nodeType===1&&n.parentElement===content&&!n.classList.contains('m3-top-app-bar'))
+      n.animate(origin?grow(n):rise,{duration:left,easing,fill:'backwards'})});
+  late.observe(content,{childList:true});setTimeout(()=>late.disconnect(),duration+120);
   // Nav switches: the old title leaves with the old page and the new one rises in (a fading copy of the old word read
   // as the wrong title). A tapped element (from) still morphs into the title.
   if(animateTitle&&title&&!from)runs.push(title.animate(origin?grow(title):[{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'none'}],{duration:Math.min(duration,origin?duration:420),easing}));
