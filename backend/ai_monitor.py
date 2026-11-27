@@ -422,12 +422,40 @@ def pause_snapshot():
             'game_paused': game_paused_cached()}
 
 
+def pc_awake_detail(now=None):
+    """The one awake signal for the whole dashboard: True when any known source says the gaming PC is up.
+    The GPU exporter (:9835, NVML) is trusted only while its newest sample is <=30 s old; engine sources are
+    trusted while the collector reports them online. Returns (online, via, observed_at)."""
+    now = now if isinstance(now, (int, float)) else time.time()
+    with _lock:
+        latest = copy.deepcopy(_latest)
+        gpu = copy.deepcopy(_pc_gpu)
+    sample = (gpu or {}).get('latest')
+    if isinstance(sample, dict):
+        at = sample.get('observed_at')
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= now - at <= 30:
+            return True, 'gpu-exporter', int(at)
+    for key in ('desktop', 'kv', 'ink', 'strata', 'coder'):
+        src = latest.get(key) or {}
+        if src.get('online') is True:
+            at = src.get('last_success_at') or src.get('observed_at') or now
+            return True, key, int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else int(now)
+    return False, None, None
+
+
+def pc_awake(now=None):
+    """True when the gaming PC reads as awake (any fresh source above)."""
+    return pc_awake_detail(now)[0]
+
+
 def snapshot():
     with _lock:
         result = copy.deepcopy(_latest)
         if _switch:
             result['switch'] = dict(_switch)
-        return dict(pause_snapshot(), **result)
+    online, via, observed_at = pc_awake_detail()
+    result['pc'] = dict(online=online, via=via, observed_at=observed_at)
+    return dict(pause_snapshot(), **result)
 
 
 # Manual pause (gaming mode, SPEC 2026-11-19 Part 2): the broker and the dashboard run as separate processes, so the

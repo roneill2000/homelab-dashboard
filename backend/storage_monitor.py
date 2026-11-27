@@ -96,7 +96,7 @@ def collect():
     except Exception:pc_gpu=None
     try:gpu_monitor.pc_collect(connect,pc_gpu,now)  # keeps the reading the energy log already has; no new requests to the PC
     except Exception as exc:print('PC GPU collector:',type(exc).__name__,flush=True)
-    try:energy_monitor.collect(connect,hosts,pc_gpu,(ai_monitor.snapshot().get('desktop') or {}).get('online') is True,now)
+    try:energy_monitor.collect(connect,hosts,pc_gpu,ai_monitor.pc_awake(now) is True,now)
     except Exception as exc:print('Energy collector:',type(exc).__name__,flush=True)
     rows, latest = [], {}
     for key, name, host, device, mount, description in DISKS:
