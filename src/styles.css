@@ -904,6 +904,8 @@ h1{font-size:36px}
 .ai-pause-banner p{margin:2px 0 0;font-size:13px;line-height:1.4}
 /* Agents & queue card (SPEC 2026-11-19 Part 3), top of Operations -> Timeline. */
 .agents-card{margin-bottom:24px}
+/* Audit #2 B4: the loading card reserves the filled card's height so the Timeline below does not jump when the queue arrives (CLS 0.14 -> <0.02). */
+.agents-card--loading{min-height:340px}
 .agents-card .panel-header{margin-bottom:8px}
 .agents-job{display:flex;gap:10px;align-items:flex-start;margin-top:8px}
 .agents-job__dot{flex:none;width:9px;height:9px;border-radius:50%;margin-top:6px;background:var(--md-sys-color-surface-variant)}

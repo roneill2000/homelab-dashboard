@@ -181,13 +181,14 @@ function RecoveryReadiness({cb,activity,failed}){
 // Agents & pi-queue card (SPEC 2026-11-19 Part 3): read-only fleet status from /api/agents (a Proxmox probe
 // through the homelab-update bridge: pi-queue jobs on the agents LXC, agent systemd units, change-log entries).
 // Jobs show name + model + status only - never the prompt text.
+let lastAgents=null; // module-level cache (audit #2 B4): the last good queue payload survives remounts, like lastEvents
 function AgentsQueue(){
- const [data,setData]=useState(null),[err,setErr]=useState(false),inflight=useRef(false);
- useEffect(()=>{let alive=true;async function get(){if(inflight.current)return;inflight.current=true;try{const r=await fetch('/api/agents',{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error();const d=await r.json();if(alive){setData(d);setErr(false)}}catch{if(alive)setErr(true)}finally{inflight.current=false}}get();const iv=setInterval(()=>{if(!document.hidden)get()},60000);const vis=()=>{if(!document.hidden)get()};document.addEventListener('visibilitychange',vis);return()=>{alive=false;clearInterval(iv);document.removeEventListener('visibilitychange',vis)}},[]);
+ const [data,setData]=useState(lastAgents),[err,setErr]=useState(false),inflight=useRef(false);
+ useEffect(()=>{let alive=true;async function get(){if(inflight.current)return;inflight.current=true;try{const r=await fetch('/api/agents',{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error();const d=await r.json();lastAgents=d;if(alive){setData(d);setErr(false)}}catch{if(alive)setErr(true)}finally{inflight.current=false}}get();const iv=setInterval(()=>{if(!document.hidden)get()},60000);const vis=()=>{if(!document.hidden)get()};document.addEventListener('visibilitychange',vis);return()=>{alive=false;clearInterval(iv);document.removeEventListener('visibilitychange',vis)}},[]);
  const q=data?.queue||{},units=data?.units||[],changes=data?.recent_changes||[];
  const running=q.running||[],pending=q.pending||[],done=q.done||[],failed=q.failed||[];
  const when=ts=>valid(ts)?new Date(ts*1000).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
- if(!data&&!err)return <article className="m3-card m3-card--outlined panel agents-card" aria-label="Agents and queue"><p className="muted" style={{margin:0}}>Collecting agent queue status…</p></article>;
+ if(!data&&!err)return <article className="m3-card m3-card--outlined panel agents-card agents-card--loading" aria-label="Agents and queue"><p className="muted" style={{margin:0}}>Collecting agent queue status…</p></article>;
  return <article className="m3-card m3-card--outlined panel agents-card" aria-label="Agents and queue">
   <header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="smart_toy"/></span><div><h3>Agents & queue</h3><p>pi-queue jobs, agent units and the agent change log</p></div></div>
   <Badge state={data?.available===false?null:running.length?true:null} label={data?.available===false?'Unavailable':running.length?'Job running':'Idle'}/></header>
