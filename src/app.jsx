@@ -1347,7 +1347,15 @@ function App(){
   const prev=prevSubTabRef.current;
   prevSubTabRef.current={view,tab};
   if(!prev||prev.view!==view||prev.tab===tab)return;
-  requestAnimationFrame(()=>{const el=document.querySelector('main [role="tab"][aria-selected="true"]');if(el&&el.getClientRects().length)el.focus({preventScroll:true});});
+  // First-visit tab clicks swap the page for the skeleton, unmounting the tab list mid-focus: retry until the
+  // selected tab renders again. Never on first load or data refreshes.
+  let cancelled=false,tries=0;
+  const tryFocus=()=>{if(cancelled)return;
+   const el=document.querySelector('main .page-tabs [role="tab"][aria-selected="true"]');
+   if(el&&el.getClientRects().length){el.focus({preventScroll:true});return}
+   if(tries++<120)setTimeout(tryFocus,100)};
+  requestAnimationFrame(tryFocus);
+  return()=>{cancelled=true};
  },[view,tab]);
  const trapTab=ev=>{if(ev.key!=='Tab')return;const n=tabbables(ev.currentTarget);if(!n.length)return;
   if(ev.shiftKey&&document.activeElement===n[0]){ev.preventDefault();n.at(-1).focus()}else if(!ev.shiftKey&&document.activeElement===n.at(-1)){ev.preventDefault();n[0].focus()}};
