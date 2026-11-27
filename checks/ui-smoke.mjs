@@ -115,6 +115,21 @@ for (const el of await calmPage.locator('.ov-strip__stats .summary-stat').all())
   const h = await el.evaluate(e => e.getBoundingClientRect().height);
   assert.ok(h >= 48, `hero stat height ${h} must be >= 48 px`);
 }
+// Calm card: supporting line under the title, per-tile label/value/context, accessible name = label + value + context.
+const calmHero = calmPage.locator('.ov-hero--calm');
+const supporting = calmHero.locator('.ov-hero__sub');
+await supporting.waitFor();
+assert.ok((await supporting.textContent())?.trim().length > 0, 'calm hero must carry a supporting line');
+for (const el of await calmPage.locator('.ov-strip__stats .summary-stat').all()) {
+  const label = await el.locator('.ov-strip__label').textContent().catch(() => '');
+  const value = (await el.locator('strong').textContent().catch(() => ''))?.trim();
+  const ctx = (await el.locator('.ov-strip__context').textContent().catch(() => ''))?.trim();
+  const name = (await el.getAttribute('aria-label'))?.trim();
+  assert.ok(label?.trim(), 'tile must have a label');
+  assert.ok(value, 'tile must have a value');
+  assert.ok(ctx, 'tile must have a non-empty context line');
+  assert.ok(name, 'tile must have an accessible name');
+}
 await calmCtx.close();
 
 
