@@ -1,9 +1,9 @@
 {
-  "icons_hash": "01f7bb41fb4fd01176a08f5b60f1e9c98bcadd5852d03269199d20d8dd804466",
+  "icons_hash": "0fb67e8826be5b88ddc9984bd9823b25b17fcb2a3cf21e544397e69f870c6547",
   "fonts": {
     "google-sans-code": "google-sans-code-latin-98eee6fe.woff2",
     "google-sans-flex": "google-sans-flex-latin-9ec7b22b.woff2",
     "roboto-flex": "roboto-flex-latin-6ccf7a98.woff2",
-    "material-symbols-rounded": "material-symbols-rounded-6d653472.woff2"
+    "material-symbols-rounded": "material-symbols-rounded-063b28ea.woff2"
   }
 }
