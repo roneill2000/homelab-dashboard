@@ -1,4 +1,5 @@
 import {aiPollInterval} from './ai-poll.mjs';
+import {num,fmtMem,fmtDisk,fmtRate,fmtRelative,fmtTokens} from './format.js';
 import {catalogRows} from './catalog.mjs';
 import {tokens as m3Tokens,SEED as PINE} from '../m3-tokens.mjs';
 import {LogoMark,withPageTransition,morph,CountUp,Icon,Button,IconButton,Segmented,Chip,BadgeHost,Card,LinearProgress,IndeterminateProgress,LoadingIndicator,tabbables,lockScroll,TextField,Dialog,Snackbar,ListItem,Divider,PageHeader,Section,useWindowClass,Skeleton,MenuSelect,AppearanceMenu} from './m3.jsx';
@@ -6,9 +7,8 @@ import {LogoMark,withPageTransition,morph,CountUp,Icon,Button,IconButton,Segment
 const serviceUrl=id=>catalog.find(c=>c.id===id)?.url;
 const {useState,useEffect,useLayoutEffect,useRef,useMemo}=React;
 const valid=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
-const num=(v,dp=0)=>valid(v)?Number(v).toLocaleString(undefined,{maximumFractionDigits:dp}):'—';
-const rate=v=>valid(v)?num(Number(v)/1e6,1):'—';
-const size=v=>!valid(v)?'—':v>=1e12?`${num(v/1e12,2)} TB`:`${num(v/1e9,1)} GB`;
+const rate=v=>fmtRate(v)?.replace(' MB/s','')||'—';
+const size=v=>fmtDisk(v)||'—';
 const bounded=v=>Math.max(0,Math.min(100,Number(v)||0));
 const maskWan=ip=>{const m=String(ip||'').split('.');return m.length===4?`${m[0]}.${m[1]}.·.·`:String(ip||'—')};
 function useStored(key,initial){const [v,set]=useState(()=>{try{return JSON.parse(localStorage.getItem(key))??initial}catch{return initial}});useEffect(()=>{try{localStorage.setItem(key,JSON.stringify(v))}catch{}},[v]);return [v,set]}
@@ -29,7 +29,13 @@ function Chart({labels={},points:allPoints=[],keys=['read_bps','write_bps'],colo
   const [big,setBig]=useState(null);const props={labels,points:allPoints,keys,colors,unit,divisor,gapSeconds,maxValue};
   // Enlarged chart only: zoom the time axis (drag across it, scroll, pinch, or the buttons) and fit the y axis to what's
   // visible. view is [from,to] in seconds; null is the whole loaded range. The small charts keep the honest full scale.
-  const [view,setView]=useState(null),[fit,setFit]=useState(false),[brush,setBrush]=useState(null);
+  // Fit the y axis by default when the whole range is under ~15% of the full scale (the common case for small peaks).
+  const niceMax=v=>{const e=10**Math.floor(Math.log10(v)),f=v/e;return (f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10)*e};
+  const floor0={'MB/s':10,'Mbps':10,'ms':20,'I/O':4,'°C':100,'W':100}[unit]||1;
+  const peak0=Math.max(0,...allPoints.flatMap(p=>keys.map(k=>(Number(p[k])||0)/divisor)));
+  const fullScale0=valid(maxValue)&&maxValue>0?maxValue:unit==='%'?100:Math.max(floor0,niceMax(Math.max(1,peak0)*1.1));
+  const [fit,setFit]=useState(()=>inDialog&&peak0>0&&fullScale0>0&&peak0<0.15*fullScale0),[brush,setBrush]=useState(null);
+  const [view,setView]=useState(null);
   const fullStart=allPoints[0]?.ts,fullEnd=allPoints.at(-1)?.ts;
   const points=view?allPoints.filter((p,i,a)=>p.ts>=view[0]&&p.ts<=view[1]||(a[i+1]&&a[i+1].ts>=view[0]&&p.ts<view[0])||(a[i-1]&&a[i-1].ts<=view[1]&&p.ts>view[1])):allPoints;
   const clampView=(a,b)=>{if(!fullStart||!fullEnd)return null;const span=Math.max(60,Math.min(fullEnd-fullStart,b-a));let s0=Math.max(fullStart,Math.min(a,fullEnd-span));const e0=s0+span;return e0-s0>=fullEnd-fullStart-1?null:[s0,e0]};
@@ -39,7 +45,7 @@ function Chart({labels={},points:allPoints=[],keys=['read_bps','write_bps'],colo
   const [drawn,setDrawn]=useState(false);useEffect(()=>{const id=requestAnimationFrame(()=>setDrawn(true));return()=>cancelAnimationFrame(id)},[]);
   // Measure before the first paint: the SVG scales by its aspect ratio, so a frame drawn at the 600px guess is too tall
   // and the enlarged-chart dialog visibly jumps when it shrinks back.
-  useLayoutEffect(()=>{const el=chartRef.current;if(!el)return;setChartWidth(Math.max(240,el.clientWidth));const ro=new ResizeObserver(([entry])=>setChartWidth(Math.max(240,entry.contentRect.width)));ro.observe(el);return()=>ro.disconnect()},[]);const clean=points.filter(p=>keys.some(k=>valid(p[k])));const niceMax=v=>{const e=10**Math.floor(Math.log10(v)),f=v/e;return (f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10)*e};// Each unit has a minimum scale so a quiet line stays near the floor instead of being stretched into a spike.
+  useLayoutEffect(()=>{const el=chartRef.current;if(!el)return;setChartWidth(Math.max(240,el.clientWidth));const ro=new ResizeObserver(([entry])=>setChartWidth(Math.max(240,entry.contentRect.width)));ro.observe(el);return()=>ro.disconnect()},[]);const clean=points.filter(p=>keys.some(k=>valid(p[k])));// Each unit has a minimum scale so a quiet line stays near the floor instead of being stretched into a spike.
   const floor={'MB/s':10,'Mbps':10,'ms':20,'I/O':4,'°C':100,'W':100}[unit]||1;const peak=Math.max(0,...clean.flatMap(p=>keys.map(k=>(Number(p[k])||0)/divisor)));
   const max=fit?niceMax(Math.max(peak*1.1,1e-3)):valid(maxValue)&&maxValue>0?maxValue:unit==='%'?100:Math.max(floor,niceMax(Math.max(1,peak)*1.1));
  const start=view?view[0]:points[0]?.ts,end=view?view[1]:points.at(-1)?.ts;const W=chartWidth,H=height;const x=p=>42+((p.ts-start)/Math.max(1,end-start))*(W-52);const y=v=>H-25-(Number(v)/divisor/max)*(H-50);
@@ -109,7 +115,7 @@ function StorageCard({disk,drive,compact=false,capacity=false}){
  :<div className="storage-values"><div><small><span className="legend read"/>Read</small><strong>{fresh?rate(d.read_bps):'—'}<em>MB/s</em></strong></div><div><small><span className="legend write"/>Write</small><strong>{fresh?rate(d.write_bps):'—'}<em>MB/s</em></strong></div><span className="device-label">{d.device||'—'}<br/>{d.host||''}</span></div>}
  {capacity&&d.id!=='parity'&&<div className="disk-saturation"><span>Now: read <b>{fresh?rate(d.read_bps):'—'} MB/s</b></span><span>write <b>{fresh?rate(d.write_bps):'—'} MB/s</b></span></div>}
  {!compact&&!capacity&&<div className="disk-saturation"><span>Busy <b>{fresh?num(d.busy_pct,1):'—'}%</b></span><span>Latency <b>{fresh?num(d.latency_ms,1):'—'} ms</b></span><span>Queue <b>{fresh?num(d.queue_depth,1):'—'}</b></span></div>}
- {capacity&&d.id==='parity'?<p className="storage-note"><Icon name="info" size={18}/>Parity has no filesystem capacity to chart. It stores no files, only parity data that can rebuild a failed data disk{drive?.cap?`. This ${drive.cap} drive protects the array and must be at least as large as its biggest data disk.`:'.'}</p>:<Chart gapSeconds={Math.max(90,(d.bucket_seconds||10)*2.5)} points={d.history||[]} keys={capacity?['used_pct']:['read_bps','write_bps']} labels={capacity?{used_pct:'Used'}:{}} colors={capacity?[color]:undefined} unit={capacity?'%':'MB/s'} divisor={capacity?1:1e6} height={compact?160:180}/>}
+ {capacity&&d.id==='parity'?<p className="storage-note"><Icon name="info" size={18}/>Parity has no filesystem capacity to chart. It stores no files, only parity data that can rebuild a failed data disk{drive?.cap?`. This ${drive.cap} drive protects the array and must be at least as large as its biggest data disk.`:'.'}</p>:<Chart gapSeconds={Math.max(90,(d.bucket_seconds||10)*2.5)} points={d.history||[]} keys={capacity?['used_pct']:['read_bps','write_bps']} labels={capacity?{used_pct:'Used'}:{read_bps:'Read',write_bps:'Write'}} colors={capacity?[color]:undefined} unit={capacity?'%':'MB/s'} divisor={capacity?1:1e6} height={compact?160:180}/>}
  {valid(d.used_pct)?<><Meter value={d.used_pct} label={`${size(d.used_bytes)} used`} detail={`${num(d.used_pct,1)}%`} color={color}/><footer className="storage-footer"><span>{size(d.free_bytes)} free of {size(d.size_bytes)}</span><span>{fresh&&valid(d.latency_ms)?`${num(d.latency_ms,1)} ms I/O`:'10s samples'}</span></footer></>:<footer className="storage-footer"><span>{d.id==='parity'?(drive?.cap?`${drive.cap} parity drive · ${drive.model}`:'Parity drive · no files, so no used space'):'Capacity not reported'}</span><span>{drive?`${drive.healthy===false?'Health warning':'Healthy'}${valid(drive.temp)?` · ${drive.temp} °C`:''}`:'Physical device I/O'}</span></footer>}
  {d.id==='cache'&&<CapacityForecast disk={d} fresh={fresh}/>}
  </article>
@@ -134,7 +140,7 @@ function NetworkPanel({network,ranges,compact=false}){
  </section>}
 function OffsiteCard({cb,failed}){
  const now=Date.now()/1000,age=cb?.last_success?now-cb.last_success:null;
- const ago=s=>s<3600?`${Math.max(1,Math.round(s/60))} min ago`:s<172800?`${Math.round(s/3600)} h ago`:`${Math.round(s/86400)} days ago`;
+ const ago=s=>fmtRelative(s)||'—';
  const staleSources=(cb?.sources||[]).filter(x=>x.last&&now-x.last>x.stale_h*3600);
  const state=!cb?null:cb.last_failed_start?false:(age!==null&&age>36*3600)||staleSources.length?false:cb.last_success?true:null;
  const label=!cb?(failed?'Unavailable':'Checking'):cb.running?'Uploading':cb.last_failed_start?'Last run failed':age!==null&&age>36*3600?'Stale':staleSources.length?`${staleSources.map(x=>x.label).join(', ')} stale`:cb.last_success?'Up to date':'First upload pending';
@@ -158,7 +164,7 @@ function SmartDetail({s}){
 function RecoveryReadiness({cb,activity,failed}){
  const rt=cb?.restore_test,now=Date.now()/1000;
  const when=t=>t?new Date(t*1000).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—';
- const ago=t=>!t?'':now-t<5400?`${Math.max(1,Math.round((now-t)/60))} min ago`:now-t<172800?`${Math.round((now-t)/3600)} h ago`:`${Math.round((now-t)/86400)} days ago`;
+ const ago=t=>!t?'':fmtRelative(now-t)||'—';
  const vz=activity?.recovery?.backup?.last_success?.finished_at;
  const rows=[
   {key:'photos',label:'Photos',local:'Originals on the parity-protected array'},
@@ -231,8 +237,8 @@ function PiCard({pi,observedAt,failed}){
  const kuma=(h.containers||[]).find(c=>c.name==='uptime-kuma'),sync=(h.containers||[]).find(c=>c.name==='nebula-sync');
  const state=c=>!c?'—':c.state==='running'?'Running':c.state;
  return <article className="m3-card m3-card--outlined panel host-card pi-card"><header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="server"/></span><div><h3>Orange Pi Zero 2W</h3><p className="mono">192.168.0.10 · {up?`up ${up}`:'No uptime reading'}</p></div></div><Badge state={pi?fresh?true:pi.online===false?false:null:null} label={!pi?(failed?'Unavailable':'Checking'):fresh?'Online':pi.online===false?'Unreachable':'Stale'}/></header>
-  <div className="host-stats"><div><small>CPU</small><strong>{num(h.cpu,1)}<em>%</em></strong></div><div><small>Memory</small><strong>{num(h.ram_pct,1)}<em>%</em></strong></div><div><small>Temperature</small><strong>{num(h.temp_c)}<em>°C</em></strong></div></div>
-  <Meter value={h.ram_pct} label="Memory used" detail={`${num(h.ram_used_mb)} / ${num(h.ram_total_mb)} MiB`} color="var(--md-custom-indigo)"/>
+  <div className="host-stats"><div><small>CPU</small><strong>{num(h.cpu,1)}<em>%</em></strong></div><div><small>Memory</small><strong>{num(h.ram_pct,1)}<em>%</em></strong></div><div><small>Temperature</small><strong>{num(h.temp_c)}<em> °C</em></strong></div></div>
+  <Meter value={h.ram_pct} label="Memory used" detail={`${fmtMem(h.ram_used_mb)??'—'} / ${fmtMem(h.ram_total_mb)??'—'}`} color="var(--md-custom-indigo)"/>
   <div className="host-capacity"><Meter value={h.disk_pct} label="SD card" detail={`${num(h.disk_pct)}% used`} color="var(--md-custom-blue)"/></div>
   <details className="host-more"><summary>Services and system</summary><ul className="pi-roles"><li><span>Pi-hole replica (DNS)</span><b className={h.pihole==='active'?'ok':'warn'}>{h.pihole==='active'?'Answering':h.pihole||'—'}</b></li><li><span>Uptime Kuma (alerts)</span><b className={kuma?.state==='running'?'ok':'warn'}>{state(kuma)}</b></li><li><span>nebula-sync (copies Pi-hole settings from .11)</span><b className={sync?.state==='running'?'ok':'warn'}>{state(sync)}</b></li>{h.failed_units?.length>0&&<li><span>Failed services</span><b className="warn">{h.failed_units.join(', ')}</b></li>}</ul>
   <p className="source-note mono">{h.os||'—'} · kernel {h.kernel||'—'}</p></details>
@@ -392,7 +398,7 @@ const secs=v=>valid(v)?(v<10?`${num(v,1)} s`:`${num(v)} s`):'—';
 const queueClients={'192.168.0.21':'pi (agents)','192.168.0.16':'Open WebUI','192.168.0.4':'Ask AI · Unraid','192.168.0.3':'Proxmox','192.168.0.2':'Dashboard','127.0.0.1':'Dashboard'};
 const webuiUrl=serviceUrl('openwebui')||'https://ai.lan';
 const queueTurnS=900;
-const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60)} min`:`${Math.floor(v/3600)} h ${Math.round(v%3600/60)} min`;
+const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60)} min`:`${Math.floor(v/3600)} h${Math.round(v%3600/60)?` ${Math.round(v%3600/60)} min`:''}`;
 // Request history (redesigned 18 Nov 2026, Ryan): one card per engine for the week, then recent requests grouped into
 // sessions (same model, no gap over 10 min; built by ai_history.sessions_of), each a disclosure with its requests.
 // Combined swaps the table does not name ('unload-kvllama+load-basalt') read part by part.
@@ -401,7 +407,7 @@ const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming
 Object.assign(ENGINE_INFO,{strata:['Qwen3.8 Flash (Strata)','retired 27 Nov'],coder:['Qwen3.8 Coder (Strata)','retired 27 Nov'],inkllama:['Inkling 2 Mini (NInfer)','retired 25 Nov']});  // history keeps 90 days of retired engines
 const ENGINE_ORDER=['kvllama','inkbasalt','llama','basalt'];
 const clock=(ts,sec)=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',...(sec?{second:'2-digit'}:{})});
-const kTok=n=>n>=10000?`${num(n/1000)}k`:num(n);
+const kTok=n=>fmtTokens(n)||'—';
 function sessionTime(g){const d=new Date(g.start*1000),today=new Date().toDateString()===d.toDateString();
  const day=today?'':d.toLocaleDateString([],{weekday:'short'})+' ';
  return g.end-g.start<60?`${day}${clock(g.start)}`:`${day}${clock(g.start)}–${clock(g.end)}`}
@@ -493,7 +499,7 @@ function EmHardware({gpu}){
 const rowValue=(v,kind,dp)=>v===null?null:kind==='pct'?`${num(v,dp)}%`:kind==='dur'?durMs(v*1000):kind==='bytes'?`${num(v/1073741824,1)} GiB`:`${num(v,dp)}`;
 function EmRow({label,value,unit}){
  return <div className="emon-row"><dt className="emon-k">{label}</dt><dd className="emon-v">{value===null?'-':value}{unit&&<span>{unit}</span>}</dd></div>}
-const mibText=(used,total)=>valid(used)?`${num(used/1024,1)}${valid(total)?` / ${num(total/1024,1)}`:''} GiB`:null;   // Basalt prints GiB with two decimals
+const mibText=(used,total)=>valid(used)?(Number(used)>=1024||(valid(total)&&Number(total)>=1024)?`${num(Number(used)/1024,1)} / ${num(Number(total)/1024,1)} GiB`:`${num(used,0)} MiB${valid(total)?` / ${num(total,0)} MiB`:''}`):null;
 const emonPct=v=>valid(v)?Math.max(0,Math.min(100,Number(v))):null;
 // Experts card (Basalt's drawSide and drawWeights): where the last request's routed experts came from, or for a
 // dense model where its weights sit. Fractions for experts, bytes for weights.
@@ -511,7 +517,7 @@ function EmGpuCard({gpu}){
   <dl className="emon-rows">
    <div className="emon-mem"><Meter label="VRAM" value={used!==null&&total>0?100*used/total:null} detail={mibText(used,total)} color="var(--md-custom-purple)"/></div>
    {rows.map(([label,x,unit,dp,series])=><div key={label} className="emon-met">
-    {EmRow({label,value:rowValue(x,dp===1?'num':'num',dp)===null?null:`${num(x,dp)}${unit}`,unit:null})}
+    {EmRow({label,value:rowValue(x,dp===1?'num':'num',dp)===null?null:`${num(x,dp)}${unit==='%'?'':' '}${unit}`,unit:null})}
     <Spark values={series||[]} color={label==='Temp'?'var(--md-custom-orange)':'var(--md-chart-1)'} max={label==='Load'?100:label==='Power'?v('power_limit_w'):null}/></div>)}
   </dl>
   <EmHardware gpu={g}/>
@@ -725,8 +731,8 @@ function PcGpuPanel({live,history:h,ranges}){
  const points=serverPts.length>1?serverPts.concat(livePts.filter(p=>(p.ts||0)>lastTs)):livePts.length>1?livePts:[];
  return <section className="gpu-section pc-gpu"><div className="section-heading"><h2>Gaming PC GPU</h2>{ranges}</div><article className="m3-card m3-card--outlined panel gpu-panel">
   <header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="activity"/></span><div><h3>{name}</h3><p>{valid(v('power_limit_w'))?`${num(v('power_limit_w'))} W limit · `:''}readings recorded every 10 s, 24 h history</p></div></div><Badge state={fresh?true:null} label={status}/></header>
-  {g?<><div className={'gpu-readings'+(fresh?'':' is-stale')}>{tiles.map(([k,l,u,dp])=><div key={k}><small>{l}</small><strong>{num(v(k),dp)}<em>{u}</em></strong></div>)}<div><small>Generation</small><strong>{speed!==null?num(speed,1):'—'}<em>tok/s</em></strong></div></div>
-  <div className="gpu-memory"><Meter label="VRAM" value={valid(v('vram_used_mib'))&&v('vram_total_mib')>0?100*v('vram_used_mib')/v('vram_total_mib'):null} detail={`${num(valid(v('vram_used_mib'))?v('vram_used_mib')/1024:null,1)} / ${num(valid(v('vram_total_mib'))?v('vram_total_mib')/1024:null,1)} GiB`} color="var(--md-custom-purple)"/><p className="vram-hint" title="The PC exporter reads NVML directly; its VRAM runs ~300 MiB above nvidia-smi, which excludes reserved memory.">NVML reading from the PC exporter · ~300 MiB above nvidia-smi (reserved memory)</p></div>
+  {g?<><div className={'gpu-readings'+(fresh?'':' is-stale')}>{tiles.map(([k,l,u,dp])=><div key={k}><small>{l}</small><strong>{num(v(k),dp)}<em> {u}</em></strong></div>)}<div><small>Generation</small><strong>{speed!==null?num(speed,1):'—'}<em>tok/s</em></strong></div></div>
+  <div className="gpu-memory"><Meter label="VRAM" value={valid(v('vram_used_mib'))&&v('vram_total_mib')>0?100*v('vram_used_mib')/v('vram_total_mib'):null} detail={`${fmtMem(valid(v('vram_used_mib'))?v('vram_used_mib'):null)??'—'} / ${fmtMem(valid(v('vram_total_mib'))?v('vram_total_mib'):null)??'—'}`} color="var(--md-custom-purple)"/><p className="vram-hint" title="The PC exporter reads NVML directly; its VRAM runs ~300 MiB above nvidia-smi, which excludes reserved memory.">NVML reading from the PC exporter · ~300 MiB above nvidia-smi (reserved memory)</p></div>
   <div className="gpu-toolbar"><Segmented label="Gaming PC GPU metric" value={metric} onChange={setMetric} options={Object.entries(pcGpuMetrics).map(([k,[,l]])=>[k,l])}/></div>
   {points.length>1?<Chart points={points} keys={[key]} colors={pcGpuColors} labels={{[key]:label}} unit={unit} divisor={isVram?1024:1} height={200} maxValue={key==='power_w'?v('power_limit_w'):isVram?(valid(v('vram_total_mib'))?v('vram_total_mib')/1024:null):null} gapSeconds={Math.max(30,(h?.bucket_seconds||10)*2.5)}/>:<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No GPU history yet. Readings are recorded every 10 seconds while the gaming PC is awake.</p>}
   <details className="storage-explainer"><summary>Metric details</summary><p>~10 s samples, recorded all the time · 24 h history · gaps = PC asleep or unreachable. Short bursts between samples can be missed.</p><p>{h?.history_since?`History starts ${new Date(h.history_since*1000).toLocaleString()}.`:'Waiting for samples.'}</p></details></>
@@ -735,6 +741,7 @@ function PcGpuPanel({live,history:h,ranges}){
 // Energy & cost (30 Oct 2026): watts from host energy counters plus labelled estimates; kWh and cost from hourly totals.
 const money=v=>valid(v)?`$${Number(v).toFixed(Number(v)<10?2:0)}`:'—';
 function EnergyPanel({energy}){
+ const [daySel,setDaySel]=useState(null);
  const e=energy||{};
  const fresh=valid(e?.observed_at)&&Date.now()/1000-e.observed_at<=60,devs=fresh?e.devices||[]:[];
  const cost=!!e?.rate_per_kwh,days=e?.days||[],peak=Math.max(0,...days.map(d=>d.kwh||0));
@@ -747,10 +754,10 @@ function EnergyPanel({energy}){
   ['This month',cost?money(e?.month?.cost):num(e?.month?.kwh,1),cost?'':'kWh',valid(e?.month?.projected_kwh)?`On track for ${cost?money(e.month.projected_cost):num(e.month.projected_kwh)+' kWh'}`:'Projection after 6 hours of readings']];
  return <section className="energy-section"><div className="section-heading"><div><h2>Energy & cost</h2><p>Estimated draw at the wall for the always-on gear and the Gaming PC.{cost?` Priced at ${(e.rate_per_kwh*100).toFixed(1)}¢/kWh${e.rate_label?` (${e.rate_label})`:''}.`:''}</p></div></div>
   <article className="m3-card m3-card--outlined panel energy-panel"><header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="bolt"/></span><div><h3>Homelab power</h3><p>{fresh?`Updated ${new Date(e.observed_at*1000).toLocaleTimeString()}`:'Waiting for the first reading'}</p></div></div><Badge state={!fresh?null:e.complete?true:'warn'} label={!fresh?'No reading':e.complete?'Live':'Partial'}/></header>
-   <div className="gpu-readings energy-readings">{tiles.map(([label,value,unit,sub])=><div key={label}><small>{label}</small><strong>{value}{unit&&<em>{unit}</em>}</strong><small>{sub}</small></div>)}</div>
+   <div className="gpu-readings energy-readings">{tiles.map(([label,value,unit,sub])=><div key={label}><small>{label}</small><strong>{value}{unit&&<em> {unit}</em>}</strong><small>{sub}</small></div>)}</div>
    <ul className="m3-list energy-devices" aria-label="Power by device">{devs.map(d=><ListItem key={d.id} icon={d.id==='pc'?'sports_esports':d.id==='router'?'wifi':d.id==='orangepi'?'dns':'hard_drive'} headline={d.name} supporting={valid(d.watts)?`${d.detail}${d.measured_w>0?` · ${num(d.measured_w,1)} W measured`:' · estimate'}`:`${d.detail} · no current reading`} trailing={<span className="mono">{valid(d.watts)?`${num(d.watts)} W`:'—'}</span>} className={d.state==='unknown'?'is-unknown':''}/>)}</ul>
    {(e?.hours||[]).length>1?<><h4 className="energy-sub">Last 48 hours</h4><Chart points={e.hours} keys={['total_w']} colors={['var(--md-chart-1)']} labels={{total_w:'Average power'}} unit="W" divisor={1} height={160} gapSeconds={7200}/></>:<p className="m3-empty-note"><Icon name="monitoring" size={20}/>The hourly chart fills in as readings arrive.</p>}
-   {days.length>0&&<><h4 className="energy-sub">Daily use, last 30 days</h4><div className="energy-days" role="img" aria-label={`Daily energy use: ${days.map(d=>`${d.date} ${num(d.kwh,1)} kWh`).join(', ')}`}>{slots.map(d=><span key={d.date} className={valid(d.kwh)?'':'is-empty'} title={valid(d.kwh)?`${d.date}: ${num(d.kwh,2)} kWh${cost?` · ${money(d.cost)}`:''}`:`${d.date}: no data`} style={{height:`${valid(d.kwh)&&peak>0?Math.max(4,100*d.kwh/peak):4}%`}}/>)}</div><div className="energy-days__axis" aria-hidden="true"><span>{slots[0]?.date?new Date(slots[0].date+'T12:00').toLocaleDateString([],{month:'short',day:'numeric'}):''}</span><span>Peak {num(peak,1)} kWh</span><span>Today</span></div></>}
+   {days.length>0&&<><h4 className="energy-sub">Daily use, last 30 days</h4><div className="energy-days" role="list" aria-label="Daily energy use">{slots.map(d=>{const sel=daySel===d.date;const lbl=valid(d.kwh)?`${d.date}: ${num(d.kwh,2)} kWh${cost?` · ${money(d.cost)}`:''}`:`${d.date}: no data`;return <button type="button" key={d.date} role="listitem" className={valid(d.kwh)?'energy-day':'energy-day is-empty'} aria-label={lbl} aria-pressed={sel} onClick={()=>setDaySel(sel?null:d.date)} onFocus={()=>setDaySel(d.date)} onBlur={()=>setDaySel(null)} style={{height:`${valid(d.kwh)&&peak>0?Math.max(4,100*d.kwh/peak):4}%`}}/>})}</div><p className="energy-readout" role="status" aria-live="polite">{daySel?(()=>{const d=slots.find(x=>x.date===daySel);return d?(valid(d.kwh)?`${d.date} · ${num(d.kwh,2)} kWh${cost?` · ${money(d.cost)}`:''}`:`${d.date} · no data`):''})():'Hover or tap a bar for the details'}</p><div className="energy-days__axis" aria-hidden="true"><span>{slots[0]?.date?new Date(slots[0].date+'T12:00').toLocaleDateString([],{month:'short',day:'numeric'}):''}</span><span>Peak {num(peak,1)} kWh</span><span>Today</span></div></>}
    {(e?.devices_30d||[]).length>0&&<p className="source-note">Last 30 days: {e.devices_30d.map(d=>`${(devs.find(x=>x.id===d.id)||{}).name||d.id} ${num(d.kwh,1)} kWh${cost?` (${money(d.cost)})`:''}`).join(' · ')}</p>}
    <details className="storage-explainer"><summary>How this is worked out</summary><p>Measured: the CPU energy counters on Proxmox and Unraid (RAPL, including Unraid's RAM), the Arc A310's own counter, and the Gaming PC's GPU board power and CPU package (Windows RAPL, the same counters the PC itself reports). Estimated: motherboards, fans and SSDs, hard drives (by spin state), the rest of the Gaming PC when it is awake (board, RAM, fans, SSDs), its standby draw, the router and the Orange Pi, plus power-supply losses. Nothing here is a wall meter, so treat totals as ±20%.{valid(est)?` Right now about ${num(est)} W of the ${num(e.total_w)} W is estimated.`:''}</p>{devs.filter(d=>d.parts?.length).map(d=><p key={d.id}><strong>{d.name}:</strong> {d.parts.map(p=>`${p.label} ${num(p.w,1)} W${p.measured?'':' (est.)'}`).join(' · ')}</p>)}<p>Hourly totals are kept for 400 days. Gaps longer than 30 seconds are left out, not filled in. {e?.history_since?`Records start ${new Date(e.history_since*1000).toLocaleString()}.`:''}</p></details>
   </article></section>}
@@ -758,7 +765,7 @@ function GpuPanel({gpu,ranges}){
  const [metric,setMetric]=useState('engines');const g=gpu?.latest||{},fresh=g.online&&valid(g.observed_at)&&Date.now()/1000-g.observed_at>=0&&Date.now()/1000-g.observed_at<=30;
  const keys=metric==='engines'?['compute_pct','render_pct','video_pct','copy_pct','enhance_pct']:metric==='memory'?['vram_used_mib']:['temperature_c'];
  const value=k=>fresh?g[k]:null;const partial=fresh&&['compute_pct','render_pct','video_pct','vram_used_mib','temperature_c'].some(k=>!valid(g[k]));
- return <section className="gpu-section"><div className="section-heading"><h2>Intel Arc A310</h2></div><article className="m3-card m3-card--outlined panel gpu-panel"><header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="activity"/></span><div><h3>Unraid GPU</h3><p>4 GB · PCI 03:00.0</p></div></div><Badge state={fresh&&!partial?true:fresh?'warn':null} label={!fresh?'Unavailable':partial?'Partial readings':'Live'}/></header>{!fresh&&g.error&&<p className="source-note warning" role="status">The Unraid GPU probe could not be reached: {g.error}</p>}<div className="gpu-readings">{[['compute_pct','Compute','%'],['render_pct','Render','%'],['video_pct','Video','%'],['temperature_c','Temperature','°C'],['frequency_mhz','Clock','MHz'],['fan_rpm','Fan','RPM']].map(([k,label,unit])=><div key={k}><small>{label}</small><strong>{num(value(k),k.endsWith('_pct')?1:0)}<em>{unit}</em></strong></div>)}</div><div className="gpu-memory"><Meter label="VRAM" value={valid(value('vram_used_mib'))&&valid(value('vram_total_mib'))&&value('vram_total_mib')>0?100*value('vram_used_mib')/value('vram_total_mib'):null} detail={`${num(value('vram_used_mib'))} / ${num(value('vram_total_mib'))} MiB`} color="var(--md-custom-purple)"/></div><details className="gpu-history"><summary><Icon name="monitoring" size={20}/>History and engines<Icon name="down" size={20} className="gpu-history__chevron"/></summary><div className="gpu-toolbar"><Segmented label="GPU metric" value={metric} onChange={setMetric} options={[['engines','Engines'],['memory','VRAM'],['temperature','Temperature']]}/>{ranges}<span className="source-note">{fresh?`Updated ${new Date(g.observed_at*1000).toLocaleTimeString()}`:g.error?g.error:'No fresh GPU reading'}</span></div><div className="activity-legend">{keys.map((k,i)=><span key={k}><i style={{background:gpuColors[i]}}/>{gpuLabels[k]}</span>)}</div>{(gpu?.history||[]).length?<Chart points={gpu?.history||[]} keys={keys} colors={gpuColors} labels={gpuLabels} unit={metric==='engines'?'%':metric==='memory'?'MiB':'°C'} divisor={1} height={230} maxValue={metric==='engines'?100:metric==='memory'?g.vram_total_mib:null} gapSeconds={Math.max(30,(gpu?.bucket_seconds||10)*2.5)}/>:<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No GPU history yet. Readings appear here once the Unraid probe reports the A310.</p>}<details className="storage-explainer"><summary>Metric details</summary><p>One-second engine samples about every 10 seconds. Short bursts between samples can be missed. Engine classes are separate and are not added into a single utilization number. Qwen activity appeared in Render during validation. VRAM is device-wide usable local memory, including other applications. Zero clock can mean idle. Missing readings stay unknown.</p><p>24-hour history · longer ranges averaged. {gpu?.history_since?`History starts ${new Date(gpu.history_since*1000).toLocaleString()}.`:'Waiting for samples.'}</p></details></details></article></section>
+ return <section className="gpu-section"><div className="section-heading"><h2>Intel Arc A310</h2></div><article className="m3-card m3-card--outlined panel gpu-panel"><header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="activity"/></span><div><h3>Unraid GPU</h3><p>4 GB · PCI 03:00.0</p></div></div><Badge state={fresh&&!partial?true:fresh?'warn':null} label={!fresh?'Unavailable':partial?'Partial readings':'Live'}/></header>{!fresh&&g.error&&<p className="source-note warning" role="status">The Unraid GPU probe could not be reached: {g.error}</p>}<div className="gpu-readings">{[['compute_pct','Compute','%'],['render_pct','Render','%'],['video_pct','Video','%'],['temperature_c','Temperature','°C'],['frequency_mhz','Clock','MHz'],['fan_rpm','Fan','RPM']].map(([k,label,unit])=><div key={k}><small>{label}</small><strong>{num(value(k),k.endsWith('_pct')?1:0)}<em> {unit}</em></strong></div>)}</div><div className="gpu-memory"><Meter label="VRAM" value={valid(value('vram_used_mib'))&&valid(value('vram_total_mib'))&&value('vram_total_mib')>0?100*value('vram_used_mib')/value('vram_total_mib'):null} detail={`${fmtMem(value('vram_used_mib'))??'—'} / ${fmtMem(value('vram_total_mib'))??'—'}`} color="var(--md-custom-purple)"/></div><details className="gpu-history"><summary><Icon name="monitoring" size={20}/>History and engines<Icon name="down" size={20} className="gpu-history__chevron"/></summary><div className="gpu-toolbar"><Segmented label="GPU metric" value={metric} onChange={setMetric} options={[['engines','Engines'],['memory','VRAM'],['temperature','Temperature']]}/>{ranges}<span className="source-note">{fresh?`Updated ${new Date(g.observed_at*1000).toLocaleTimeString()}`:g.error?g.error:'No fresh GPU reading'}</span></div><div className="activity-legend">{keys.map((k,i)=><span key={k}><i style={{background:gpuColors[i]}}/>{gpuLabels[k]}</span>)}</div>{(gpu?.history||[]).length?<Chart points={gpu?.history||[]} keys={keys} colors={gpuColors} labels={gpuLabels} unit={metric==='engines'?'%':metric==='memory'?'MiB':'°C'} divisor={1} height={230} maxValue={metric==='engines'?100:metric==='memory'?g.vram_total_mib:null} gapSeconds={Math.max(30,(gpu?.bucket_seconds||10)*2.5)}/>:<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No GPU history yet. Readings appear here once the Unraid probe reports the A310.</p>}<details className="storage-explainer"><summary>Metric details</summary><p>One-second engine samples about every 10 seconds. Short bursts between samples can be missed. Engine classes are separate and are not added into a single utilization number. Qwen activity appeared in Render during validation. VRAM is device-wide usable local memory, including other applications. Zero clock can mean idle. Missing readings stay unknown.</p><p>24-hour history · longer ranges averaged. {gpu?.history_since?`History starts ${new Date(gpu.history_since*1000).toLocaleString()}.`:'Waiting for samples.'}</p></details></details></article></section>
 }
 
 const evidenceNames={hosts:'Hosts & containers',storage:'Disks & history',services:'Services & addresses',recovery:'Backups & parity',health:'Drive health',downloads:'Downloads',network:'Network & DNS',ai:'Models & GPU',logs:'Historical warning logs',live_service_checks:'Live service checks'};
@@ -976,7 +983,7 @@ function LogNotice({source}){
 }
 // Overview side column: compact backup status (cloud, Proxmox jobs, parity) linking to Infrastructure.
 function BackupSummary({activity,cb,onOpen,failed=false}){
-  const r=activity?.recovery||{},now=Date.now()/1000,ago=t=>!t?'never':now-t<3600?`${Math.max(1,Math.round((now-t)/60))} min ago`:now-t<172800?`${Math.round((now-t)/3600)} h ago`:`${Math.round((now-t)/86400)} days ago`;
+  const r=activity?.recovery||{},now=Date.now()/1000,ago=t=>!t?'never':fmtRelative(now-t)||'—';
   // Readings older than 3 min are shown as no current reading, never as a tick (the Infra cards already treat them so).
   const live=x=>x?.observed_at&&now-x.observed_at<180;
   const cloudOk=cb?.last_success&&!cb.last_failed_start&&now-cb.last_success<36*3600,jobOk=r.backup?.latest?.status==='OK',parity=live(r.parity)?r.parity:null,backupLive=live(r.backup);
@@ -998,7 +1005,7 @@ function RecoveryPanel({activity,children}){
  const guestName=g=>g.name&&!g.name.includes(String(g.vmid))?`${g.name} · ${g.vmid}`:g.name||`Guest ${g.vmid}`;
  const date=t=>t>0?new Date(t*1000).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Unknown';
  // Same wording as every other age on the page: minutes, then whole hours, then days.
- const age=t=>{if(!(t>0))return 'Unknown';const s=Date.now()/1000-t;return s<3600?`${Math.max(1,Math.round(s/60))} min ago`:s<172800?`${Math.round(s/3600)} h ago`:`${Math.round(s/86400)} days ago`};
+ const age=t=>{if(!(t>0))return 'Unknown';return fmtRelative(Date.now()/1000-t)||'—';};
  const complete=p?.operation==='idle'&&p?.last_exit===0&&p?.last_started_at>0&&p?.last_finished_at>=p?.last_started_at;
  const assigned=p?.assigned_disks||[],faults=assigned.filter(d=>d.status!=='DISK_OK');
  const result=p?p.operation==='running'?'Running':p.operation==='paused'?'Paused':p.operation==='unknown'?'Unknown':complete?'Completed':p.last_exit!=null&&p.last_exit!==0?'Incomplete':'Unknown':'Unknown';
@@ -1756,7 +1763,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
   if(view==='ai'){const a=storage?.ai||{},live=sourceFresh(a.desktop),kv=sourceFresh(a.kv),ink=sourceFresh(a.ink);if(!live&&!kv&&!ink)return'Waiting for engine status';const loaded=[live&&(a.desktop?.models||[]).some(m=>m.state==='loaded'),kv&&(a.kv?.models||[]).some(m=>m.state==='loaded'),ink&&a.ink?.loaded].filter(Boolean).length;return loaded?`${loaded} model${loaded>1?'s':''} loaded`:'No model loaded'}
   if(view==='network')return[valid(speed.dl)&&valid(speed.ul)?`${num(speed.dl/1e3,2)} Gbps down · ${num(speed.ul)} Mbps up`:null,dnsFresh?`DNS ${dnsLabel.toLowerCase()}`:null].filter(Boolean).join(' · ')||'Waiting for readings';
   if(view==='fleet'){if(tab==='updates'){const n=typeof upd?.pending==='number'?upd.pending:null;return n==null?'Waiting for update status':n?`${n} update${n>1?'s':''} available`:'Up to date'}return hostList.length?`${hostList.filter(h=>h.online===true).length} running · ${hostList.filter(h=>h.online===false).length} stopped · ${hostList.length} guests`:'Waiting for host data'}
-  if(view==='ops'){const cb=fleet?.cloud_backup;let age=null;if(cb?.last_success){const s=Date.now()/1e3-cb.last_success;age=s<3600?`Backup ${Math.max(1,Math.round(s/60))} min ago`:s<172800?`Backup ${Math.round(s/3600)} h ago`:`Backup ${Math.round(s/86400)} days ago`}return[age,sourceFresh(sys)?`${num(sys.errors_24h)} errors · ${num(sys.warnings_24h)} warnings (24 h)`:null].filter(Boolean).join(' · ')||'Waiting for status'}
+  if(view==='ops'){const cb=fleet?.cloud_backup;let age=null;if(cb?.last_success){const s=Date.now()/1e3-cb.last_success;age=`Backup ${fmtRelative(s)||'—'}`}return[age,sourceFresh(sys)?`${num(sys.errors_24h)} errors · ${num(sys.warnings_24h)} warnings (24 h)`:null].filter(Boolean).join(' · ')||'Waiting for status'}
   return date;
  })();
  const opsTabs=[{id:'backups',label:'Backups',icon:'backup'},{id:'energy',label:'Energy',icon:'bolt'},{id:'logs',label:'Logs & review',shortLabel:'Logs',icon:'receipt_long'},{id:'timeline',label:'Timeline',icon:'history'}];
@@ -1908,7 +1915,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
 function NowPlaying({jf}){
  const list=sourceFresh(jf||{})&&Array.isArray(jf.now_playing)?jf.now_playing:[];
  if(!list.length)return null;
- const left=s=>{const m=Math.round(s/60);return m>=60?`${Math.floor(m/60)} h ${m%60} min left`:`${m} min left`};
+ const left=s=>{const m=Math.round(s/60);return m>=60?`${Math.floor(m/60)} h${m%60?` ${m%60} min`:''} left`:`${m} min left`};
  return <section className="now-playing" aria-labelledby="np-h"><div className="section-heading"><h2 id="np-h">Now playing <span className="count">{list.length}</span></h2></div>
   <div className="np-list">{list.map((n,i)=>{const ep=n.series?`S${n.season??'?'}E${n.episode??'?'}`:null;const transcoding=n.method==='Transcode';
    return <article className="m3-card m3-card--outlined panel np-card" key={i}>
@@ -2087,7 +2094,7 @@ function DownloadsPanel({notify=()=>{}}){
  const canPreview=features.includes('preview'),canDismiss=features.includes('dismiss'),canSpace=features.includes('space'),canCached=features.includes('cached');
  const canHistory=features.includes('history'),[hist,setHist]=useState(null),[histOpen,setHistOpen]=useState(false);
  // durShort: how long a download took, the way the History sheet repeats it back (5 min 33 s).
- const durShort=v=>!valid(v)?'':v<60?`${Math.round(v)} s`:v<3600?`${Math.floor(v/60)} min${v%60?` ${v%60} s`:''}`:`${Math.floor(v/3600)} h ${Math.round((v%3600)/60)} min`;
+ const durShort=v=>!valid(v)?'':v<60?`${Math.round(v)} s`:v<3600?`${Math.floor(v/60)} min${v%60?` ${v%60} s`:''}`:`${Math.floor(v/3600)} h${Math.round((v%3600)/60)?` ${Math.round((v%3600)/60)} min`:''}`;
  const SPACE_WARN_BYTES=100*1024**3;   // the panel colours the room line amber under this; the backend keeps its own 50 GB reserve
  useEffect(()=>{setKindPick(null)},[text]);
  useEffect(()=>{setPlan(null);if(!isUrl||!canPreview)return;const u=text.trim();let alive=true;

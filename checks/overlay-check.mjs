@@ -12,7 +12,7 @@ try{
  await test('enlarged chart: Tab reaches the chart and Close, arrows inspect, Escape restores the opener',async()=>{
   const p=await open(1440,900,'#/storage');const chart=p.locator('.chart').filter({has:p.locator('.chart__expand')}).first();
   await chart.hover();const opener=chart.locator('.chart__expand');await opener.click();const dlg=p.getByRole('dialog');await expect(dlg).toBeVisible();
-  const seen=new Set();for(let i=0;i<4;i++){await p.keyboard.press('Tab');seen.add(await p.evaluate(()=>{const a=document.activeElement;return a.tagName==='svg'||a.tagName==='SVG'?'chart':a.textContent.trim()}))}
+  const seen=new Set();for(let i=0;i<5;i++){await p.keyboard.press('Tab');seen.add(await p.evaluate(()=>{const a=document.activeElement;return a.tagName==='svg'||a.tagName==='SVG'?'chart':a.textContent.trim()}))}
   expect([...seen]).toContain('chart');expect([...seen]).toContain('Close');
   expect(await p.evaluate(()=>!!document.activeElement.closest('[role=dialog]'))).toBe(true);
   await dlg.locator('svg[role=img]').focus();await p.keyboard.press('Home');await expect(dlg.locator('.chart-tooltip:not(.is-empty)')).toHaveCount(1);
