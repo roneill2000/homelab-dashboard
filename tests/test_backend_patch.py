@@ -793,13 +793,13 @@ class TestNetworkMapRows(unittest.TestCase):
 
 
 class TestGamingPcProbe(unittest.TestCase):
-    """Audit #2 B9: the .12 row gets a real TCP probe (SSH 22) instead of the hardcoded False."""
+    """Audit #2 B9: the .12 row gets a real TCP probe (exporter :9835) instead of the hardcoded False."""
 
     def test_probe_wired_into_the_gaming_pc_row(self):
         from backend_patch import patch_network_map_rows, patch_gaming_pc_probe
         out = patch_gaming_pc_probe(patch_network_map_rows(MAP_FIXTURE))
-        self.assertIn("'pc_ssh': ('192.168.0.12', 22)", out)
-        self.assertIn("('Gaming PC', 'RTX 5070 Ti', None, checks.get('pc_ssh', False))", out)
+        self.assertIn("'pc_exporter': ('192.168.0.12', 9835)", out)
+        self.assertIn("('Gaming PC', 'RTX 5070 Ti', None, checks.get('pc_exporter', False))", out)
         self.assertEqual(out, patch_gaming_pc_probe(out))  # second run is a no-op
 
     def test_requires_the_map_row_first(self):
