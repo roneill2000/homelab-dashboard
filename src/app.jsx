@@ -387,6 +387,7 @@ const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60
 // Combined swaps the table does not name ('unload-kvllama+load-basalt') read part by part.
 const swapLabel=w=>swapName[w]||String(w).split('+').map(p=>swapName[p]||p.replace(/^(un)?load-/,(x,u)=>u?'Unloaded ':'Loaded ').replace(/Loaded (\S+)$/,(x,e)=>'Loaded '+(ENGINE_INFO[e]?.[0]||e)).replace(/Unloaded (\S+)$/,(x,e)=>'Unloaded '+(ENGINE_INFO[e]?.[0]||e))).join(' · ');
 const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Basalt Flash','Qwen3.8 Flash · Basalt'],llama:['Gemma 4 26B','llama-server']};
+Object.assign(ENGINE_INFO,{strata:['Qwen3.8 Flash (Strata)','retired 27 Nov'],coder:['Qwen3.8 Coder (Strata)','retired 27 Nov'],inkllama:['Inkling 2 Mini (NInfer)','retired 25 Nov']});  // history keeps 90 days of retired engines
 const ENGINE_ORDER=['kvllama','inkbasalt','llama','basalt'];
 const clock=(ts,sec)=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',...(sec?{second:'2-digit'}:{})});
 const kTok=n=>n>=10000?`${num(n/1000)}k`:num(n);
