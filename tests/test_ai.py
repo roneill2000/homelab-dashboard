@@ -37,11 +37,11 @@ class AITests(unittest.TestCase):
 
  def test_basalt_health_is_parsed_and_foreign_services_rejected(self):
   with patch.object(a,'fetch',return_value={'service':'basalt','model':'qwen3.8-flash-basalt','loaded':True,'max_context':32768,'images':True,'api_key':False}):
-   self.assertEqual(a.strata(),{'model':'qwen3.8-flash-basalt','loaded':True,'context_tokens':32768,'images':True})
+   self.assertEqual(a.basalt(),{'model':'qwen3.8-flash-basalt','loaded':True,'context_tokens':32768,'images':True})
   with patch.object(a,'fetch',return_value={'service':'basalt','loaded':'yes','max_context':-1}):
-   r=a.strata();self.assertFalse(r['loaded']);self.assertIsNone(r['context_tokens']);self.assertEqual(r['model'],'')
+   r=a.basalt();self.assertFalse(r['loaded']);self.assertIsNone(r['context_tokens']);self.assertEqual(r['model'],'')
   with patch.object(a,'fetch',return_value={'status':'ok'}):
-   with self.assertRaises(ValueError):a.strata()
+   with self.assertRaises(ValueError):a.basalt()
  def test_basalt_offline_does_not_affect_desktop(self):
   with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}),patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'ink',side_effect=TimeoutError):
    a.collect(1000);r=a.snapshot();self.assertFalse(r['ink']['online']);self.assertTrue(r['desktop']['online'])
@@ -117,8 +117,8 @@ class PcGpuTests(unittest.TestCase):
   self.assertEqual(a._pc_gpu['error'],'GPU metrics unavailable')
  def test_basalt_live_speed_fills_desktop_while_watching(self):
   res={'desktop':{'online':True,'is_active':False,'active_speed':None},'ink':{'online':True,'loaded':True,'model':'inkling-2-mini'}}
-  with patch.object(a,'_live_until',2000),patch.object(a,'_strata_hold',{}),patch.object(a,'fetch',return_value={'live':{'state':'generating','tok_s':74.2}}):
-   a.apply_strata_speed(res,1000)
+  with patch.object(a,'_live_until',2000),patch.object(a,'_basalt_hold',{}),patch.object(a,'fetch',return_value={'live':{'state':'generating','tok_s':74.2}}):
+   a.apply_basalt_speed(res,1000)
   d=res['desktop'];self.assertEqual(d['active_speed'],74.2);self.assertTrue(d['is_active']);self.assertFalse(d['is_recent']);self.assertEqual(d['active_model'],'inkling-2-mini')
  def test_kv_speed_feeds_desktop_live_fields(self):
   res={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':True,'active_speed':42.5,'is_recent':False,'active_model':'qwen3.8-27b'}}
@@ -129,14 +129,14 @@ class PcGpuTests(unittest.TestCase):
   idle={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':False}}
   a.apply_kv_speed(idle); self.assertNotIn('active_speed',idle['desktop'])
  def test_basalt_speed_held_briefly_then_cleared(self):
-  with patch.object(a,'_strata_hold',{}):
-   with patch.object(a,'fetch',return_value={'live':{'tok_s':70.0}}):self.assertEqual(a.strata_live(8090,1000),(70.0,False))
+  with patch.object(a,'_basalt_hold',{}):
+   with patch.object(a,'fetch',return_value={'live':{'tok_s':70.0}}):self.assertEqual(a.basalt_live(8090,1000),(70.0,False))
    with patch.object(a,'fetch',return_value={'live':{'tok_s':None}}):
-    self.assertEqual(a.strata_live(8090,1004),(70.0,True));self.assertIsNone(a.strata_live(8090,1006))
+    self.assertEqual(a.basalt_live(8090,1004),(70.0,True));self.assertIsNone(a.basalt_live(8090,1006))
  def test_basalt_speed_skipped_when_not_watching_or_llama_active(self):
   for until,active in ((0,False),(2000,True)):
    res={'desktop':{'online':True,'is_active':active,'active_speed':5},'ink':{'online':True,'loaded':True}}
-   with patch.object(a,'_live_until',until),patch.object(a,'fetch',side_effect=AssertionError):a.apply_strata_speed(res,1000)
+   with patch.object(a,'_live_until',until),patch.object(a,'fetch',side_effect=AssertionError):a.apply_basalt_speed(res,1000)
    self.assertEqual(res['desktop']['active_speed'],5)
 
 class KvTests(unittest.TestCase):
@@ -201,6 +201,6 @@ class InkTests(unittest.TestCase):
  def test_loaded_inkling_speed_goes_to_desktop(self):
   result={'desktop':{'online':True,'is_active':False},
           'ink':{'online':True,'loaded':True,'model':'inkling-2-mini'}}
-  with patch.object(a,'_live_until',10**12),patch.object(a,'strata_live',side_effect=lambda port,now:(150.0,False) if port==8093 else None):
-   a.apply_strata_speed(result,1000)
+  with patch.object(a,'_live_until',10**12),patch.object(a,'basalt_live',side_effect=lambda port,now:(150.0,False) if port==8093 else None):
+   a.apply_basalt_speed(result,1000)
   self.assertEqual(result['desktop']['active_engine'],'inkbasalt');self.assertEqual(result['desktop']['active_speed'],150.0)

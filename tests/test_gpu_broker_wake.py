@@ -19,7 +19,7 @@ class Pure(unittest.TestCase):
         with patch.object(g.pc_net, 'pc_awake', return_value=True) as awake, \
              patch.object(g.pc_net, 'wake_pc') as wake, \
              patch.object(g, 'engine_ready') as ready:
-            self.assertIsNone(g.ensure_awake('strata'))
+            self.assertIsNone(g.ensure_awake('basalt'))
         awake.assert_called_once()
         wake.assert_not_called()
         ready.assert_not_called()
@@ -40,7 +40,7 @@ class Pure(unittest.TestCase):
         with patch.object(g.pc_net, 'pc_awake', pc_awake), \
              patch.object(g.pc_net, 'wake_pc') as wake, \
              patch.object(g, 'engine_ready', engine_ready):
-            spent = g.ensure_awake('strata', timeout=30, sleep=lambda s: None)
+            spent = g.ensure_awake('basalt', timeout=30, sleep=lambda s: None)
         self.assertGreaterEqual(spent, 0.0)
         wake.assert_called_once()
         self.assertEqual(ready['n'], 3)  # the engine's health URL was awaited, not skipped
@@ -75,9 +75,9 @@ class Pure(unittest.TestCase):
 
         with patch.object(g.pc_net, 'pc_awake', pc_awake), patch.object(g.pc_net, 'wake_pc') as wake, \
              patch.object(g, 'engine_ready', side_effect=AssertionError('a cached PC waited on a health URL')):
-            self.assertIsNone(g.ensure_awake('strata'))   # probe confirms, then stamps 'awake'
-            self.assertIsNone(g.ensure_awake('strata'))   # inside the stamp: no probe, no wake, no health URL
-            self.assertIsNone(g.ensure_awake('strata'))
+            self.assertIsNone(g.ensure_awake('basalt'))   # probe confirms, then stamps 'awake'
+            self.assertIsNone(g.ensure_awake('basalt'))   # inside the stamp: no probe, no wake, no health URL
+            self.assertIsNone(g.ensure_awake('basalt'))
         self.assertEqual(probes['n'], 1)
         wake.assert_not_called()
         self.assertGreater(g._awake['at'], 0.0)
@@ -85,7 +85,7 @@ class Pure(unittest.TestCase):
     def test_the_probe_comes_back_once_the_stamp_expires(self):
         g._awake['at'] = time.time() - (g.AWAKE_CACHE + 1)  # a stamp older than 15 s buys nothing
         with patch.object(g.pc_net, 'pc_awake', return_value=True) as awake, patch.object(g.pc_net, 'wake_pc') as wake:
-            self.assertIsNone(g.ensure_awake('strata'))
+            self.assertIsNone(g.ensure_awake('basalt'))
         awake.assert_called_once()
         wake.assert_not_called()
 
@@ -103,7 +103,7 @@ class Pure(unittest.TestCase):
 
         with patch.object(g.time, 'time', fake_time), patch.object(g.pc_net, 'pc_awake', pc_awake):
             for _ in range(20):            # requests every 1 s; the stamp must not be refreshed from itself
-                g.ensure_awake('strata')
+                g.ensure_awake('basalt')
                 clock['t'] += 1.0
         self.assertEqual(probes['n'], 2)   # t=0 and t=16 (the stamp at t=0 covers up to t=15)
 
@@ -119,7 +119,7 @@ class Pure(unittest.TestCase):
              patch.object(g.pc_net, 'wake_pc'), \
              patch.object(g, 'engine_ready', return_value=False):
             with self.assertRaises(g.WakeTimeout):
-                g.ensure_awake('strata', timeout=0.05, sleep=lambda s: None)
+                g.ensure_awake('basalt', timeout=0.05, sleep=lambda s: None)
 
     def test_concurrent_requests_share_exactly_one_wake_sequence(self):
         up = threading.Event()
@@ -136,7 +136,7 @@ class Pure(unittest.TestCase):
         results = []
 
         def worker():
-            results.append(g.ensure_awake('strata', sleep=lambda s: None))
+            results.append(g.ensure_awake('basalt', sleep=lambda s: None))
 
         with patch.object(g.pc_net, 'pc_awake', pc_awake), patch.object(g.pc_net, 'wake_pc', wake), \
              patch.object(g, 'engine_ready', return_value=True):
@@ -193,7 +193,7 @@ class ThroughHTTP(unittest.TestCase):
     def handler_for(self, engine, method, path, body):
         server = g.Server.__new__(g.Server)
         server.engine, server.upstream = engine, ('127.0.0.1', 1)  # dead upstream: only the pre-flight is probed
-        server.ports = {'llama': 8080, 'strata': 8088, 'coder': 8089}
+        server.ports = {'llama': 8080, 'basalt': 8090, 'inkbasalt': 8093}
         h = g.Handler.__new__(g.Handler)
         h.server = server
         h.client_address = ('192.168.0.2', 0)
@@ -220,11 +220,11 @@ class ThroughHTTP(unittest.TestCase):
         self.assertEqual(self.rows[0]['status'], 503)
 
     def test_a_woken_request_records_wake_plus_the_swap(self):
-        h = self.handler_for('strata', 'POST', '/v1/chat/completions', b'{"model": "m"}')
+        h = self.handler_for('basalt', 'POST', '/v1/chat/completions', b'{"model": "m"}')
         with patch.object(g, 'ensure_awake', return_value=12.0), \
-             patch.object(g, 'ensure', return_value='load-strata'):
+             patch.object(g, 'ensure', return_value='load-basalt'):
             h.forward()  # upstream is dead on purpose: the swap decision must still reach history
-        self.assertEqual(self.rows[0]['swap'], 'wake+load-strata')
+        self.assertEqual(self.rows[0]['swap'], 'wake+load-basalt')
         self.assertIsNotNone(self.rows[0]['swap_s'])  # swap_s spans wake + swap (ensure_awake's seconds are real in production)
 
     def test_status_reads_never_reach_the_wake_code(self):

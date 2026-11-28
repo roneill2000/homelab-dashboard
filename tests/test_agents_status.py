@@ -14,7 +14,7 @@ a = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(a)
 
 QUEUE_TEXT = """SVC|active|0
-JOB|running|20261119-090000-1|homelab/qwen3.8-flash-next-coder-iq1_m|1763500000|Build the dflash2 spec
+JOB|running|20261119-090000-1|homelab/qwen3.8-27b|1763500000|Build the dflash2 spec
 JOB|running|20261119-090000-2|homelab/x|1763500100|A job | with | pipes
 JOB|pending|20261119-090100-3|homelab/y|1763500200|second
 JOB|done|20261118-220000-4|homelab/z|1763400000|yesterday
@@ -51,7 +51,7 @@ class ParseQueueTests(unittest.TestCase):
         self.assertFalse(q['paused'])
         self.assertEqual(len(q['running']), 2)
         self.assertEqual(q['running'][0], dict(id='20261119-090000-1', name='Build the dflash2 spec',
-                                               model='homelab/qwen3.8-flash-next-coder-iq1_m', started_at=1763500000))
+                                               model='homelab/qwen3.8-27b', started_at=1763500000))
         self.assertEqual(q['running'][1]['name'], 'A job | with | pipes')  # last field: pipes inside survive
         self.assertEqual([j['id'] for j in q['pending']], ['20261119-090100-3'])
         self.assertEqual(q['done'][0]['finished_at'], 1763400000)

@@ -100,9 +100,9 @@ class UnloadAllEnginesTests(unittest.TestCase):
             calls.append('lock-end')
         with patch.object(ai_monitor, 'unload_llama', side_effect=lambda: calls.append('llama')), \
              patch.object(ai_monitor, 'unload_kvllama', side_effect=lambda: calls.append('kvllama')), \
-             patch.object(ai_monitor, 'strata', side_effect=lambda port: {'loaded': port == 8090}), \
-             patch.object(ai_monitor, 'strata_post', side_effect=lambda p, port=8090: calls.append(p + str(port))), \
-             patch.object(ai_monitor, 'wait_strata', return_value=True), \
+             patch.object(ai_monitor, 'basalt', side_effect=lambda port: {'loaded': port == 8090}), \
+             patch.object(ai_monitor, 'basalt_post', side_effect=lambda p, port=8090: calls.append(p + str(port))), \
+             patch.object(ai_monitor, 'wait_basalt', return_value=True), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
         self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', basalt='unloaded', inkbasalt='not-loaded'))
@@ -116,7 +116,7 @@ class UnloadAllEnginesTests(unittest.TestCase):
             yield
         with patch.object(ai_monitor, 'unload_llama', side_effect=ConnectionRefusedError), \
              patch.object(ai_monitor, 'unload_kvllama', side_effect=ValueError('bad model list')), \
-             patch.object(ai_monitor, 'strata', side_effect=OSError('no server')), \
+             patch.object(ai_monitor, 'basalt', side_effect=OSError('no server')), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
         self.assertEqual(result, dict(llama='unreachable', kvllama='failed', basalt='unreachable', inkbasalt='unreachable'))

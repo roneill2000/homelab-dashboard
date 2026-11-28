@@ -1,11 +1,10 @@
 """GPU broker: one engine on the gaming PC's 16 GB card at a time, switched automatically.
 
-Listens on :8080 (llama-server router), :8092 (KV-streaming llama-server router), :8088 (Strata, general model) and
-:8089 (Strata, Qwen3.8 Coder for coding agents) on this host and forwards to the same ports on the PC. Before
-forwarding a generation request it makes sure the right engine holds the GPU: every other engine is unloaded first
-(both llama-servers' models, the other Strata server), then a Strata engine is loaded if it isn't. Status reads
-(/models, /health, /slots, ...) pass straight through and never switch. Responses stream (SSE) as they arrive. Clients
-keep their own auth headers.
+Listens on :8080 (llama-server router) and :8092 (KV-streaming llama-server router) on this host and forwards to the
+same ports on the PC. Before forwarding a generation request it makes sure the right engine holds the GPU: every
+other engine is unloaded first (both llama-servers' models, the other Basalt server), then a Basalt server is
+loaded if it isn't. Status reads (/models, /health, /slots, ...) pass straight through and never switch. Responses
+stream (SSE) as they arrive. Clients keep their own auth headers.
 
 :8000 is one URL for every model (http://192.168.0.2:8000/v1): GET /v1/models lists all engines' models and a
 generation request goes to the engine its `model` names, with the same switching. The broker adds llama-server's token
@@ -29,13 +28,13 @@ import ai_monitor
 import pc_net
 
 PC = '192.168.0.12'
-PORTS = {8080: 'llama', 8088: 'strata', 8089: 'coder', 8092: 'kvllama'}
-# The Strata-style servers (one model each, /health + /load + /unload; all but Flash start unloaded with --lazy). Only one
-# is ever loaded. 'basalt' (20 Nov 2026, opt-in): Basalt 0.5.0 serving the same ISTA Flash weights as model
-# 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has Strata's control API, so it is driven the same way.
+PORTS = {8080: 'llama', 8092: 'kvllama'}
+# The Basalt servers (one model each, /health + /load + /unload; all start unloaded with --lazy). Only one is ever
+# loaded. 'basalt' (20 Nov 2026, opt-in): Basalt 0.5.0 serving the Qwen3.8 Flash weights as model
+# 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has the Basalt control API, so it is driven the same way.
 # 'inkbasalt' (25 Nov 2026, Ryan): Inkling 2 Mini on Basalt 0.5.7 (:8093, task Basalt-Inkling, 128k fp8 KV, lazy);
 # replaced NInfer-all ('inkllama', llama.cpp-API router on the same port). /mnt/share/ai/basalt-inkling-20261125/.
-STRATA = {'strata': 8088, 'coder': 8089, 'basalt': 8090, 'inkbasalt': 8093}
+STRATA = {'basalt': 8090, 'inkbasalt': 8093}
 # The llama.cpp-API routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
 LLAMA = {'llama': 8080, 'kvllama': 8092}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
@@ -47,12 +46,12 @@ INK_MODELS = {'inkling-2-mini'}
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
 UNIFIED_PORT = 8000
-_names = {'at': 0.0, 'strata': '', 'coder': '', 'basalt': '', 'inkbasalt': ''}
+_names = {'at': 0.0, 'basalt': '', 'inkbasalt': ''}
 _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0, 'inkbasalt': 0}
+_inflight = {'llama': 0, 'kvllama': 0, 'basalt': 0, 'inkbasalt': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -65,12 +64,11 @@ _switch_lock = threading.Lock()
 # Browsers attach Origin to cross-site requests; the broker's clients (Hermes, Open WebUI, the Qwen broker) are
 # servers and send none. Host must name this machine, which stops DNS rebinding (a foreign name resolving here).
 HOSTS = {'192.168.0.2', '127.0.0.1', 'localhost'}
-# Strata's own chat page, served through Caddy (strata.lan -> here, so opening it also frees the GPU of llama models).
-# Its page may call back to itself, so its own origin is the one browser origin accepted.
-PAGES = {'strata.lan'}
+# No browser chat page is served here; the Basalt servers are used from Open WebUI and the dashboard.
+PAGES = set()
 # Only these machines may use the broker (7 Nov 2026 audit: any phone/TV/IoT device on the main Wi-Fi could otherwise
 # drive the GPU with a plain script, which sends no Origin). Dashboard itself, Proxmox (alerts, benchmarks), Unraid
-# (Ask box / nightly), Open WebUI, Caddy (strata.lan), Hermes.
+# (Ask box / nightly), Open WebUI, Caddy, Hermes.
 CLIENTS = {'127.0.0.1', '192.168.0.2', '192.168.0.3', '192.168.0.4', '192.168.0.16', '192.168.0.20', '192.168.0.21'}
 
 
@@ -100,7 +98,7 @@ GRANTED_UNUSED_S = 30   # a lease granted to a queue head whose request never la
 PASS_THROUGH = {'192.168.0.16',   # Open WebUI: short interactive chats (a queued wait would die at its 600 s aiohttp
                 '192.168.0.4',    #   total cap anyway; Ryan won't use it while things are queued)
                 '192.168.0.3'}    #   Proxmox (homelab-why, alerts, benchmarks): same rule, nothing found against it
-# Queued sessions wait FIFO by first request. Status reads, /queue/* and Strata's /load never queue. No phone ping
+# Queued sessions wait FIFO by first request. Status reads, /queue/* and a Basalt server's /load never queue. No phone ping
 # for long waits (Ryan).
 
 
@@ -331,11 +329,11 @@ def needs_gpu(method, path):
     return method == 'POST' and path.split('?', 1)[0].rstrip('/') in GENERATE
 
 
-def strata_loaded(engine='strata'):
+def basalt_loaded(engine):
     try:
-        return ai_monitor.strata(STRATA[engine]).get('loaded') is True
+        return ai_monitor.basalt(STRATA[engine]).get('loaded') is True
     except Exception:
-        return False  # a Strata server that isn't running holds no GPU
+        return False  # a Basalt server that isn't running holds no GPU
 
 
 def game_running():
@@ -373,7 +371,7 @@ _sleep_requested_at = 0.0             # Part B hook: set when the broker itself 
 # up in the PC's OpenSSH log as one 'Connection closed by 192.168.0.3' per model call. A confirmed stamp is trusted for
 # this long; a successful pc_awake() probe sets it, so does any upstream engine reply (a model answered -> the PC is up,
 # no probe needed). A failed upstream connection clears it: that is the only cheap sign the PC may have slept since.
-# The probe stays on port 22 only; the engine ports (8080/8092/8088/8089) close while a game runs, so they cannot tell awake
+# The probe stays on port 22 only; the engine ports (8080/8092) close while a game runs, so they cannot tell awake
 # from asleep and must not become the cache's proof.
 AWAKE_CACHE = 15.0
 _awake = {'at': 0.0}
@@ -396,15 +394,15 @@ class WakeTimeout(RuntimeError):
 
 
 def engine_ready(engine):
-    """True when the requested engine answers its cheap status URL (:8080/:8092/:8088/:8089 /health, the ones
-    ai_monitor already uses; they do not count as model activity)."""
+    """True when the requested engine answers its cheap status URL (:8080/:8092 /health, or the Basalt servers
+    /health, the ones ai_monitor already uses; they do not count as model activity)."""
     try:
         if engine in LLAMA:
             req = urllib.request.Request(f'http://{PC}:{LLAMA[engine]}/health',
                                          headers={'Authorization': 'Bearer ' + llama_token()})
             with urllib.request.urlopen(req, timeout=3) as resp:
                 return resp.status == 200
-        return isinstance(ai_monitor.strata(STRATA[engine]), dict)
+        return isinstance(ai_monitor.basalt(STRATA[engine]), dict)
     except Exception:
         return False
 
@@ -536,9 +534,9 @@ def release(engine):
 
 
 def ensure(engine, hold=False):
-    """Give the GPU to `engine` ('llama', 'kvllama', 'strata' or 'coder'); serialised so concurrent requests cannot
+    """Give the GPU to `engine` ('llama', 'kvllama', 'basalt' or 'inkbasalt'); serialised so concurrent requests cannot
     interleave a switch. Waits for other engines' streaming replies to finish, unloads every other engine, then loads a
-    Strata engine if needed. With hold=True the caller is counted as streaming on `engine` (call release() when done),
+    Basalt server if needed. With hold=True the caller is counted as streaming on `engine` (call release() when done),
     counted under the switch lock so no other swap can slip in between. Returns what it did, '+'-joined, or None."""
     did = []
     with _switch_lock:
@@ -553,14 +551,14 @@ def ensure(engine, hold=False):
 
 
 def _switch(engine):
-    """Unload every other engine, then load a Strata engine if needed (callers hold the switch locks)."""
+    """Unload every other engine, then load a Basalt server if needed (callers hold the switch locks)."""
     did = []
     for other, port in STRATA.items():
-        if other != engine and strata_loaded(other):
+        if other != engine and basalt_loaded(other):
             log(f'{engine} request: unloading {other}')
             did.append('unload-' + other)
-            ai_monitor.strata_post('/unload', port=port)
-            if not ai_monitor.wait_strata(False, timeout=120, port=port):
+            ai_monitor.basalt_post('/unload', port=port)
+            if not ai_monitor.wait_basalt(False, timeout=120, port=port):
                 raise RuntimeError(f'{other} did not unload')
     for other, busy_fn, unload_fn in (
         ('llama', lambda: llama_busy(), lambda: ai_monitor.unload_llama()),
@@ -570,7 +568,7 @@ def _switch(engine):
             log(f'{engine} request: unloading {other}-server models')
             did.append('unload-' + other)
             unload_fn()
-    if engine in STRATA and not strata_loaded(engine):
+    if engine in STRATA and not basalt_loaded(engine):
         # The forward() gate already refuses paused requests before the queue; this is the same rule at the
         # switch itself, so no paused request can swap the GPU even if a pause lands while it is in flight.
         if (ai_monitor.pause_state() or {}).get('paused') is True:
@@ -579,19 +577,19 @@ def _switch(engine):
             raise GamePaused()
         log(f'{engine} request: loading it')
         did.append('load-' + engine)
-        ai_monitor.strata_post('/load', port=STRATA[engine])
-        if not ai_monitor.wait_strata(True, port=STRATA[engine]):
+        ai_monitor.basalt_post('/load', port=STRATA[engine])
+        if not ai_monitor.wait_basalt(True, port=STRATA[engine]):
             raise RuntimeError(f'{engine} did not load')
     return did
 
 
-def strata_names(max_age=60.0):
-    """{'strata': model id, 'coder': model id} as each Strata server reports it ('' when it isn't running)."""
+def basalt_names(max_age=60.0):
+    """{'basalt': model id, 'inkbasalt': model id} as each Basalt server reports it ('' when it isn't running)."""
     with _names_lock:
         if time.time() - _names['at'] > max_age:
             for engine, port in STRATA.items():
                 try:
-                    _names[engine] = ai_monitor.strata(port).get('model') or ''
+                    _names[engine] = ai_monitor.basalt(port).get('model') or ''
                 except Exception:
                     pass  # keep the last known name: a restarting server is still the same model
             _names['at'] = time.time()
@@ -599,18 +597,18 @@ def strata_names(max_age=60.0):
 
 
 def route(model, names=None):
-    """The engine for a request's `model` on the unified port: a Strata server's own model id, else a Flash-Next name
-    (coder or not), else kvllama for KV_MODELS (the 27B family), else llama-server, whose router knows its own models and
-    answers unknown ones itself."""
+    """The engine for a request's `model` on the unified port: a Basalt server's own model id, else any Flash-Next
+    name, else kvllama for KV_MODELS (the 27B family), else llama-server, whose router knows its own
+    models and answers unknown ones itself."""
     m = (model or '').strip().lower()
-    names = strata_names() if names is None else names
-    for engine in ('coder', 'strata', 'basalt', 'inkbasalt'):
+    names = basalt_names() if names is None else names
+    for engine in ('basalt', 'inkbasalt'):
         if names.get(engine) and m == names[engine].lower():
             return engine
-    if 'basalt' in m:  # the opt-in Basalt Flash (only by its own name: Flash-Next names stay on Strata)
+    if 'basalt' in m:  # the opt-in Basalt Flash (any Flash-Next name routes to it too)
         return 'basalt'
-    if 'flash-next' in m or m.startswith('strata'):
-        return 'coder' if 'coder' in m else 'strata'
+    if 'flash-next' in m:
+        return 'basalt'
     if m in KV_MODELS:
         return 'kvllama'
     if m in INK_MODELS:
@@ -667,9 +665,8 @@ def llama_body(body):
     return json.dumps(data).encode()
 
 
-# Ryan, 21 Nov 2026: Basalt Flash never runs without reasoning either. Pocket carried 'off' over from another model for
-# all 709 turns of session 38390; Basalt 0.5.0 thought anyway, but nothing guaranteed it. Every 'no thinking' field is
-# removed (not rewritten), so Basalt uses its own launch config: thinking on, budget 8192. Strata/Coder are untouched.
+# Basalt never runs without reasoning either. Every 'no thinking' field is
+# removed (not rewritten), so Basalt uses its own launch config: thinking on, budget 8192. Other engines are untouched.
 ALWAYS_THINK_ENGINES = ('basalt',)
 _NO_THINK = ('none', 'off')
 
@@ -824,13 +821,13 @@ def _llama_models(port, label):
 
 
 def all_models():
-    """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the Strata-style servers' models."""
+    """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the Basalt servers' models."""
     data, seen = [], set()
     for m in _llama_models(LLAMA['kvllama'], 'kvllama-server') + _llama_models(LLAMA['llama'], 'llama-server'):
         if m['id'] not in seen:
             seen.add(m['id'])
             data.append(m)
-    for engine, name in strata_names().items():
+    for engine, name in basalt_names().items():
         if name and name not in seen:
             seen.add(name)
             data.append({'id': name, 'object': 'model', 'owned_by': engine, 'created': 0})
@@ -925,7 +922,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             engine = route(model)
             if engine == 'llama':
                 known = llama_ids()
-                if known and model not in known:  # refuse before any swap: an unknown name must not unload Strata
+                if known and model not in known:  # refuse before any swap: an unknown name must not unload a Basalt server
                     return self.fail(404, f'Unknown model {model!r}; GET /v1/models lists the available ones')
             host, port = self.server.upstream[0], self.server.ports[engine]
             if engine in LLAMA:
@@ -948,7 +945,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = llama_body(body)
         if generate and engine in ALWAYS_THINK_ENGINES:
             body = basalt_body(body)
-        # Strata's chat page has its own Load button; it must free the GPU of llama models first, like a request.
+        # A Basalt chat page has its own Load button; it must free the GPU of llama models first, like a request.
         load = engine in STRATA and self.command == 'POST' and self.path.split('?', 1)[0].rstrip('/') == '/load'
         t0, held = time.time(), False
         row = dict(ts=t0, engine=engine, model=ai_history.model_of(body) if generate and body else None, ok=0,

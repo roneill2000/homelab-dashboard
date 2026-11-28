@@ -114,7 +114,7 @@ class QwenTests(unittest.TestCase):
         self.assertEqual(ask.call_args.args[2],'gemma-4-26b-a4b')
         self.assertEqual(broker.state()['model'],'Gemma 4 26B · gaming PC')
 
-    def test_strata_target_is_rejected_and_not_a_choice(self):
+    def test_retired_target_is_rejected_and_not_a_choice(self):
         self.assertIsNone(q.TARGET_RE.match('strata'))
         self.assertEqual(q.Broker().submit('x','strata')[0],400)
 

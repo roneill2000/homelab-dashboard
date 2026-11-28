@@ -92,7 +92,7 @@ class EngineMonitorTests(unittest.TestCase):
   em.ENGINE_CACHE.clear(); em.ENGINE_CUM.clear()
   latest = {'desktop': {'online': True, 'models': [{'state': 'loaded'}], 'active_model': 'qwen3.8-flash-basalt',
                         'active_speed': 85.4, 'is_active': True, 'is_recent': True}}
-  with patch.object(a, 'fetch', served), patch.object(a, 'strata', return_value={'loaded': True}), \
+  with patch.object(a, 'fetch', served), patch.object(a, 'basalt', return_value={'loaded': True}), \
        patch.object(a, '_latest', latest), patch.object(a, '_live_until', 1000.0 + 30), \
        patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \
        patch.object(a, '_pc_gpu', {'latest': None, 'history': [], 'error': None, 'last_try': 0}), \
@@ -110,7 +110,7 @@ class EngineMonitorTests(unittest.TestCase):
   self.assertEqual(payload['experts']['totals']['hit_rate'], 0.75)  # the engine's own /metrics counters
   self.assertEqual(payload['experts']['totals']['rates'], {})       # a first read has no previous read to differ from
  def test_the_panel_is_still_readable_with_an_asleep_pc_and_no_engine(self):
-  with patch.object(a, 'fetch', dead), patch.object(a, 'strata', side_effect=OSError('asleep')), \
+  with patch.object(a, 'fetch', dead), patch.object(a, 'basalt', side_effect=OSError('asleep')), \
        patch.object(a, '_latest', {'desktop': {'online': False}, 'kv': {}}), \
        patch.object(a, '_live_until', 1000.0 + 30), \
        patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \
@@ -140,7 +140,7 @@ class EngineMonitorTests(unittest.TestCase):
   kv = {'online': True, 'loaded': True, 'active_model': 'Qwen3-8B', 'active_speed': 31.5,
         'models': [{'id': 'Qwen3-8B', 'state': 'loaded', 'context_tokens': 32768}]}
   asked = []
-  with patch.object(a, 'fetch', dead), patch.object(a, 'strata', side_effect=OSError('asleep')), \
+  with patch.object(a, 'fetch', dead), patch.object(a, 'basalt', side_effect=OSError('asleep')), \
        patch.object(a, '_latest', {'desktop': {'online': False}, 'kv': kv}), \
        patch.object(a, '_live_until', 1000.0 + 30), \
        patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \

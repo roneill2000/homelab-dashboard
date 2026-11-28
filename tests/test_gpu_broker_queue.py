@@ -755,7 +755,7 @@ class Identity(unittest.TestCase):
                                           '10.0.0.9'))
 
     def test_fallback_key_across_turns_compaction_and_sessions(self):
-        body = lambda first: json.dumps({'model': 'qwen3.8-flash-next-iq1_m',
+        body = lambda first: json.dumps({'model': 'qwen3.8-27b',
                                          'messages': [{'role': 'system', 'content': 's'},
                                                       {'role': 'user', 'content': first}]})
         self.assertEqual(g.session_key({}, body('start'), '192.168.0.21'),
@@ -765,13 +765,13 @@ class Identity(unittest.TestCase):
                                                 'the following summary: <summary>'), '192.168.0.21'))  # compaction
         self.assertNotEqual(g.session_key({}, body('start'), '192.168.0.21'),
                           g.session_key({}, body('start'), '192.168.0.16'))  # different clients differ
-        q = json.dumps({'model': 'qwen3.8-flash-next-iq3_xxs',
+        q = json.dumps({'model': 'qwen3.8-27b',
                         'messages': [{'role': 'system', 'content': 's'}, {'role': 'user', 'content': 'start'}]})
         self.assertEqual(g.session_key({}, body('start'), '192.168.0.21'), g.session_key({}, q, '192.168.0.21'))
 
     def test_model_family_tags_strip(self):
-        for full, fam in (('qwen3.8-flash-next-iq3_xxs', 'qwen3.8-flash-next'),
-                          ('qwen3.8-flash-next-coder-iq1_m', 'qwen3.8-flash-next-coder'),
+        for full, fam in (('qwen3.8-27b-iq4_k_m', 'qwen3.8-27b'),
+                          ('qwen3.8-flash-basalt', 'qwen3.8-flash-basalt'),
                           ('gemma-4-26b-a4b', 'gemma-4-26b'),
                           ('qwen3.8-27b-uncensored', 'qwen3.8-27b-uncensored'),
                           ('swift-1.5-iq2_xs', 'swift-1.5')):

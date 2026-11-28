@@ -37,7 +37,7 @@ PC_GPU_URL = 'http://192.168.0.12:9835/gpu'
 # KV-streaming llama-server router on the gaming PC (qwen3.8-27b; same HTTP API and token as :8080).
 KV_BASE = 'http://192.168.0.12:8092'
 KV_URL = KV_BASE + '/v1'
-INK_PORT = 8093  # Inkling 2 Mini on Basalt 0.5.7 (25 Nov 2026; was the NInfer-all router). Strata-style /health.
+INK_PORT = 8093  # Inkling 2 Mini on Basalt 0.5.7 (25 Nov 2026; was the NInfer-all router). Basalt-style /health.
 _kv_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
 _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
@@ -152,7 +152,7 @@ def webui():
     return dict(version=str(result.get('version', ''))[:40])
 
 
-def strata(port=8090):
+def basalt(port=8090):
     result = fetch(f'http://192.168.0.12:{port}/health')
     # The two Basalt servers answer the /health shape with service 'basalt'.
     if result.get('service') != 'basalt':
@@ -161,17 +161,17 @@ def strata(port=8090):
                 context_tokens=positive(result.get('max_context')), images=result.get('images') is True)
 
 
-_strata_hold = {}    # port -> (last live tok/s, at, model): keeps the speed ~5 s after a Basalt reply ends
+_basalt_hold = {}    # port -> (last live tok/s, at, model): keeps the speed ~5 s after a Basalt reply ends
 
 
-def strata_live(port, now):
+def basalt_live(port, now):
     """Live decode speed from a loaded Basalt server's GET /metrics ('live' block), else None."""
     live = (fetch(f'http://192.168.0.12:{port}/metrics') or {}).get('live') or {}
     tps = live.get('tok_s')  # rolling decode rate; null between requests and while reading the prompt
     if isinstance(tps, (int, float)) and not isinstance(tps, bool) and tps > 0:
-        _strata_hold[port] = (round(tps, 1), now)
+        _basalt_hold[port] = (round(tps, 1), now)
         return round(tps, 1), False
-    held = _strata_hold.get(port)
+    held = _basalt_hold.get(port)
     if held and now - held[1] <= 5.0:
         return held[0], True
     return None
@@ -187,7 +187,7 @@ def apply_kv_speed(result):
                 active_model=kv_state.get('active_model'), active_engine='kvllama')
 
 
-def apply_strata_speed(result, now):
+def apply_basalt_speed(result, now):
     """While the Local AI page is open and llama-server is idle, report the loaded Inkling server's live speed."""
     desk = result.get('desktop')
     with _lock:
@@ -199,7 +199,7 @@ def apply_strata_speed(result, now):
         if not (st.get('online') and st.get('loaded')):
             continue
         try:
-            got = strata_live(port, now)
+            got = basalt_live(port, now)
         except Exception:
             got = None
         if got:
@@ -351,7 +351,7 @@ def kv():
 
 
 def ink():
-    return strata(INK_PORT)
+    return basalt(INK_PORT)
 
 
 def collect(now=None, min_interval=1.0):
@@ -365,7 +365,7 @@ def collect(now=None, min_interval=1.0):
     result = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         # 'kv': the KV-streaming llama-server router (qwen3.8-27b, :8092)
-        # 'ink': Basalt serving Inkling 2 Mini (:8093, Strata-style /health)
+        # 'ink': Basalt serving Inkling 2 Mini (:8093, Basalt-style /health)
         futures = {k: pool.submit(fn) for k, fn in [
             ('webui', webui),
             ('desktop', desktop),
@@ -380,7 +380,7 @@ def collect(now=None, min_interval=1.0):
             except Exception:
                 result[key] = dict(old, online=False, last_attempt_at=int(now), error='Source unavailable')
     apply_kv_speed(result)
-    apply_strata_speed(result, now)
+    apply_basalt_speed(result, now)
     with _lock:
         _latest.clear()
         _latest.update(result)
@@ -528,19 +528,19 @@ def game_paused_cached(max_age=15.0):
     return _game_cached['value']
 
 
-def strata_post(path, port=8090):
+def basalt_post(path, port=8090):
     base = f'http://192.168.0.12:{port}'
     req = urllib.request.Request(base + path, data=b'{}', method='POST', headers={'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=SWITCH_TIMEOUT) as response:
         return response.status
 
 
-def wait_strata(loaded, timeout=SWITCH_TIMEOUT, sleep=time.sleep, port=8090, every=0.5):
+def wait_basalt(loaded, timeout=SWITCH_TIMEOUT, sleep=time.sleep, port=8090, every=0.5):
     # every: /health is a cheap local call; the old 5 s poll left each GPU switch idle for up to 5 s per wait (8 Nov 2026)
     until = time.time() + timeout
     while time.time() < until:
         try:
-            if strata(port).get('loaded') is loaded:
+            if basalt(port).get('loaded') is loaded:
                 return True
         except Exception:
             pass
@@ -581,14 +581,14 @@ def unload_all_engines():
                 results[name] = 'unreachable' if isinstance(exc, OSError) else 'failed'
         for name, port in (('basalt', 8090), ('inkbasalt', INK_PORT)):
             try:
-                st = strata(port)
+                st = basalt(port)
             except Exception:
                 results[name] = 'unreachable'
                 continue
             try:
                 if st.get('loaded') is True:
-                    strata_post('/unload', port=port)
-                    wait_strata(False, timeout=120, port=port)
+                    basalt_post('/unload', port=port)
+                    wait_basalt(False, timeout=120, port=port)
                 results[name] = 'unloaded' if st.get('loaded') is True else 'not-loaded'
             except Exception:
                 results[name] = 'failed'
@@ -1062,7 +1062,7 @@ def monitor_collect(now=None):
         # monitor page polls the same three.
         for port in BASALT_PORTS:
             try:
-                if strata(port).get('loaded'):
+                if basalt(port).get('loaded'):
                     base = basalt_base(port)
                     got = fetch(base + '/metrics', timeout=MONITOR_TIMEOUT)
                     if isinstance(got, dict):

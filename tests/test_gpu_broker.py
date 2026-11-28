@@ -156,26 +156,23 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(FakePC.seen, [])
 
     def test_server_clients_pass_the_guard(self):
-        h = {'Host': '192.168.0.2:8088', 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': '2'}
+        h = {'Host': '192.168.0.2:8090', 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': '2'}
         self.assertIsNone(g.refuse('POST', '/v1/chat/completions', h))
         self.assertIsNone(g.refuse('GET', '/health', {'Host': 'localhost:8080'}))  # status reads need no JSON
-        page = {'Host': 'strata.lan', 'Origin': 'https://strata.lan', 'Content-Type': 'application/json'}
-        self.assertIsNone(g.refuse('POST', '/v1/chat/completions', page))  # Strata's chat page via Caddy
-        self.assertEqual(g.refuse('POST', '/v1/chat/completions', dict(page, Origin='https://evil.example'))[0], 403)
-        self.assertEqual(g.refuse('POST', '/v1/chat/completions', dict(page, Host='192.168.0.2:8088'))[0], 403)
+        self.assertEqual(g.refuse('POST', '/v1/chat/completions', {'Host': 'strata.lan', 'Origin': 'https://strata.lan', 'Content-Type': 'application/json'})[0], 421)
 
 
-    def test_strata_pages_load_button_frees_the_gpu_first(self):
-        strata = serve(g.Server(('127.0.0.1', 0), 'strata', ('127.0.0.1', self.pc.server_address[1])))
+    def test_basalt_pages_load_button_frees_the_gpu_first(self):
+        basalt = serve(g.Server(('127.0.0.1', 0), 'basalt', ('127.0.0.1', self.pc.server_address[1])))
         try:
             with patch.object(g, 'ensure') as ensure, patch.object(g, 'remember') as remember:
-                c = http.client.HTTPConnection('127.0.0.1', strata.server_address[1], timeout=10)
+                c = http.client.HTTPConnection('127.0.0.1', basalt.server_address[1], timeout=10)
                 c.request('POST', '/load', body=b'{}', headers={'Content-Type': 'application/json'})
                 r = c.getresponse(); FakePC.release.set(); r.read()
-            ensure.assert_called_once_with('strata', hold=False)  # a page Load holds no stream
+            ensure.assert_called_once_with('basalt', hold=False)  # a page Load holds no stream
             remember.assert_not_called()  # a load is not a request in the history
         finally:
-            strata.shutdown(); strata.server_close()
+            basalt.shutdown(); basalt.server_close()
 
     def test_kvllama_listener_has_parity_with_llama_listener(self):
         kv = serve(g.Server(('127.0.0.1', 0), 'kvllama', ('127.0.0.1', self.pc.server_address[1])))
@@ -220,67 +217,67 @@ class EnsureTests(unittest.TestCase):
         p = patch.object(g.ai_monitor, 'GPU_LOCK', __import__('pathlib').Path(d.name) / 'gpu.lock'); p.start(); self.addCleanup(p.stop)
 
     def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False):
-        """loaded: which Strata engines are loaded, e.g. {'strata': True}; returns the calls made, in order."""
+        """loaded: which Basalt engines are loaded, e.g. {'basalt': True}; returns the calls made, in order."""
         calls = []
-        state = {'strata': False, 'coder': False, 'basalt': False, 'inkbasalt': False, **loaded}
-        with patch.object(g, 'strata_loaded', side_effect=lambda e='strata': state[e]), \
+        state = {'basalt': False, 'inkbasalt': False, **loaded}
+        with patch.object(g, 'basalt_loaded', side_effect=lambda e='basalt': state[e]), \
              patch.object(g, 'llama_busy', return_value=llama_busy), \
              patch.object(g, 'kvllama_busy', return_value=kvllama_busy), \
              patch.object(g, 'game_running', return_value=game), \
-             patch.object(g.ai_monitor, 'strata_post', side_effect=lambda p, port=8088: calls.append(f'{p}:{port}')), \
+             patch.object(g.ai_monitor, 'basalt_post', side_effect=lambda p, port=8090: calls.append(f'{p}:{port}')), \
              patch.object(g.ai_monitor, 'unload_llama', side_effect=lambda: calls.append('unload-llama')), \
              patch.object(g.ai_monitor, 'unload_kvllama', side_effect=lambda: calls.append('unload-kvllama')), \
-             patch.object(g.ai_monitor, 'wait_strata', return_value=wait):
+             patch.object(g.ai_monitor, 'wait_basalt', return_value=wait):
             g.ensure(engine)
         return calls
 
-    def test_llama_request_unloads_strata_only_when_loaded(self):
-        self.assertEqual(self.run_ensure('llama', {'strata': True}, False), ['/unload:8088'])
-        self.assertEqual(self.run_ensure('llama', {'coder': True}, False), ['/unload:8089'])
+    def test_llama_request_unloads_basalt_only_when_loaded(self):
+        self.assertEqual(self.run_ensure('llama', {'basalt': True}, False), ['/unload:8090'])
+        self.assertEqual(self.run_ensure('llama', {'inkbasalt': True}, False), ['/unload:8093'])
         self.assertEqual(self.run_ensure('llama', {}, True), [])
 
-    def test_basalt_swaps_with_strata_both_ways(self):
-        # Strata Flash loaded -> a Basalt request unloads it (:8088) and loads Basalt (:8090), and the reverse.
-        self.assertEqual(self.run_ensure('basalt', {'strata': True}, False), ['/unload:8088', '/load:8090'])
-        self.assertEqual(self.run_ensure('strata', {'basalt': True}, False), ['/unload:8090', '/load:8088'])
+    def test_basalt_swaps_with_llama_and_kvllama(self):
+        # Basalt loaded -> a llama request unloads it (:8090); the reverse unloads llama/kvllama.
+        self.assertEqual(self.run_ensure('basalt', {}, False), ['/load:8090'])
+        self.assertEqual(self.run_ensure('basalt', {}, True), ['unload-llama', '/load:8090'])
         self.assertEqual(self.run_ensure('llama', {'basalt': True}, False), ['/unload:8090'])
         self.assertEqual(self.run_ensure('basalt', {'basalt': True}, False), [])
         with self.assertRaises(g.GamePaused):
             self.run_ensure('basalt', {}, False, game=True)
 
-    def test_kvllama_swaps_with_llama_strata_and_coder(self):
+    def test_kvllama_swaps_with_llama_and_basalt_servers(self):
         self.assertEqual(self.run_ensure('kvllama', {}, True), ['unload-llama'])
-        self.assertEqual(self.run_ensure('kvllama', {'strata': True}, True), ['/unload:8088', 'unload-llama'])
-        self.assertEqual(self.run_ensure('kvllama', {'coder': True}, False), ['/unload:8089'])
+        self.assertEqual(self.run_ensure('kvllama', {'basalt': True}, True), ['/unload:8090', 'unload-llama'])
+        self.assertEqual(self.run_ensure('kvllama', {'inkbasalt': True}, False), ['/unload:8093'])
         self.assertEqual(self.run_ensure('kvllama', {}, False, kvllama_busy=True), [])
         self.assertEqual(self.run_ensure('llama', {}, False, kvllama_busy=True), ['unload-kvllama'])
-        self.assertEqual(self.run_ensure('strata', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8088'])
-        self.assertEqual(self.run_ensure('coder', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8089'])
+        self.assertEqual(self.run_ensure('basalt', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8090'])
+        self.assertEqual(self.run_ensure('inkbasalt', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8093'])
 
     def test_basalt_inkling_swaps_with_every_other_engine(self):
-        # 25 Nov 2026: Inkling on Basalt (:8093) is a Strata-style server: loaded with /load, freed with /unload.
+        # 25 Nov 2026: Inkling on Basalt (:8093) is a Basalt-style server: loaded with /load, freed with /unload.
         self.assertEqual(self.run_ensure('inkbasalt', {}, True, kvllama_busy=True), ['unload-llama', 'unload-kvllama', '/load:8093'])
         self.assertEqual(self.run_ensure('inkbasalt', {'basalt': True}, False), ['/unload:8090', '/load:8093'])
         self.assertEqual(self.run_ensure('inkbasalt', {'inkbasalt': True}, False), [])
         self.assertEqual(self.run_ensure('kvllama', {'inkbasalt': True}, False), ['/unload:8093'])
-        self.assertEqual(self.run_ensure('strata', {'inkbasalt': True}, False), ['/unload:8093', '/load:8088'])
+        self.assertEqual(self.run_ensure('basalt', {'inkbasalt': True}, False), ['/unload:8093', '/load:8090'])
         with self.assertRaises(g.GamePaused):
             self.run_ensure('inkbasalt', {}, False, game=True)
 
-    def test_strata_request_frees_llama_then_loads_strata(self):
-        self.assertEqual(self.run_ensure('strata', {}, True), ['unload-llama', '/load:8088'])
-        self.assertEqual(self.run_ensure('strata', {'strata': True}, False), [])
+    def test_basalt_request_frees_llama_then_loads_basalt(self):
+        self.assertEqual(self.run_ensure('basalt', {}, True), ['unload-llama', '/load:8090'])
+        self.assertEqual(self.run_ensure('basalt', {'basalt': True}, False), [])
 
-    def test_coder_and_general_strata_swap_each_other_out(self):
-        self.assertEqual(self.run_ensure('coder', {'strata': True}, False), ['/unload:8088', '/load:8089'])
-        self.assertEqual(self.run_ensure('strata', {'coder': True}, False), ['/unload:8089', '/load:8088'])
-        self.assertEqual(self.run_ensure('coder', {'coder': True}, True), ['unload-llama'])
+    def test_basalt_and_inkbasalt_swap_each_other_out(self):
+        self.assertEqual(self.run_ensure('basalt', {'inkbasalt': True}, False), ['/unload:8093', '/load:8090'])
+        self.assertEqual(self.run_ensure('inkbasalt', {'basalt': True}, False), ['/unload:8090', '/load:8093'])
+        self.assertEqual(self.run_ensure('inkbasalt', {'inkbasalt': True}, True), ['unload-llama'])
 
-    def test_strata_is_not_loaded_while_a_game_runs(self):
+    def test_basalt_is_not_loaded_while_a_game_runs(self):
         with self.assertRaises(g.GamePaused):
-            self.run_ensure('strata', {}, False, game=True)
+            self.run_ensure('basalt', {}, False, game=True)
         # Already loaded: nothing to load, so no refusal.
-        self.assertEqual(self.run_ensure('strata', {'strata': True}, False, game=True), [])
+        self.assertEqual(self.run_ensure('basalt', {'basalt': True}, False, game=True), [])
 
     def test_only_known_clients_may_use_the_broker(self):
         for ip in ('127.0.0.1', '192.168.0.16', '192.168.0.21', '192.168.0.20', '192.168.0.4', '::ffff:192.168.0.3'):
@@ -296,14 +293,14 @@ class EnsureTests(unittest.TestCase):
 
     def test_switch_that_never_finishes_raises(self):
         with self.assertRaises(RuntimeError):
-            self.run_ensure('strata', {}, False, wait=False)
+            self.run_ensure('basalt', {}, False, wait=False)
 
 
 if __name__ == '__main__':
     unittest.main()
 
 
-NAMES = {'strata': 'qwen3.8-flash-next-iq3_xxs', 'coder': 'qwen3.8-flash-next-coder-iq1_m', 'basalt': 'qwen3.8-flash-basalt'}
+NAMES = {'basalt': 'qwen3.8-flash-basalt', 'inkbasalt': 'inkling-2-mini'}
 
 
 class UnifiedPortTests(unittest.TestCase):
@@ -318,9 +315,9 @@ class UnifiedPortTests(unittest.TestCase):
         self.addCleanup(setattr, g, 'pc_ram_free_mib', self._ram)
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'strata', 'coder', 'basalt', 'inkbasalt')}
+        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt')}
         self.port = self.broker.server_address[1]
-        self.patches = [patch.object(g, 'strata_names', return_value=NAMES),
+        self.patches = [patch.object(g, 'basalt_names', return_value=NAMES),
                         patch.object(g, 'llama_token', return_value='secret'),
                         patch.object(g.pc_net, 'pc_awake', return_value=True)]
         for p in self.patches:
@@ -341,10 +338,10 @@ class UnifiedPortTests(unittest.TestCase):
         return r.status, r.read()
 
     def test_route_by_model_name(self):
-        self.assertEqual(g.route('qwen3.8-flash-next-coder-iq1_m', NAMES), 'coder')
-        self.assertEqual(g.route('qwen3.8-flash-next-iq3_xxs', NAMES), 'strata')
-        self.assertEqual(g.route('QWEN3.8-FLASH-NEXT-IQ3_XXS', NAMES), 'strata')
-        self.assertEqual(g.route('qwen3.8-flash-next-coder-q2', {}), 'coder')   # a name the servers no longer report
+        self.assertEqual(g.route('flash-next-coder-14b', NAMES), 'basalt')
+        self.assertEqual(g.route('flash-next-8b', NAMES), 'basalt')
+        self.assertEqual(g.route('FLASH-NEXT-8B', NAMES), 'basalt')
+        self.assertEqual(g.route('flash-next-coder-q2', {}), 'basalt')   # a name the servers no longer report
         self.assertEqual(g.route('qwen3.8-27b', NAMES), 'kvllama')
         self.assertEqual(g.route('qwen3.8-27b-long', NAMES), 'kvllama')
         self.assertEqual(g.route('qwen3.8-27b-uncensored', NAMES), 'llama')  # retired: not on :8092
@@ -352,23 +349,23 @@ class UnifiedPortTests(unittest.TestCase):
         self.assertEqual(g.route('gemma-4-26b-a4b', NAMES), 'llama')
         self.assertEqual(g.route(None, NAMES), 'llama')
 
-    def test_basalt_only_by_its_own_name(self):
-        # 20 Nov 2026: the opt-in Basalt Flash serves the same weights, but Flash-Next names must stay on Strata.
+    def test_flash_next_names_route_to_basalt(self):
+        # 27 Nov 2026: the Basalt servers serve flash-next names; every flash-next name routes to Basalt.
         self.assertEqual(g.route('qwen3.8-flash-basalt', NAMES), 'basalt')
         self.assertEqual(g.route('QWEN3.8-FLASH-BASALT', NAMES), 'basalt')
         self.assertEqual(g.route('qwen3.8-flash-basalt', {}), 'basalt')   # Basalt not running: still its own engine
-        self.assertEqual(g.route('qwen3.8-flash-next-iq3_xxs', NAMES), 'strata')
-        self.assertEqual(g.route('qwen3.8-flash-next-coder-iq1_m', NAMES), 'coder')
+        self.assertEqual(g.route('flash-next-8b', NAMES), 'basalt')
+        self.assertEqual(g.route('flash-next-coder-14b', NAMES), 'basalt')
 
     def test_basalt_request_switches_to_basalt(self):
         with patch.object(g, 'ensure') as ensure:
             self.assertEqual(self.post(NAMES['basalt'])[0], 200)
         ensure.assert_called_once_with('basalt', hold=True)
 
-    def test_coder_request_switches_to_coder_without_the_llama_token(self):
+    def test_basalt_request_switches_to_basalt_without_the_llama_token(self):
         with patch.object(g, 'ensure') as ensure:
-            self.assertEqual(self.post(NAMES['coder'])[0], 200)
-        ensure.assert_called_once_with('coder', hold=True)
+            self.assertEqual(self.post(NAMES['basalt'])[0], 200)
+        ensure.assert_called_once_with('basalt', hold=True)
         self.assertIsNone(FakePC.seen[0][2])
 
     def test_llama_request_gets_the_brokers_token_not_the_clients(self):
@@ -448,7 +445,7 @@ class UnifiedPortTests(unittest.TestCase):
         keep = b'{"model":"qwen3.8-flash-basalt","reasoning_effort":"medium","messages":[]}'
         self.assertIs(g.basalt_body(keep), keep)                   # untouched bytes when nothing asks for no thinking
         self.assertEqual(g.basalt_body(b'not json'), b'not json')
-        self.assertEqual(g.ALWAYS_THINK_ENGINES, ('basalt',))      # Strata Flash and the Coder are not changed
+        self.assertEqual(g.ALWAYS_THINK_ENGINES, ('basalt',))      # the Basalt servers are not changed
 
     def test_gemma_may_still_turn_thinking_off(self):
         sent = json.loads(g.llama_body(b'{"model":"gemma-4-26b-a4b","reasoning_effort":"off"}'))
@@ -472,7 +469,7 @@ class UnifiedPortTests(unittest.TestCase):
             c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
             c.request('GET', '/v1/models')
             ids = [m['id'] for m in json.loads(c.getresponse().read())['data']]
-        self.assertEqual(ids, ['qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['strata'], NAMES['coder'], NAMES['basalt']])
+        self.assertEqual(ids, ['qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['basalt'], NAMES['inkbasalt']])
 
     def test_models_merges_kvllama_dedupes_drops_long_and_survives_8092_down(self):
         def fake_fetch(url, token=None):
@@ -483,7 +480,7 @@ class UnifiedPortTests(unittest.TestCase):
                              {'id': 'gemma-4-26b-a4b', 'status': {'value': 'unloaded'}}]}
         with patch.object(g.ai_monitor, 'fetch', side_effect=fake_fetch):
             data = g.all_models()['data']
-        self.assertEqual([m['id'] for m in data], ['qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['strata'], NAMES['coder'], NAMES['basalt']])
+        self.assertEqual([m['id'] for m in data], ['qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['basalt'], NAMES['inkbasalt']])
         self.assertEqual(data[0]['status'], {'value': 'loaded'})  # kvllama wins on duplicate id
 
         def fake_fetch_kv_down(url, token=None):
@@ -492,14 +489,14 @@ class UnifiedPortTests(unittest.TestCase):
             return {'data': [{'id': 'gemma-4-26b-a4b'}, {'id': 'qwen3.8-27b-long'}]}
         with patch.object(g.ai_monitor, 'fetch', side_effect=fake_fetch_kv_down):
             ids = [m['id'] for m in g.all_models()['data']]
-        self.assertEqual(ids, ['gemma-4-26b-a4b', NAMES['strata'], NAMES['coder'], NAMES['basalt']])
+        self.assertEqual(ids, ['gemma-4-26b-a4b', NAMES['basalt'], NAMES['inkbasalt']])
 
     def test_llama_model_status_passes_through_for_the_approver(self):
         listed = {'data': [{'id': 'qwen3.8-27b', 'status': {'value': 'loaded'}}]}
         with patch.object(g.ai_monitor, 'fetch', return_value=listed):
             data = g.all_models()['data']
         self.assertEqual(data[0]['status'], {'value': 'loaded'})
-        self.assertNotIn('status', data[1])  # Strata entries carry none, so a judge never picks Strata
+        self.assertNotIn('status', data[1])  # Basalt entries carry none, so a judge never picks a Basalt server
         self.assertEqual(FakePC.seen, [])
 
     def test_unknown_or_missing_model_is_refused_before_any_swap(self):
@@ -535,34 +532,34 @@ class DrainTests(unittest.TestCase):
             g._inflight[e] = 0
 
     def test_swap_waits_until_the_other_engines_stream_ends(self):
-        g.ensure('coder', hold=True)
-        self.assertEqual(g._inflight['coder'], 1)
+        g.ensure('basalt', hold=True)
+        self.assertEqual(g._inflight['basalt'], 1)
         done = threading.Event()
         t = threading.Thread(target=lambda: (g.ensure('llama', hold=True), done.set()))
         t.start()
-        self.assertFalse(done.wait(1.5))   # still waiting: the coder reply is streaming
-        g.release('coder')
+        self.assertFalse(done.wait(1.5))   # still waiting: the basalt reply is streaming
+        g.release('basalt')
         self.assertTrue(done.wait(5))
-        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'strata': 0, 'coder': 0, 'basalt': 0, 'inkbasalt': 0})
+        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'basalt': 0, 'inkbasalt': 0})
         g.release('llama')
         g.ensure('kvllama', hold=True)
         done2 = threading.Event()
-        t2 = threading.Thread(target=lambda: (g.ensure('strata', hold=True), done2.set()))
+        t2 = threading.Thread(target=lambda: (g.ensure('inkbasalt', hold=True), done2.set()))
         t2.start()
         self.assertFalse(done2.wait(0.3))
         g.release('kvllama')
         self.assertTrue(done2.wait(5))
-        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'strata': 1, 'coder': 0, 'basalt': 0, 'inkbasalt': 0})
+        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'basalt': 0, 'inkbasalt': 1})
 
     def test_same_engine_requests_do_not_wait(self):
-        g.ensure('coder', hold=True)
+        g.ensure('basalt', hold=True)
         t0 = time.time()
-        g.ensure('coder', hold=True)
+        g.ensure('basalt', hold=True)
         self.assertLess(time.time() - t0, 0.5)
-        self.assertEqual(g._inflight['coder'], 2)
+        self.assertEqual(g._inflight['basalt'], 2)
 
     def test_drain_gives_up_after_its_timeout(self):
-        g._inflight['strata'] = 1
+        g._inflight['basalt'] = 1
         self.assertFalse(g.drain('llama', timeout=0.2))
 
 
@@ -629,10 +626,10 @@ class LoopGuardTests(unittest.TestCase):
         FakePC.seen = []
         pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        broker.ports = {e: pc.server_address[1] for e in ('llama', 'kvllama', 'strata', 'coder', 'basalt')}
+        broker.ports = {e: pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt')}
         FakePC.release.set()
         try:
-            with patch.object(g, 'strata_names', return_value=NAMES), patch.object(g, 'llama_token', return_value='t'), \
+            with patch.object(g, 'basalt_names', return_value=NAMES), patch.object(g, 'llama_token', return_value='t'), \
                  patch.object(g, 'llama_ids', return_value=['gemma-4-26b-a4b']), \
                  patch.object(g.pc_net, 'pc_awake', return_value=True), \
                  patch.object(g, 'ensure') as ensure, patch.object(g, 'remember') as remember:
@@ -645,7 +642,7 @@ class LoopGuardTests(unittest.TestCase):
                 self.assertEqual(post(5)[0], 200)
                 self.assertIn('5 times in a row', json.loads(FakePC.seen[-1][3])['messages'][-1]['content'])
                 ensure.reset_mock(); FakePC.seen = []
-                for model in ('qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['strata']):    # kvllama, llama, Strata
+                for model in ('qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['basalt']):    # kvllama, llama, Basalt
                     status, raw = post(6, model)
                     self.assertEqual(status, 409)
                     message = json.loads(raw)['error']['message']

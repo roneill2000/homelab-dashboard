@@ -1,5 +1,5 @@
 # route() on the unified port: which engine a request's `model` names.
-# Exact Strata model ids win, then flash-next/strata name patterns (coder vs general),
+# Exact Basalt model ids win, then the flash-next name pattern (all to basalt),
 # everything else falls through to llama-server's router.
 import unittest
 from unittest.mock import patch
@@ -10,113 +10,108 @@ import gpu_broker
 class RouteTests(unittest.TestCase):
     # names injected straight into route(): deterministic, no HTTP.
 
-    def test_strata_model_id_matches_exactly(self):
-        engine = gpu_broker.route('Qwen3-32B-Q4_KV', names={'strata': 'qwen3-32b-q4_kv', 'coder': ''})
-        self.assertEqual(engine, 'strata')
+    def test_basalt_model_id_matches_exactly(self):
+        engine = gpu_broker.route('Qwen3-32B-Q4_KV', names={'basalt': 'qwen3-32b-q4_kv', 'inkbasalt': ''})
+        self.assertEqual(engine, 'basalt')
 
-    def test_coder_id_wins_when_both_servers_report_the_same_name(self):
-        # coder is checked first in the exact-match loop (gpu_broker.py line 168).
-        names = {'strata': 'shared-id', 'coder': 'shared-id'}
-        self.assertEqual(gpu_broker.route('shared-id', names=names), 'coder')
+    def test_basalt_names_match_exactly_even_when_both_servers_report_the_same_name(self):
+        # basalt is checked first in the exact-match loop (gpu_broker.py line 99).
+        names = {'basalt': 'shared-id', 'inkbasalt': 'shared-id'}
+        self.assertEqual(gpu_broker.route('shared-id', names=names), 'basalt')
 
-    def test_flash_next_general_name_to_strata(self):
-        # No Strata server reports its name (both unloaded), name pattern decides.
-        engine = gpu_broker.route('Flash-Next 8B', names={'strata': '', 'coder': ''})
-        self.assertEqual(engine, 'strata')
+    def test_flash_next_general_name_to_basalt(self):
+        # No Basalt server reports its name (both unloaded), name pattern decides.
+        engine = gpu_broker.route('Flash-Next 8B', names={'basalt': '', 'inkbasalt': ''})
+        self.assertEqual(engine, 'basalt')
 
-    def test_flash_next_coder_name_to_coder(self):
-        engine = gpu_broker.route('flash-next-coder-14b', names={'strata': '', 'coder': ''})
-        self.assertEqual(engine, 'coder')
-
-    def test_strata_prefixed_general_name_to_strata(self):
-        engine = gpu_broker.route('strata-general-v2', names={'strata': '', 'coder': ''})
-        self.assertEqual(engine, 'strata')
+    def test_flash_next_coder_name_to_basalt(self):
+        engine = gpu_broker.route('flash-next-coder-14b', names={'basalt': '', 'inkbasalt': ''})
+        self.assertEqual(engine, 'basalt')
 
     def test_unknown_name_falls_through_to_llama(self):
-        engine = gpu_broker.route('gpt-4o-mini', names={'strata': 'qwen3-32b-q4_kv', 'coder': ''})
+        engine = gpu_broker.route('gpt-4o-mini', names={'basalt': 'qwen3-32b-q4_kv', 'inkbasalt': ''})
         self.assertEqual(engine, 'llama')
 
-    def test_llama_model_with_a_coder_suffix_is_not_hijacked_to_coder(self):
-        # The keyword branch is gated on flash-next/strata, never on a bare 'coder' in the name
-        # (gpu_broker.py line 171), so a llama-server model ending in '-coder' still routes to llama.
-        engine = gpu_broker.route('gemma-4-26b-a4b-coder', names={'strata': '', 'coder': ''})
+    def test_llama_model_with_a_coder_suffix_is_not_hijacked_to_basalt(self):
+        # The keyword branch is gated on flash-next, never on a bare 'coder' in the name
+        # (gpu_broker.py line 105), so a llama-server model ending in '-coder' still routes to llama.
+        engine = gpu_broker.route('gemma-4-26b-a4b-coder', names={'basalt': '', 'inkbasalt': ''})
         self.assertEqual(engine, 'llama')
 
     def test_blank_model_name_falls_through_to_llama(self):
-        self.assertEqual(gpu_broker.route(None, names={'strata': '', 'coder': ''}), 'llama')
+        self.assertEqual(gpu_broker.route(None, names={'basalt': '', 'inkbasalt': ''}), 'llama')
 
     def test_inkling_routes_to_basalt_inkling(self):
-        names = {'strata': '', 'coder': '', 'basalt': '', 'inkbasalt': ''}   # Basalt Inkling not answering: still by name
+        names = {'basalt': '', 'inkbasalt': ''}   # Basalt Inkling not answering: still by name
         self.assertEqual(gpu_broker.route('inkling-2-mini', names=names), 'inkbasalt')
         self.assertEqual(gpu_broker.route('Inkling-2-Mini', names=names), 'inkbasalt')
         self.assertEqual(gpu_broker.route('inkling-2-mini', names=dict(names, inkbasalt='inkling-2-mini')), 'inkbasalt')
         self.assertEqual(gpu_broker.route('gemma-4-26b-a4b', names=names), 'llama')
 
     def test_qwen_27b_and_long_route_to_kvllama(self):
-        names = {'strata': 'qwen3.8-flash-next-iq3_xxs', 'coder': 'qwen3.8-flash-next-coder-iq1_m'}
+        names = {'basalt': 'qwen3.8-flash-basalt', 'inkbasalt': 'inkling-2-mini'}
         for model in ('qwen3.8-27b', 'qwen3.8-27b-long', '  Qwen3.8-27B-Long \n', 'QWEN3.8-27B',
                       'qwen3.8-27b-heretic'):
             self.assertEqual(gpu_broker.route(model, names=names), 'kvllama', model)
 
     def test_other_27b_variants_still_route_to_llama(self):
-        names = {'strata': '', 'coder': ''}
+        names = {'basalt': '', 'inkbasalt': ''}
         for model in ('qwen3.8-27b-uncensored', 'qwen3.8-27b-uncensored-fast', 'gemma-4-26b-a4b'):
             self.assertEqual(gpu_broker.route(model, names=names), 'llama', model)
 
-    # Case-insensitivity (route() folds at line 166: m = model.strip().lower(); names lower in the match loop):
-    def test_openhands_coder_name_in_any_case_routes_to_coder(self):
-        engine = gpu_broker.route('QWEN3.8-FLASH-NEXT-CODER-IQ1_M', names={'strata': '', 'coder': ''})
-        self.assertEqual(engine, 'coder')
+    # Case-insensitivity (route() folds at line 99: m = model.strip().lower(); names lower in the match loop):
+    def test_flash_next_coder_name_in_any_case_routes_to_basalt(self):
+        engine = gpu_broker.route('FLASH-NEXT-CODER-14B', names={'basalt': '', 'inkbasalt': ''})
+        self.assertEqual(engine, 'basalt')
 
-    def test_exact_strata_id_matches_in_any_case(self):
+    def test_exact_basalt_id_matches_in_any_case(self):
         # 'Zephyr-7B' matches no name pattern; only the exact match finds it, despite the query's case.
-        self.assertEqual(gpu_broker.route('zEpHyR-7b', names={'strata': '', 'coder': 'Zephyr-7B'}), 'coder')
-        # a mixed-case server id matched by a lowercase query (pattern would say 'strata' here, so also check
+        self.assertEqual(gpu_broker.route('zEpHyR-7b', names={'basalt': 'Zephyr-7B', 'inkbasalt': ''}), 'basalt')
+        # a mixed-case server id matched by a lowercase query (pattern would say 'basalt' here, so also check
         # a name that only matches exactly):
-        self.assertEqual(gpu_broker.route('FLASH-NEXT 8B Q4', names={'strata': 'Flash-Next 8B Q4', 'coder': ''}), 'strata')
+        self.assertEqual(gpu_broker.route('FLASH-NEXT 8B Q4', names={'basalt': 'Flash-Next 8B Q4', 'inkbasalt': ''}), 'basalt')
 
     def test_surrounding_whitespace_and_case_are_both_folded(self):
-        self.assertEqual(gpu_broker.route('  Qwen3.8-Flash-Next-Coder-IQ1_M \n', names={'strata': '', 'coder': ''}), 'coder')
+        self.assertEqual(gpu_broker.route('  Qwen3.8-Flash-Basalt \n', names={'basalt': '', 'inkbasalt': ''}), 'basalt')
 
-    # names=None: route() asks each Strata server through ai_monitor.strata; stub it.
-    def test_names_resolved_live_from_the_strata_servers(self):
+    # names=None: route() asks each Basalt server through ai_monitor.basalt; stub it.
+    def test_names_resolved_live_from_the_basalt_servers(self):
         reporting = {
-            8088: {'service': 'strata', 'loaded': True, 'model': 'Flash-Next 8B Q4'},
-            8089: {'service': 'strata', 'loaded': False, 'model': ''},
+            8090: {'service': 'basalt', 'loaded': True, 'model': 'Flash-Next 8B Q4'},
+            8093: {'service': 'basalt', 'loaded': False, 'model': ''},
         }
-        with patch.object(gpu_broker.ai_monitor, 'strata', side_effect=lambda port: reporting[port]):
-            gpu_broker._names['at'] = 0.0  # force the refresh path in strata_names()
-            gpu_broker._names['strata'] = gpu_broker._names['coder'] = ''
-            # strata server reports its id; pattern and exact match agree:
-            self.assertEqual(gpu_broker.route('Flash-Next 8B Q4'), 'strata')
-            # coder server reports a name no pattern knows: only the exact match finds it:
+        with patch.object(gpu_broker.ai_monitor, 'basalt', side_effect=lambda port: reporting[port]):
+            gpu_broker._names['at'] = 0.0  # force the refresh path in basalt_names()
+            gpu_broker._names['basalt'] = gpu_broker._names['inkbasalt'] = ''
+            # basalt server reports its id; pattern and exact match agree:
+            self.assertEqual(gpu_broker.route('Flash-Next 8B Q4'), 'basalt')
+            # inkbasalt reports a name no pattern knows: only the exact match finds it:
             gpu_broker._names['at'] = 0.0
-            reporting[8089]['model'] = 'Zephyr-7B'
-            self.assertEqual(gpu_broker.route('Zephyr-7B'), 'coder')
-            # a known-pattern name still routes by pattern while the server reports it:
+            reporting[8093]['model'] = 'Zephyr-7B'
+            self.assertEqual(gpu_broker.route('Zephyr-7B'), 'inkbasalt')
+            # a known-pattern name routes by pattern, not by whatever the servers report:
             gpu_broker._names['at'] = 0.0
-            reporting[8089]['model'] = 'Flash-Next Coder'
-            self.assertEqual(gpu_broker.route('Flash-Next Coder'), 'coder')
+            reporting[8090]['model'] = 'Flash-Next 8B Q4'
+            self.assertEqual(gpu_broker.route('flash-next-coder-14b'), 'basalt')
         # Leave the cached-names global as the module initializes it: no leak into other tests.
-        gpu_broker._names.update({'at': 0.0, 'strata': '', 'coder': ''})
+        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'inkbasalt': ''})
 
 
-
-class StrataStyleHealthTests(unittest.TestCase):
-    """ai_monitor.strata() reads Strata's /health, and Basalt's (20 Nov 2026), whose reply differs in `service`."""
+class BasaltHealthTests(unittest.TestCase):
+    """ai_monitor.basalt() reads the /health of both Basalt servers."""
 
     def test_basalts_real_health_reply_is_accepted(self):
         # Captured from Basalt 0.5.0 on the PC, 20 Nov 2026.
         basalt = {"status": "ok", "max_context": 131072, "model": "qwen3.8-flash-basalt", "images": False,
                   "api_key": False, "loaded": False, "loading": False, "service": "basalt", "percent": None, "swap": None}
         with patch.object(gpu_broker.ai_monitor, 'fetch', return_value=basalt):
-            self.assertEqual(gpu_broker.ai_monitor.strata(8090),
+            self.assertEqual(gpu_broker.ai_monitor.basalt(8090),
                              dict(model='qwen3.8-flash-basalt', loaded=False, context_tokens=131072, images=False))
 
     def test_other_services_are_still_refused(self):
         with patch.object(gpu_broker.ai_monitor, 'fetch', return_value={"service": "llama", "model": "x"}):
             with self.assertRaises(ValueError):
-                gpu_broker.ai_monitor.strata(8090)
+                gpu_broker.ai_monitor.basalt(8090)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
