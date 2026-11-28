@@ -415,7 +415,7 @@ function AiHistoryPanel({history:h}){
  const engines=ENGINE_ORDER.filter(e=>h?.engines?.[e]).concat(Object.keys(h?.engines||{}).filter(e=>!ENGINE_ORDER.includes(e))).map(e=>[e,h.engines[e]]);
  const sessions=h?.sessions||[],minPrompt=h?.min_prompt||500;
  return <section className="ai-history"><div className="section-heading"><div><h2>Request history</h2><p>Every request through the GPU broker (Open WebUI, pi, Ask), with the engines' own speeds.</p></div></div>
-  {!engines.length&&!sessions.length?<article className="m3-card panel"><p className="m3-empty-note"><Icon name="monitoring" size={20}/>No requests recorded yet. They appear here as soon as something uses a local model.</p></article>:<>
+  {!engines.length&&!sessions.length?<p className="m3-empty-note"><Icon name="monitoring" size={20}/>No requests recorded yet. They appear here as soon as something uses a local model.</p>:<>
   <h3 className="ai-history__sub">Last 7 days</h3>
   <div className="ai-eng-grid">{engines.map(([e,x])=>{const [title,sub]=ENGINE_INFO[e]||[engineName[e]||e,''];
    return <article className="m3-card panel ai-eng" key={e}><header><h4>{title}</h4>{sub&&<span>{sub}</span>}</header>
