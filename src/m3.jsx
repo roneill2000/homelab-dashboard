@@ -62,7 +62,7 @@ export function withPageTransition(update,from,origin,opts={}){
   const grow=el=>{const r=el.getBoundingClientRect();return [{opacity:0,transformOrigin:`${origin.x-r.left}px ${origin.y-r.top}px`,transform:`translateY(${lift}px) scale(${startScale})`},{opacity:1,transformOrigin:`${origin.x-r.left}px ${origin.y-r.top}px`,transform:'none'}]};
   // One entrance per switch; the first few parts are staggered lightly so the layers do not
   // all animate in the same frame (27 Nov audit, O1: stagger capped at ~120 ms total).
-  const runs=parts.map((c,i)=>c.animate(origin?grow(c):rise,{duration,easing,delay:Math.min(i*30,120),fill:'backwards'}));
+  const runs=parts.map((c,i)=>c.animate(origin?grow(c):rise,{duration,easing,delay:0,fill:'backwards'}));
   // Late parts (27 Nov, Ryan: the Local AI graph popped in): sections that mount a frame or two after the switch (state
   // set in an effect, e.g. the Engine monitor) were not in `parts` and appeared at full opacity. Give any child added
   // while the entrance runs the same entrance, ending with the rest of the page (never a second animation).
