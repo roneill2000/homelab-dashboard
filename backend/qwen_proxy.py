@@ -195,7 +195,7 @@ def handle(handler,post=False):
             prompt=data.get('prompt') if isinstance(data,dict) else None
             if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>3000:raise ValueError()
             target=data.get('target','a310')
-            if not isinstance(target,str) or not re.match(r'^(a310|a310-12b|auto|strata|pc|pc:[a-z0-9][a-z0-9.\-]{0,63})$',target):raise ValueError()
+            if not isinstance(target,str) or not re.match(r'^(a310|a310-12b|auto|pc|pc:[a-z0-9][a-z0-9.\-]{0,63})$',target):raise ValueError()
             homelab=data.get('homelab',False)
             if not isinstance(homelab,bool):raise ValueError()
             # Chat history is passed through unchanged (the broker scrubs it); only its shape is checked here, and

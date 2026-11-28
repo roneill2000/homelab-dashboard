@@ -22,7 +22,7 @@ try{
   await page.route('**/api/qwen',async r=>{
    if(r.request().method()==='POST'){
     const body=r.request().postDataJSON();posts.push(body);
-    expect(body.target).toMatch(/^(a310|a310-12b|auto|strata|pc|pc:[a-z0-9.\-]+)$/);
+    expect(body.target).toMatch(/^(a310|a310-12b|auto|pc|pc:[a-z0-9.\-]+)$/);
     expect(Array.isArray(body.history)).toBe(true);   // item 4: history always travels as [{q,a},…]
     expect(body.history.every(t=>Object.keys(t).sort().join()==='a,q')).toBe(true);
     // Long answers make the 10,000-character cap bite; the service's own limit for an answer is 6,000 characters.

@@ -25,13 +25,9 @@ ACTIVE = {'queued', 'loading', 'generating'}
 # Gaming PC llama.cpp router: Ask Qwen uses its 27B when the PC is on (8/10 vs 4-6/10 for the A310 4B in
 # evals/ask-qwen-2026-10-22) and falls back to the A310 when it is off, asleep or fails mid-answer.
 # Through the GPU broker's one URL for every model (gpu_broker.py :8000, since 2 Nov 2026): the request's model picks the
-# engine and the broker switches the GPU (unloading Strata or llama-server first) and adds the router token itself.
+# engine and the broker switches the GPU (unloading llama-server first) and adds the router token itself.
 LOCAL_API = 'http://192.168.0.2:8000'
 PC_API = LOCAL_API
-# Strata (Qwen3.8-Flash-Next IQ3_XXS; Swift 1.5 until 1 Nov) on the same card, same URL; its model name routes it there.
-STRATA_API = LOCAL_API
-STRATA_MODEL = 'qwen3.8-flash-next-iq3_xxs'
-STRATA_LABEL = 'Qwen3.8 Flash · gaming PC'
 PC_MODEL = 'qwen3.8-27b'  # stock 27B since 13 Nov 2026 (Ryan trimmed the Ask menu); Cold Fusion 7-13 Nov
 PC_TOKEN = r.ROOT / 'router-token'
 PC_LABEL = 'Qwen3.8 27B · gaming PC'
@@ -39,8 +35,8 @@ A310_LABEL = 'Nemotron Bolt E4B · Unraid'
 PC_NAMES = {'qwen3.8-27b': 'Qwen3.8 27B', 'qwen3.8-27b-heretic': 'Heretic 27B', 'gemma-4-26b-a4b': 'Gemma 4 26B'}
 # Model choices: 'a310' (Nemotron Bolt E4B since 13 Nov 2026, Gemma 4 E4B before; 'a310-12b' from old browsers is answered the same, the 12B was retired 24 Oct 2026),
 # 'auto' (27B if the PC is on),
-# 'pc' (the 27B) or 'pc:<router model id>' for any model the gaming PC serves, or 'strata'.
-TARGET_RE = re.compile(r'^(a310|a310-12b|auto|strata|pc|pc:[a-z0-9][a-z0-9.\-]{0,63})$')
+# 'pc' (the 27B) or 'pc:<router model id>' for any model the gaming PC serves.
+TARGET_RE = re.compile(r'^(a310|a310-12b|auto|pc|pc:[a-z0-9][a-z0-9.\-]{0,63})$')
 
 
 def pc_label(model):
@@ -56,7 +52,6 @@ HISTORY_A_MAX=6000
 # Context windows the Ask answers use, named so the fit rules and the tests read the same numbers.
 A310_LIMIT=6144
 PC_LIMIT=49152
-STRATA_LIMIT=32768
 
 
 def turn_word(n):
@@ -101,7 +96,6 @@ INPUT_BUDGET=4550
 # whatever is asked. The "Include homelab data" switch (job['homelab']) adds SYSTEM and the observations as before.
 # The nightly review (runner.py) has its own prompts.
 PLAIN_NOTE='Only your question was sent: no system prompt, homelab data, chat history or web search.'
-STRATA_NOTE='Only your question was sent, with no system prompt or homelab data. Strata may search the web to answer.'
 
 
 def context(storage, now):
@@ -127,11 +121,10 @@ def context(storage, now):
 
 
 # Per model family, measured 30 Oct 2026 (/mnt/share/model-validation, Ask A/B on the 10 eval questions): Google's
-# values for Gemma (A310 and PC), Qwen's thinking-mode values for Qwen, greedy for Strata's 2-bit Swift quant.
+# values for Gemma (A310 and PC), Qwen's thinking-mode values for Qwen.
 SAMPLING = {'gemma': dict(temperature=1.0, top_p=0.95, top_k=64), 'qwen': dict(temperature=0.6, top_p=0.95, top_k=20),  # 7 Nov: Cold Fusion maths 12/12 at 0.6 vs 10/12 at 1.0
             'qwen-card': dict(temperature=1.0, top_p=0.95, top_k=20, min_p=0.0),  # 12 Nov: stock 27B follows its card's thinking mode
-            'bolt': dict(temperature=1.0, top_p=0.95, top_k=0),  # 13 Nov: NVIDIA's card values for Nemotron 3.5 Bolt (A310)
-            'strata': {}}  # 1 Nov: Strata applies the model card (thinking 1.0/0.95/20); greedy is advised against with thinking
+            'bolt': dict(temperature=1.0, top_p=0.95, top_k=0)}  # 13 Nov: NVIDIA's card values for Nemotron 3.5 Bolt (A310)
 
 
 def family(model):
@@ -190,12 +183,11 @@ def usable(response):
     return answer
 
 
-def history_note(sent, dropped, label, strata=False):
+def history_note(sent, dropped, label):
     """The plain-question note, extended with what this tab's chat history added (item 9)."""
     if not sent and not dropped:
-        return STRATA_NOTE if strata else PLAIN_NOTE
+        return PLAIN_NOTE
     note=f'Your question and {sent} earlier {turn_word(sent)} were sent; no system prompt or homelab data.'
-    if strata:note+=' Strata may search the web to answer.'
     if dropped:note+=f' {dropped} older {turn_word(dropped)} {"was" if dropped==1 else "were"} left out to fit {label}.'
     return note
 
@@ -215,12 +207,12 @@ def estimate_tokens(messages):
     return sum(len(m.get('content') or '') for m in messages)//3
 
 
-# ask_pc always sends max_tokens=10000, so the input of a PC or Strata request must leave room for that plus the
-# chat template's markers; only an estimate is available there, so the budget is deliberately conservative.
+# ask_pc always sends max_tokens=10000, so the input of a PC request must leave room for that plus the chat
+# template's markers; only an estimate is available there, so the budget is deliberately conservative.
 PC_OUTPUT_RESERVE=10000+128
 
 def fit_label(target):
-    return 'Strata' if target=='strata' else 'the gaming PC' if target.startswith('pc') or target=='auto' else 'the A310'
+    return 'the gaming PC' if target.startswith('pc') or target=='auto' else 'the A310'
 
 
 class Broker:
@@ -264,8 +256,8 @@ class Broker:
                 return 409, dict(status='busy',model=A310_LABEL,error='The nightly review is using Qwen. Try again when it finishes.')
             self.job = dict(status='queued',id=uuid.uuid4().hex,prompt=scrub(prompt.strip()),target=target,homelab=homelab is True,history=history,
                             history_sent=len(history),history_dropped=0,
-                            model=STRATA_LABEL if target=='strata' else pc_label(target[3:] or PC_MODEL) if target.startswith('pc') else A310_LABEL,updated_at=int(time.time()),started_at=int(time.time()),
-                            context_note=history_note(len(history),0,fit_label(target),target=='strata'))
+                            model=pc_label(target[3:] or PC_MODEL) if target.startswith('pc') else A310_LABEL,updated_at=int(time.time()),started_at=int(time.time()),
+                            context_note=history_note(len(history),0,fit_label(target)))
             accepted = dict(self.job)
             worker=threading.Thread(target=self.work,args=(lock,),name='qwen-question',daemon=False)
             try:worker.start()
@@ -289,36 +281,34 @@ class Broker:
         now=time.time()
         return prompt,qwen_context.build(prompt,storage,telemetry,snapshot,now,context(storage,now),services,fleet)
 
-    def fit_pc(self, prompt, evidence, model, history, limit, strata=False):
+    def fit_pc(self, prompt, evidence, model, history, limit):
         """Drop this tab's oldest turns until the request fits the target's window (item 8)."""
         dropped=0
-        while history and estimate_tokens(body_for(prompt,evidence,model,'strata' if strata else None,history)['messages'])>limit-PC_OUTPUT_RESERVE:
+        while history and estimate_tokens(body_for(prompt,evidence,model,None,history)['messages'])>limit-PC_OUTPUT_RESERVE:
             history=history[1:];dropped+=1
         return history,dropped
 
-    def answer_on_pc(self, token, model=PC_MODEL, strata=False):
-        self.update(status='loading',model=STRATA_LABEL if strata else pc_label(model),load_started_at=int(time.time()))
-        limit=STRATA_LIMIT if strata else PC_LIMIT
+    def answer_on_pc(self, token, model=PC_MODEL):
+        self.update(status='loading',model=pc_label(model),load_started_at=int(time.time()))
+        limit=PC_LIMIT
         if self.state().get('homelab'):
             prompt,evidence=self.observations(r.fetch('http://192.168.0.2/api/storage',timeout=20))
             while len(json.dumps(evidence).encode())>24576:
                 if not qwen_context.reduce_evidence(evidence):
                     raise ValueError('This question is too long with its observations. Please ask about one system at a time.')
-            history,dropped=self.fit_pc(prompt,evidence,model or STRATA_MODEL,list(self.state().get('history') or []),limit,strata)
-            note,omitted=context_note(evidence,len(history),dropped,'Strata' if strata else 'the gaming PC')
+            history,dropped=self.fit_pc(prompt,evidence,model,list(self.state().get('history') or []),limit)
+            note,omitted=context_note(evidence,len(history),dropped,'the gaming PC')
             self.update(status='generating',context_at=evidence['observed_at'],generation_started_at=int(time.time()),
                         context_note=note,context_sources=list(evidence['sources']),context_omissions=omitted,context_limit=limit,
                         history_sent=len(history),history_dropped=dropped,evidence=evidence)
         else:
             prompt,evidence=self.state()['prompt'],None
-            history,dropped=self.fit_pc(prompt,evidence,STRATA_MODEL if strata else model,list(self.state().get('history') or []),limit,strata)
+            history,dropped=self.fit_pc(prompt,evidence,model,list(self.state().get('history') or []),limit)
             self.update(status='generating',generation_started_at=int(time.time()),
-                        context_note=history_note(len(history),dropped,'Strata' if strata else 'the gaming PC',strata),
+                        context_note=history_note(len(history),dropped,'the gaming PC'),
                         context_limit=limit,history_sent=len(history),history_dropped=dropped)
         started=time.monotonic()
-        # Strata may need loading by the broker first (~2 min warm, longer after a reboot). strata_mcp gives it the web
-        # search and page-fetch tools from its launch config (DuckDuckGo); it runs the tool calls itself.
-        response=ask_pc(None,dict(body_for(prompt,evidence,STRATA_MODEL,'strata',history),strata_mcp=True),STRATA_MODEL,STRATA_API,1500) if strata else ask_pc(token,body_for(prompt,evidence,model,None,history),model)
+        response=ask_pc(token,body_for(prompt,evidence,model,None,history),model)
         answer=usable(response)
         self.update(input_tokens=(response.get('usage') or {}).get('prompt_tokens'))
         return dict(status='complete',answer=scrub(answer),performance=performance(response,time.monotonic()-started))
@@ -328,11 +318,6 @@ class Broker:
         try:
             target=self.state().get('target','a310')
             history=list(self.state().get('history') or [])
-            if target=='strata':
-                try:
-                    result=self.answer_on_pc(None,strata=True);return
-                except Exception:
-                    raise ValueError('Strata did not finish an answer. The gaming PC may be off or asleep; try again, or ask the A310.')
             pc_model=target[3:] if target.startswith('pc:') else PC_MODEL
             if target.startswith('pc'):
                 # Broker wake-on-request (12 Nov 2026): an explicit PC target always goes to the broker, asleep or not

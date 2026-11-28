@@ -116,11 +116,9 @@ class QwenHistoryTests(unittest.TestCase):
     # ---- item 9: the context note names the turns -------------------------------
     def test_the_note_names_turns_sent_and_left_out(self):
         self.assertEqual(q.history_note(0,0,'the A310'),q.PLAIN_NOTE)
-        self.assertEqual(q.history_note(0,0,'the gaming PC',True),q.STRATA_NOTE)
         self.assertEqual(q.history_note(3,0,'the A310'),'Your question and 3 earlier turns were sent; no system prompt or homelab data.')
         self.assertEqual(q.history_note(1,1,'the A310'),
                          'Your question and 1 earlier turn were sent; no system prompt or homelab data. 1 older turn was left out to fit the A310.')
-        self.assertIn('Strata may search the web',q.history_note(2,0,'Strata',True))
         self.assertIn('3 older turns were left out to fit the gaming PC.',q.history_note(2,3,'the gaming PC'))
 
     def test_the_homelab_note_gains_the_turn_line_and_stays_untouched_without_them(self):
