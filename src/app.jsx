@@ -365,7 +365,7 @@ const clockReasonText=v=>{if(!valid(v))return null;const n=Math.trunc(Number(v))
  const known=gpuClockReasons.reduce((mask,[bit])=>mask|bit,0),other=n&~known;
  return words.join(' · ')+(other?` · 0x${other.toString(16)}`:'')};
 // Request history (30 Oct 2026): one row per generation request through the GPU broker, speeds from the engines' own timings.
-const engineName={llama:'llama-server',kvllama:'llama-server · KV streaming',inkllama:'NInfer · Inkling',inkbasalt:'Basalt · Inkling',basalt:'Basalt Flash'},swapName={'unload-inkbasalt':'Unloaded Inkling','load-inkbasalt':'Loaded Inkling','unload-basalt':'Unloaded Basalt Flash','load-basalt':'Loaded Basalt Flash','unload-kvllama':'Unloaded 27B','unload-inkllama':'Unloaded Inkling','unload-llama+unload-kvllama':'Unloaded llama + 27B','unload-llama':'Unloaded llama','game':'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
+const engineName={llama:'llama-server',kvllama:'llama-server · KV streaming',inkbasalt:'Basalt · Inkling',basalt:'Basalt Flash'},swapName={'unload-inkbasalt':'Unloaded Inkling','load-inkbasalt':'Loaded Inkling','unload-basalt':'Unloaded Basalt Flash','load-basalt':'Loaded Basalt Flash','unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded llama + 27B','unload-llama':'Unloaded llama','game':'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
 // Sideways-scrolling table (18 Nov 2026): fades an edge only while there is more to scroll that way. Measured, so it
 // works on any card colour (the old CSS cover gradients assumed one background and showed as bands on the others).
 function TableScroll({children}){
@@ -386,8 +386,8 @@ const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60
 // sessions (same model, no gap over 10 min; built by ai_history.sessions_of), each a disclosure with its requests.
 // Combined swaps the table does not name ('unload-kvllama+load-basalt') read part by part.
 const swapLabel=w=>swapName[w]||String(w).split('+').map(p=>swapName[p]||p.replace(/^(un)?load-/,(x,u)=>u?'Unloaded ':'Loaded ').replace(/Loaded (\S+)$/,(x,e)=>'Loaded '+(ENGINE_INFO[e]?.[0]||e)).replace(/Unloaded (\S+)$/,(x,e)=>'Unloaded '+(ENGINE_INFO[e]?.[0]||e))).join(' · ');
-const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],inkllama:['Inkling 2 Mini (NInfer)','NInfer · retired 25 Nov'],basalt:['Basalt Flash','Qwen3.8 Flash · Basalt'],llama:['Gemma 4 26B','llama-server']};
-const ENGINE_ORDER=['kvllama','inkbasalt','llama','basalt','inkllama'];
+const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Basalt Flash','Qwen3.8 Flash · Basalt'],llama:['Gemma 4 26B','llama-server']};
+const ENGINE_ORDER=['kvllama','inkbasalt','llama','basalt'];
 const clock=(ts,sec)=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',...(sec?{second:'2-digit'}:{})});
 const kTok=n=>n>=10000?`${num(n/1000)}k`:num(n);
 function sessionTime(g){const d=new Date(g.start*1000),today=new Date().toDateString()===d.toDateString();

@@ -1345,7 +1345,7 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
         sm.snapshot = lambda w: (_ for _ in ()).throw(AssertionError('uncached snapshot called'))
         ns = {'BaseHTTPRequestHandler': object}
         src = patch_audit_fixes(patch_widget_more(patch_widget_basalt(patch_widget_dns(patch_widget(WidgetTests.SRC)))))
-        exec(compile(src, 'widget-coder', 'exec'), ns)
+        exec(compile(src, 'widget-basalt', 'exec'), ns)
         ns['TELEMETRY'].update({'updated_at': 990, 'services': {'router': True, 'last_success_at': 990}})
         up = types.ModuleType('update_proxy'); up.status = lambda: None
         with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), patch('builtins.open', mock_open(read_data='["router"]')):

@@ -11,8 +11,8 @@ async function storageMock(route){
   ai:{manual_paused:false,game_paused:false,webui:{version:'0.13.3',online:true,last_success_at:now},
    desktop:{online:true,last_success_at:now,models:[{id:'qwen3.8-27b',state:'loaded',context_tokens:262144}]},
    kv:{online:false,last_success_at:now,error:'mock'},ink:{online:false,last_success_at:now,error:'mock'},
-   strata:{online:true,last_success_at:now,model:'qwen3.8-flash-next-iq3_xxs',loaded:true,context_tokens:65536},
-   coder:{online:false,last_success_at:now,error:'mock'},pc:{online:true,via:'mock',observed_at:now}},
+   ink:{online:true,last_success_at:now,loaded:true,model:'inkling-2-mini',context_tokens:65536},
+   pc:{online:true,via:'mock',observed_at:now}},
   network:{},gpu:null,pc_gpu:null,activity:[],energy:null,ai_history:[],disks:[]};
  await route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
 }

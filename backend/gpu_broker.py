@@ -112,7 +112,7 @@ def is_pass_through(address):
 
 def model_family(model):
     """Model id without the quant tag: the cache is per conversation, not per quant, and switching between two quants
-    of the same model must not look like a new session ('qwen3.8-flash-next-iq3_xxs' -> 'qwen3.8-flash-next')."""
+    of the same model must not look like a new session ('qwen3.8-27b-iq2_xs' -> 'qwen3.8-27b')."""
     m = (model or '').strip().lower()
     return re.sub(r'-(i?[qa]\d+[a-z_]*|a\d+b)$', '', m) or m
 

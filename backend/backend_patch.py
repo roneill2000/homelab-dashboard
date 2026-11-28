@@ -1607,7 +1607,7 @@ def patch_gaming_pc_probe(source):
     """Audit #2 B9 (27 Nov 2026): the Network map read the Gaming PC (.12) offline while the PC was awake.
     The row shipped with a hardcoded False and 'online' came only from the ARP scan, which Windows does not
     answer. Wire a real probe instead: TCP 9835, the PC's GPU metrics exporter (always on while the PC is awake,
-    firewall open to .2 only). Not TCP 22: every bare connect writes a line to the PC's OpenSSH log (Claude review). The engine ports (strata 8088) and ai.pc are engine-derived and read offline whenever the
+    firewall open to .2 only). Not TCP 22: every bare connect writes a line to the PC's OpenSSH log (Claude review). The engine ports (basalt) and ai.pc are engine-derived and read offline whenever the
     PC is up with every engine stopped, so they stay out of this row. Depends on patch_network_map_rows
     (the .12 row must exist). Idempotent: a second run changes nothing."""
     tree = ast.parse(source)

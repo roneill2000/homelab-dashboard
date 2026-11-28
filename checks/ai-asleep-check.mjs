@@ -11,7 +11,7 @@ const p=await b.newPage({viewport:{width:1440,height:900}});
 await p.route('**/api/storage*',async req=>{
  try{const r=await req.resume();const j=await r.json();
   const ai=j.ai||{};ai.pc={online:false,...(ai.pc||{})};
-  for(const k of['desktop','webui','strata','coder','kv','ink'])if(ai[k])ai[k]={...ai[k],online:false,last_success_at:1};
+  for(const k of['desktop','webui','kv','ink'])if(ai[k])ai[k]={...ai[k],online:false,last_success_at:1};
   j.ai=ai;await req.fulfill({status:200,body:JSON.stringify(j),headers:{'content-type':'application/json'}});
  }catch{await req.fulfill({status:500,body:'{}'})}});
 await p.route('**/api/ai/monitor*',req=>req.fulfill({status:200,body:JSON.stringify({state:'offline',gpu:null,system:null,speed:null,model:null,updated:Math.floor(Date.now()/1000)}),headers:{'content-type':'application/json'}}));
@@ -33,7 +33,7 @@ const mon=await (await fetch(base.replace(/\/$/,'')+'/api/ai/monitor')).json();
 const st=await (await fetch(base.replace(/\/$/,'')+'/api/storage')).json().catch(()=>({}));
 const q2=await (await fetch(base.replace(/\/$/,'')+'/api/ai/queue')).json().catch(()=>({}));
 const isFresh=s=>s?.online===true&&(!('last_success_at'in s)||(s.last_success_at&&Date.now()/1000-s.last_success_at<45))&&!s.error;
-const a=st.ai||{};const realOnline=a.pc?.online===true||['desktop','strata','coder','kv','ink'].some(k=>isFresh(a[k]));
+const a=st.ai||{};const realOnline=a.pc?.online===true||['desktop','kv','ink'].some(k=>isFresh(a[k]));
 const realPaused=q2?.manual_paused===true;const expectSide=!!(mon.gpu||mon.system);
 const q=await b.newPage({viewport:{width:1440,height:900}});
 await q.goto(base+'#/ai',{waitUntil:'domcontentloaded'});

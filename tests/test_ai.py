@@ -188,7 +188,7 @@ class KvTests(unittest.TestCase):
   un.assert_called_once_with('http://192.168.0.12:8092','k','qwen3.8-27b')
 
 class InkTests(unittest.TestCase):
- # 25 Nov 2026: Inkling 2 Mini runs on Basalt (:8093), polled like a Strata server.
+ # 25 Nov 2026: Inkling 2 Mini runs on Basalt (:8093), polled like a Basalt server.
  def test_ink_polls_basalt_health_on_8093(self):
   seen=[]
   def fetch(url,token=None,timeout=None):
