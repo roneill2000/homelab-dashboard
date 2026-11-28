@@ -162,6 +162,8 @@ select{background:var(--md-sys-color-surface-container-low);border:1px solid var
 .network-map i.tiny-dot.unknown{background:transparent;border:2px solid var(--md-sys-color-on-surface-variant);animation:none}
 /* Fleet table: sortable headers and platform filter chips. */
 .fleet-controls{display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap}
+/* audit2 B11: at 1440 px the 165 px field cut "Filter containers & guests…"; desktop gets a field wide enough for it. */
+@media (min-width:900px){.fleet-controls .inline-search input{width:240px}}
 .fleet-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .section-heading .count{white-space:nowrap}
 @media (max-width:960px){
