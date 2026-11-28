@@ -185,27 +185,27 @@ class SnoozeAndEngineTests(unittest.TestCase):
         self.assertTrue(a.gpu_spill_check(live(100, 85), now=1000)['gpu-spill'][0])
         self.assertFalse(a.gpu_spill_check(live(100, 290), now=1000)['gpu-spill'][0])           # normal generation
         self.assertFalse(a.gpu_spill_check(live(100, 85, active=False), now=1000)['gpu-spill'][0])  # idle resets
-        self.assertFalse(a.gpu_spill_check(live(100, 95, model='qwen3.8-flash-next-iq3_xxs'), now=1000)['gpu-spill'][0])  # Strata is RAM-bound
+        self.assertFalse(a.gpu_spill_check(live(100, 95, model='qwen3.8-flash-basalt'), now=1000)['gpu-spill'][0])  # Basalt is RAM-bound
         self.assertEqual(a.gpu_spill_check(live(100, 85, age=120), now=1000), {})               # stale sample: no change
         self.assertEqual(a.gpu_spill_check(lambda: 1 / 0, now=1000), {})                         # dashboard down: no change
 
     def test_engines_only_checked_while_pc_awake(self):
         self.assertEqual(a.ai_engine_checks(awake=lambda: False), {})
-        c = a.ai_engine_checks(awake=lambda: True, basalt_ok=lambda: True, strata_ok=lambda: False, llama_ok=lambda: True, game=lambda: False, coder_ok=lambda: False, kv_ok=lambda: True)
-        self.assertNotIn('strata-down', c); self.assertNotIn('strata-coder-down', c); self.assertFalse(c['llama-down'][0])  # retired 27 Nov 2026
+        c = a.ai_engine_checks(awake=lambda: True, basalt_ok=lambda: True, llama_ok=lambda: True, game=lambda: False, kv_ok=lambda: True)
+        self.assertFalse(c['llama-down'][0]); self.assertEqual(sorted(c), ['basalt-down', 'kvllama-down', 'llama-down'])  # three engines, no more
 
     def test_llama_down_only_when_no_game_and_unknown_is_skipped(self):
-        down = lambda **k: a.ai_engine_checks(awake=lambda: True, basalt_ok=lambda: True, strata_ok=lambda: True, llama_ok=lambda: False, coder_ok=lambda: True, kv_ok=lambda: True, **k)
+        down = lambda **k: a.ai_engine_checks(awake=lambda: True, basalt_ok=lambda: True, llama_ok=lambda: False, kv_ok=lambda: True, **k)
         self.assertTrue(down(game=lambda: False)['llama-down'][0])
         self.assertFalse(down(game=lambda: True)['llama-down'][0])
         self.assertNotIn('llama-down', down(game=lambda: None))
 
     def test_kvllama_down_only_when_no_game_and_unknown_is_skipped(self):
-        down = lambda **k: a.ai_engine_checks(awake=lambda: True, basalt_ok=lambda: True, strata_ok=lambda: True, llama_ok=lambda: True, coder_ok=lambda: True, kv_ok=lambda: False, **k)
+        down = lambda **k: a.ai_engine_checks(awake=lambda: True, basalt_ok=lambda: True, llama_ok=lambda: True, kv_ok=lambda: False, **k)
         self.assertTrue(down(game=lambda: False)['kvllama-down'][0])
         self.assertFalse(down(game=lambda: True)['kvllama-down'][0])
         self.assertNotIn('kvllama-down', down(game=lambda: None))
-        up = a.ai_engine_checks(awake=lambda: True, basalt_ok=lambda: True, strata_ok=lambda: True, llama_ok=lambda: True, coder_ok=lambda: True, kv_ok=lambda: True, game=lambda: False)
+        up = a.ai_engine_checks(awake=lambda: True, basalt_ok=lambda: True, llama_ok=lambda: True, kv_ok=lambda: True, game=lambda: False)
         self.assertFalse(up['kvllama-down'][0])
 
 
@@ -246,7 +246,7 @@ class NtfyHeaderTests(unittest.TestCase):
         self.assertEqual(up['x-sequence-id'], 'smart-test-sdb'); self.assertNotIn('actions', up)  # recovery replaces it
 
     def test_pages_and_digest_without_key(self):
-        self.assertEqual([a.page_for(k) for k in ('strata-down', 'units:memos', 'cloud-unraid', 'homepage-stale', None)],
+        self.assertEqual([a.page_for(k) for k in ('basalt-down', 'units:memos', 'cloud-unraid', 'homepage-stale', None)],
                          ['ai', 'fleet', 'infra', 'overview', 'overview'])
         h = {k.lower(): v for k, v in self.sent('info', 'Morning', 'x', 2).header_items()}
         self.assertNotIn('click', h); self.assertNotIn('x-sequence-id', h)
@@ -309,8 +309,8 @@ class CertTests(unittest.TestCase):
 
 class BasaltAlertTests(unittest.TestCase):
     def check(self, **k):
-        base = dict(awake=lambda: True, strata_ok=lambda: True, llama_ok=lambda: True,
-                    coder_ok=lambda: True, kv_ok=lambda: True, game=lambda: False)
+        base = dict(awake=lambda: True, llama_ok=lambda: True,
+                    kv_ok=lambda: True, game=lambda: False)
         base.update(k)
         return a.ai_engine_checks(**base)
 

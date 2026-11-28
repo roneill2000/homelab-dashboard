@@ -584,15 +584,13 @@ def basalt_task_exists():
     return True if 'TASK=yes' in out else False if 'TASK=no' in out else None
 
 
-def ai_engine_checks(awake=pc_awake, strata_ok=None, llama_ok=None, game=paused_for_game, coder_ok=None, kv_ok=None, basalt_ok=None, basalt_task=None, basalt_seen_up=False):
-    """The PC's two AI engines, only while the PC is awake (asleep is normal, and keeps the last state).
-    Strata's server stays up during games (game-watch only unloads its model); llama-server is stopped on purpose
-    during games, so it only counts as down when no game is running."""
+def ai_engine_checks(awake=pc_awake, llama_ok=None, game=paused_for_game, kv_ok=None, basalt_ok=None, basalt_task=None, basalt_seen_up=False):
+    """The PC's three AI engines, only while the PC is awake (asleep is normal, and keeps the last state).
+    llama-server (:8080) and the KV-streaming 27B (:8092) are stopped on purpose during games, so they only count as
+    down when no game is running; Basalt (:8090) is game-unloaded the same way."""
     if not awake():
         return {}
     out = {}
-    # Strata Flash (:8088) and the Coder (:8089) were retired on 27 Nov 2026 (Ryan): Basalt Flash is the only Flash, so their
-    # checks are gone. strata_ok/coder_ok stay as accepted (ignored) arguments for older callers.
     up = llama_ok() if llama_ok else http_ok(f'http://{PC}:8080/health')
     if up:
         out['llama-down'] = (False, 'llama-server is not running', '', 3)
@@ -649,8 +647,8 @@ def live_ai(wait=4.0, sleep=time.sleep):
 
 def gpu_spill_check(live=live_ai, now=None):
     """llama-server generating while the GPU is busy but drawing little power = VRAM spill (7 Nov 2026: the 64k Cold
-    Fusion config sits within ~55 MiB of the CUDA budget). Strata engines are skipped: they are RAM/SSD-bound and draw
-    ~100-140 W normally. Not generating counts as fine (resets the count); missing/stale data changes nothing."""
+    Fusion config sits within ~55 MiB of the CUDA budget). The flash/basalt servers are skipped: they are RAM/SSD-bound
+    and draw ~100-140 W normally. Not generating counts as fine (resets the count); missing/stale data changes nothing."""
     try:
         d = live()
     except Exception:
@@ -661,7 +659,7 @@ def gpu_spill_check(live=live_ai, now=None):
     if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (util, power, seen)) or now - seen > 30:
         return {}
     model = d.get('active_model') or ''
-    generating = bool(d.get('is_active')) and bool(model) and 'flash-next' not in model
+    generating = bool(d.get('is_active')) and bool(model) and 'flash-next' not in model and 'basalt' not in model
     bad = generating and util >= SPILL_UTIL_PCT and power < SPILL_POWER_W
     return {'gpu-spill': (bad, 'Local AI model spilled out of VRAM',
                           f'{model or "A llama-server model"} is generating with the GPU {util:.0f}% busy at only {power:.0f} W: '
@@ -792,7 +790,7 @@ def header_text(text):
 # overview services ai media network fleet storage infra updates. 'infra' redirects to Operations > Backups and
 # 'updates' to Hosts > Updates; Operations > Logs needs an app update (nightly alerts land on Backups until then).
 PAGES = (('cloud-', 'infra'), ('config-backup', 'infra'), ('restore-', 'infra'), ('smart-', 'storage'),
-         ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('strata-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
+         ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
          ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'))
 SNOOZE = ('http, Snooze 2 h, http://192.168.0.2/api/action/maintenance, method=POST, headers.X-Dashboard-Action=1, '
           'headers.Content-Type=application/json, body=\'{"minutes":120}\', clear=true')
