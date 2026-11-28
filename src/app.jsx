@@ -1919,8 +1919,11 @@ function ColourDialog({pref,wall,onPick,close}){
  const opts=[...(wall?[['auto','Wallpaper',wall,'wallpaper']]:[]),...COLOUR_PRESETS];
  return <Dialog headline="Colours" icon="palette" labelId="colour-title" onClose={close} actions={<Button variant="text" onClick={close}>Done</Button>}>
   <p className="source-note" style={{margin:'0 0 16px'}}>{wall?'Wallpaper matches your phone, like other Material You apps.':'The whole dashboard is generated from the colour you pick.'} Saved on this device.</p>
-  <div className="colour-grid" role="radiogroup" aria-label="Colour">{opts.map(([id,label,hex,icon])=><button key={id} type="button" role="radio" aria-checked={active===id} className={'colour-swatch m3-state'+(active===id?' is-selected':'')} onClick={()=>onPick(id)}>
-    <span className="colour-swatch__dot" style={{background:hex}}>{active===id?<Icon name="check" size={20}/>:icon?<Icon name={icon} size={18}/>:null}</span><span>{label}</span></button>)}
+  <div className="colour-grid" role="radiogroup" aria-label="Colour">{opts.map(([id,label,hex,icon],i)=>{const selIdx=Math.max(0,opts.findIndex(([x])=>x===active));
+   const onKey=ev=>{const k=ev.key,n=k==='ArrowRight'||k==='ArrowDown'?(i+1)%opts.length:k==='ArrowLeft'||k==='ArrowUp'?(i-1+opts.length)%opts.length:k==='Home'?0:k==='End'?opts.length-1:-1;
+    if(n<0)return;ev.preventDefault();onPick(opts[n][0]);ev.currentTarget.parentElement?.querySelectorAll('[role="radio"]')[n]?.focus()};
+   return <button key={id} type="button" role="radio" aria-checked={active===id} tabIndex={i===selIdx?0:-1} onKeyDown={onKey} className={'colour-swatch m3-state'+(active===id?' is-selected':'')} onClick={()=>onPick(id)}>
+    <span className="colour-swatch__dot" style={{background:hex}}>{active===id?<Icon name="check" size={20}/>:icon?<Icon name={icon} size={18}/>:null}</span><span>{label}</span></button>})}
    <label className={'colour-swatch m3-state'+(custom?' is-selected':'')}><span className="colour-swatch__dot" style={{background:custom?pref:'conic-gradient(#e57373,#ffd54f,#81c784,#4fc3f7,#9575cd,#e57373)'}}>{custom?<Icon name="check" size={20}/>:<Icon name="colorize" size={18}/>}</span><span>Custom</span>
     <input type="color" className="colour-swatch__input" value={custom?pref:PINE} onChange={e=>onPick(e.target.value)} aria-label="Pick a custom colour"/></label></div>
  </Dialog>}
