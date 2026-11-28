@@ -54,17 +54,17 @@
 @keyframes m3-fill{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
 
 /* Small moments: live dot breathes, the theme toggle spins, the selected segment's check pops, the sheet handle stretches. */
-.live-chip .material-symbols-rounded{animation:m3-breathe 2.4s var(--md-sys-motion-spring-default-effects) infinite}
+.live-chip .material-symbols-rounded{animation:m3-breathe 3s var(--md-sys-motion-spring-default-effects) infinite}
 @keyframes m3-breathe{50%{transform:scale(.82);opacity:.7}}
-.m3-appearance__trigger .material-symbols-rounded{transition:transform var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial)}
+.m3-appearance__trigger .material-symbols-rounded{transition:transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
 .m3-appearance__trigger:active .material-symbols-rounded{transform:rotate(90deg) scale(.85)}
 .m3-segment[aria-pressed=true] .material-symbols-rounded,:is(.m3-segment).selected .material-symbols-rounded{animation:m3-pop var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) backwards}
-.is-sheet.open .m3-sheet__handle{animation:m3-handle var(--md-sys-motion-spring-expressive-slow-spatial-duration) var(--md-sys-motion-spring-expressive-slow-spatial) 120ms backwards}
+.is-sheet.open .m3-sheet__handle{animation:m3-handle 380ms var(--md-sys-motion-spring-expressive-default-spatial) 120ms backwards}
 @keyframes m3-handle{from{transform:scaleX(.3)}}
 @keyframes m3-arrive{from{opacity:0;transform:translateY(28px) scale(.96)}}
-.is-sheet.open .m3-nav-drawer__item{animation:m3-arrive var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial) backwards}
+.is-sheet.open .m3-nav-drawer__item{animation:m3-arrive 380ms var(--md-sys-motion-spring-expressive-default-spatial) backwards}
 .is-sheet.open .m3-nav-drawer__item:nth-of-type(2){animation-delay:30ms}.is-sheet.open .m3-nav-drawer__item:nth-of-type(3){animation-delay:60ms}.is-sheet.open .m3-nav-drawer__item:nth-of-type(4){animation-delay:90ms}.is-sheet.open .m3-nav-drawer__item:nth-of-type(5){animation-delay:120ms}
-.m3-snackbar{animation:m3-snack var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial) backwards}
+.m3-snackbar{animation:m3-snack 300ms var(--md-sys-motion-spring-expressive-default-spatial) backwards}
 @keyframes m3-snack{from{opacity:0;transform:translateY(24px) scale(.9)}}
 
 /* Expressive buttons: a spring on shape and size. Hover rounds a full-pill button down to a large corner, press squares
@@ -91,7 +91,7 @@
 .m3-icon-btn:not(:disabled):is(.is-pressing,:active) .material-symbols-rounded{transform:scale(.9)}
 [aria-label="Refresh telemetry"]:is(.is-pressing,:active) .material-symbols-rounded{transform:rotate(-120deg)}
 /* Selected toggles (connected groups, segmented buttons) settle with a small overshoot when chosen. */
-:is(.m3-segment):is([aria-pressed=true],.selected){animation:m3-select var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial)}
+:is(.m3-segment):is([aria-pressed=true],.selected){animation:m3-select 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
 @keyframes m3-select{from{transform:scale(.92)}}
 /* Segmented buttons: fill and label colour switch at once. Fading them crossed light text over a light fill halfway
    through, so for a moment both labels vanished (the "laggy" look on the phone). The motion is the shape: corners
@@ -107,8 +107,8 @@
 .service-card .service-icon{position:relative;isolation:isolate;background:none!important;border-radius:0}
 .service-card .service-icon::before{content:'';position:absolute;inset:-2px;z-index:-1;clip-path:var(--m3-shape-cookie-12);
   background:color-mix(in srgb,var(--service-color) 22%,var(--md-sys-color-surface-container-highest));
-  transition:clip-path var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial),
-             transform var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial)}
+  transition:clip-path 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
+             transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
 .service-card[data-group=media] .service-icon::before{clip-path:var(--m3-shape-clover-4)}
 .service-card[data-group=ai] .service-icon::before{clip-path:var(--m3-shape-soft-burst)}
 .service-card[data-group=network] .service-icon::before{clip-path:var(--m3-shape-cookie-4)}
@@ -156,10 +156,25 @@
 .ov-hero__glyph,.ov-hero--attention .ov-hero__glyph{position:relative;isolation:isolate;clip-path:none;background:none!important;transform:none}
 .ov-hero--attention .ov-hero__glyph>*{transform:none}
 .ov-hero__glyph::before{content:'';position:absolute;inset:0;z-index:-1;clip-path:var(--m3-shape-cookie-9);background:color-mix(in srgb,currentColor 14%,transparent);
-  transition:clip-path var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial)}
+  transition:clip-path 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
 .ov-hero--attention .ov-hero__glyph::before{clip-path:var(--m3-shape-soft-burst);background:color-mix(in srgb,currentColor 14%,transparent)}
 /* The page container keeps its place between pages; only its height differs. The default group animation tweened that
    height on the main thread for every page change, so it is switched off (the page snapshots still rise and fade). */
 ::view-transition-group(page){animation:none}
 /* The growing track's resting length (applies with or without motion). */
 .m3-xprogress__track--grow{stroke-dasharray:var(--track-f) 1}
+
+/* Design B item 4: one fast tier (260-300 ms) and one default tier (360-400 ms), motion:
+   - fast: presses, segment settle, icon morphs, card hover, in-page updates
+   - default: sheets, dialogs, modal rail (the tablet modal rail snapped open before)
+   The tokens in m3-expressive-components.css carry a 4th slow tier; these rules land on top. */
+@media (prefers-reduced-motion:no-preference){
+  .m3-dialog{animation:m3-dialog-in 380ms var(--md-sys-motion-spring-expressive-default-spatial)}
+  .m3-snackbar{animation:m3-snack-in 300ms var(--md-sys-motion-spring-expressive-default-spatial)}
+  .m3-nav-drawer.is-modal{transition:transform 380ms var(--md-sys-motion-spring-expressive-default-spatial),visibility 0s linear 380ms}
+  .m3-nav-drawer.is-modal.open{transition:transform 380ms var(--md-sys-motion-spring-expressive-default-spatial),visibility 0s}
+  .m3-nav-drawer.is-modal.is-sheet{transition:transform 380ms var(--md-sys-motion-spring-expressive-default-spatial),visibility 0s linear 380ms}
+  .m3-nav-drawer.is-modal.is-sheet.open{transition:transform 380ms var(--md-sys-motion-spring-expressive-default-spatial),visibility 0s}
+  .m3-xrail.is-modal{animation:m3-xrail-in 380ms var(--md-sys-motion-spring-expressive-default-spatial)}
+}
+@keyframes m3-xrail-in{from{transform:translateX(-100%)}}

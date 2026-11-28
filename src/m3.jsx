@@ -1,5 +1,6 @@
 // Material 3 React components for the dashboard. Styling lives in src/m3-components.css (class names below).
 // Every component is a thin wrapper: pass extra props (aria-*, onClick, data-*) and they reach the root element.
+import { scrimProps, shellProps } from './moment.jsx';
 const {useState,useEffect,useLayoutEffect,useRef}=React;
 
 // Material Symbols Rounded names for the dashboard's icon keys. Any other string is used as a Material Symbols name
@@ -23,8 +24,6 @@ const reducedMotion=()=>window.matchMedia?.('(prefers-reduced-motion: reduce)').
 // Android System WebView (the Capacitor app) mis-composites the View Transitions API: the old and new page snapshots
 // overlap with a vertical offset and the nav bar is drawn twice. Skip view transitions there. CSS entrance animations
 // still run, so pages still arrive with a stagger; only the cross-page snapshot morph is dropped.
-const inWebView=()=>{try{return /\bwv\)/.test(navigator.userAgent)||!!window.Capacitor?.isNativePlatform?.()}catch{return false}};
-const skipViewTransition=()=>reducedMotion()||inWebView();
 
 // M3 fade-through between pages via the View Transitions API (Chrome, Edge, Safari 18+). The DOM update runs inside the
 // transition (flushSync) so the old and new page are captured; falls back to a plain update elsewhere or with reduced motion.
@@ -86,13 +85,14 @@ export function withPageTransition(update,from,origin,opts={}){
       Promise.all([fade.finished]).finally(()=>setTimeout(()=>ghost.remove(),duration*.7))}}
   return Promise.all(runs.map(a=>a.finished)).catch(()=>{});
 }
-// In-page shared element: the activated element morphs into the element matching toSelector after the update (a picked
-// row into its detail card). The page itself holds still (html.vt-local).
+// In-page refresh: the picked row re-renders the detail card, so the card fades and rises in place (~240 ms).
+// A full-page startViewTransition dropped 4-7 frames in both audits; nothing here depends on the page transition.
 export function morph(update,from,toSelector,after){
-  if(!document.startViewTransition||skipViewTransition()||!from){update();after?.();return}
-  document.documentElement.classList.add('vt-local');from.style.viewTransitionName='focus-morph';let target=null;
-  const t=document.startViewTransition(()=>{ReactDOM.flushSync(update);from.style.viewTransitionName='';target=document.querySelector(toSelector);if(target)target.style.viewTransitionName='focus-morph'});
-  t.finished.finally(()=>{if(target)target.style.viewTransitionName='';document.documentElement.classList.remove('vt-local');after?.()});
+  if(reducedMotion()||!from){update();after?.();return}
+  ReactDOM.flushSync(update);
+  const target=document.querySelector(toSelector);
+  if(target?.animate){const css=getComputedStyle(document.documentElement),easing=css.getPropertyValue('--md-sys-motion-spring-expressive-default-spatial').trim()||'cubic-bezier(0.2,0,0,1)';target.animate([{opacity:0,transform:'translateY(18px)'},{opacity:1,transform:'none'}],{duration:240,easing})}
+  after?.();
 }
 
 // Animated number for hero stats: counts up from zero when it first appears, then glides to new values on the
@@ -351,8 +351,8 @@ export function Dialog({headline,icon,children,actions,onClose,labelId='m3-dialo
   const keys=ev=>{if(ev.key==='Escape'){ev.stopPropagation();onClose?.();return}if(ev.key!=='Tab')return;const n=tabbables(box.current);
     if(!n.length)return;if(ev.shiftKey&&document.activeElement===n[0]){ev.preventDefault();n.at(-1).focus()}
     else if(!ev.shiftKey&&document.activeElement===n.at(-1)){ev.preventDefault();n[0].focus()}};
-  return ReactDOM.createPortal(<div className="m3-dialog-layer"><div className="m3-scrim" onClick={onClose}/>
-    <div className="m3-dialog" role="dialog" aria-modal="true" aria-labelledby={labelId} ref={box} onKeyDown={keys}>
+  return ReactDOM.createPortal(<div className="m3-dialog-layer"><div {...scrimProps({ onClose })}/>
+    <div className="m3-dialog" {...shellProps({ labelledBy: labelId })} ref={box} onKeyDown={keys}>
       {icon&&<Icon name={icon} size={24} className="m3-dialog__icon"/>}
       <h2 className="m3-dialog__headline" id={labelId} style={icon?{textAlign:'center'}:undefined}>{headline}</h2>
       <div className="m3-dialog__body">{children}</div>

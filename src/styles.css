@@ -21,7 +21,7 @@ small{font-size:14px}
 nav{display:grid;gap:5px}
 kbd{font-size:14px;font-family:var(--md-ref-typeface-plain);color:var(--md-sys-color-on-surface-variant);padding:1px 5px;border:1px solid var(--md-sys-color-outline-variant);border-radius:4px;white-space:nowrap}
 .live-dot,.tiny-dot{display:inline-block;flex-shrink:0;width:5px;height:5px;border-radius:50%;background:var(--md-sys-color-primary)}
-.live-dot{box-shadow:0 0 0 4px color-mix(in srgb,var(--md-custom-teal) 4%,transparent);animation:breathe 3s infinite}
+.live-dot{box-shadow:0 0 0 4px color-mix(in srgb,var(--md-custom-teal) 4%,transparent);animation:breathe 3s ease-in-out infinite}
 @media (prefers-reduced-motion:reduce){.live-dot{animation:none}}
 .tiny-dot.unknown{background:var(--md-sys-color-on-surface-variant);animation:none}
 h1{font-size:30px;line-height:1.4;letter-spacing:-1.2px;font-weight:750}
