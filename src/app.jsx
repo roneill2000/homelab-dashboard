@@ -189,7 +189,7 @@ function AgentsQueue(){
  const running=q.running||[],pending=q.pending||[],done=q.done||[],failed=q.failed||[];
  const when=ts=>valid(ts)?new Date(ts*1000).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
  if(!data&&!err)return <article className="m3-card m3-card--outlined panel agents-card agents-card--loading" aria-label="Agents and queue"><p className="muted" style={{margin:0}}>Collecting agent queue status…</p></article>;
- return <article className="m3-card m3-card--outlined panel agents-card" aria-label="Agents and queue">
+ return <article className={'m3-card m3-card--outlined panel agents-card'+(data?.available===false?' agents-card--unavail':'')} aria-label="Agents and queue">
   <header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="smart_toy"/></span><div><h3>Agents & queue</h3><p>pi-queue jobs, agent units and the agent change log</p></div></div>
   <Badge state={data?.available===false?null:running.length?true:null} label={data?.available===false?'Unavailable':running.length?'Job running':'Idle'}/></header>
   {data?.available===false?<p className="source-note" style={{margin:0}}>Agent queue status is unavailable. The probe is read-only; the card fills in once the Proxmox-side <code>agents</code> command is deployed.</p>
