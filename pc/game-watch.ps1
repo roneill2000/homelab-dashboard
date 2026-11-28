@@ -19,9 +19,9 @@ if (Test-Path "$dir\restart.flag") {
 }
 if ($game) {
     if ($svc.Status -ne 'Stopped') { Stop-Service llm-router -Force; Set-Content $flag $game.Path; Log "paused for $($game.ProcessName) ($($game.Path))" }
-    # Strata (H:\Strata, :8088) holds most of the GPU too; free it while a game runs. The GPU broker on LXC 104 will not
-    # reload it while llama-server is stopped here.
-    try { $h = Invoke-RestMethod http://127.0.0.1:8088/health -TimeoutSec 3; if ($h.loaded) { Invoke-RestMethod -Method Post http://127.0.0.1:8088/unload -ContentType 'application/json' -Body '{}' -TimeoutSec 60 | Out-Null; Log "unloaded Strata for $($game.ProcessName)" } } catch {}
+    # Basalt (:8090 Basalt Flash, :8093 Basalt Inkling) holds most of the GPU too; free it while a game runs. The GPU
+    # broker on LXC 104 will not reload it while llama-server is stopped here.
+    try { foreach ($port in 8090, 8093) { $h = Invoke-RestMethod "http://127.0.0.1:$port/health" -TimeoutSec 3; if ($h.loaded) { Invoke-RestMethod -Method Post "http://127.0.0.1:$port/unload" -ContentType 'application/json' -Body '{}' -TimeoutSec 60 | Out-Null; Log "unloaded Basalt (:$port) for $($game.ProcessName)" } } } catch {}
 } elseif ($svc.Status -ne 'Running') {
     Start-Service llm-router
     if (Test-Path $flag) { Remove-Item $flag; Log 'game closed; resumed' } else { Log 'service was stopped; started' }

@@ -47,9 +47,6 @@ class BasaltWeekTests(unittest.TestCase):
             row('qwen3.8-flash-basalt', ts=64800, ok=0, status=502),
             row('qwen3.8-flash-basalt', ts=61200, gen_n=8190),                      # at the cap
             row('qwen3.8-flash-basalt', ts=57600, gen_n=8189),                      # one below: not at the cap
-            # Strata Flash: one engine, two rows (reads 1 and 5 s)
-            row('qwen3.8-flash-next-iq3_xxs', ts=54000, gen_tps=65.0, prompt_tps=1200.0),
-            row('qwen3.8-flash-next-iq3_xxs', ts=50400, gen_tps=75.0, prompt_tps=240.0),
             # Qwen 27B: the same model under two engines both count; one old row falls outside the window
             row('qwen3.8-27b', ts=46800, gen_tps=50.0, prompt_tps=120.0),
             row('qwen3.8-27b', ts=43200, gen_tps=45.0, prompt_tps=240.0),
@@ -66,8 +63,6 @@ class BasaltWeekTests(unittest.TestCase):
             self.assertEqual((ba['decode_med'], ba['decode_p10']), (90.0, 74.0))  # sorted 70..110: p10 = 70 + 10*0.4
             self.assertEqual(ba['read_med'], 3.5)               # median of 2,3,4,6
             self.assertEqual((ba['e409'], ba['e5xx'], ba['capped']), (1, 1, 1))
-            sf = week['qwen3.8-flash-next-iq3_xxs']
-            self.assertEqual((sf['requests'], sf['decode_med'], sf['read_med']), (2, 70.0, 3.0))
             b27 = week['qwen3.8-27b']
             self.assertEqual(b27['requests'], 2, 'both engines of qwen3.8-27b count; the 9-day-old row does not')
             self.assertEqual(b27['decode_med'], 47.5)

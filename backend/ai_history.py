@@ -48,7 +48,7 @@ def model_of(body):
 
 def timings(tail):
     """Speeds from the end of a response: a plain JSON body, or the last SSE `data:` chunk that carries `timings`
-    (llama-server and Strata both send them), falling back to OpenAI-style `usage` token counts."""
+    (llama-server and the Basalt servers both send them), falling back to OpenAI-style `usage` token counts."""
     text = (tail or b'').decode('utf-8', 'replace')
     found = []
     if text.strip().startswith('{'):

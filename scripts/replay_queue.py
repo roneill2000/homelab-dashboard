@@ -51,7 +51,7 @@ def load(db, since_s):
     cut = db.execute('select max(ts) from ai_requests').fetchone()[0] - since_s
     sql = ("select ts, engine, model, ok, prompt_n, cache_n, %s from ai_requests "
            "where ts >= ? and engine in (%s) order by ts") % (client_sel,
-           ",".join("'%s'" % e for e in ('coder', 'strata', 'llama')))
+           ",".join("'%s'" % e for e in ('basalt', 'inkbasalt', 'llama')))
     for (ts, engine, model, ok, prompt_n, cache_n, client) in db.execute(sql, (cut,)):
         if not ok or not prompt_n:
             continue

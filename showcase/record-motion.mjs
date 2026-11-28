@@ -152,7 +152,7 @@ if (!only || only === 'desktop') await record('desktop', {
     await hold(500);
     await click(page.getByRole('button', { name: 'Close' }).last(), 700);
     await moveTo(nav(page, 'Local AI')); await click(nav(page, 'Local AI'), 1100);
-    await hold(1100);                                                // loaded model card (Strata) first
+    await hold(1100);                                                // loaded model card (Basalt) first
     await scrollTo(page.getByRole('heading', { name: 'Request history' }), 72, 1000);   // every request through the GPU broker
     await hold(1200);
     await moveTo(nav(page, 'Infrastructure')); await click(nav(page, 'Infrastructure'), 1100);

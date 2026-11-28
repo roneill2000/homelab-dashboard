@@ -36,7 +36,7 @@ h2{font:500 22pt/1.15 'Google Sans Flex';letter-spacing:-.015em;margin:2mm 0 2mm
   <div class="eyebrow">Homelab · November 2026</div>
   <h1>Homelab<br>Command Center</h1>
   <p class="lede">A dashboard for my Proxmox and Unraid homelab. The first screen says whether anything needs attention. The other pages cover services, disks, network, backups, energy, updates and the local AI models.</p>
-  <div class="chips"><span class="chip">React 18</span><span class="chip">Python backend</span><span class="chip">Material 3 Expressive</span><span class="chip">Proxmox VE</span><span class="chip">Unraid</span><span class="chip">Intel Arc A310</span><span class="chip">llama.cpp</span><span class="chip">Strata</span></div>
+  <div class="chips"><span class="chip">React 18</span><span class="chip">Python backend</span><span class="chip">Material 3 Expressive</span><span class="chip">Proxmox VE</span><span class="chip">Unraid</span><span class="chip">Intel Arc A310</span><span class="chip">llama.cpp</span><span class="chip">Basalt</span></div>
   <div class="grid" style="grid-template-columns:repeat(3,1fr);margin-top:10mm">
    <div class="stat">29<small>services in the catalog</small></div>
    <div class="stat">23<small>VMs, containers &amp; apps</small></div>
@@ -94,13 +94,13 @@ h2{font:500 22pt/1.15 'Google Sans Flex';letter-spacing:-.015em;margin:2mm 0 2mm
 
 <section class="page">
  <div class="eyebrow">04 · Local AI</div><h2>Local AI</h2>
- <p class="sub">Four models run on the gaming PC's RTX 5070 Ti through llama.cpp, plus Strata, a 177B mixture-of-experts model streamed from the NVMe drive. Only one fits on the GPU at a time, so a small broker swaps them automatically when a request arrives. The page puts the loaded model first, and every request is logged with its swap time and speeds. A smaller Gemma model on the Arc A310 runs the nightly log review.</p>
+ <p class="sub">Four models run on the gaming PC's RTX 5070 Ti through llama.cpp, plus Basalt, a 177B mixture-of-experts model (Basalt Flash, :8090) streamed from the NVMe drive. Only one fits on the GPU at a time, so a small broker swaps them automatically when a request arrives. The page puts the loaded model first, and every request is logged with its swap time and speeds. A smaller Gemma model on the Arc A310 runs the nightly log review.</p>
  <div class="grid" style="grid-template-columns:1.65fr 1fr;margin-top:6mm;align-items:start">
   <div class="grid" style="gap:4mm"><div class="shot"><img src="ai.png" style="height:68mm;object-fit:cover;object-position:top"></div><div class="shot"><img src="ai-history.png" style="height:52mm;object-fit:cover;object-position:0 18%"></div></div>
   <div class="grid" style="gap:4mm">
-   <div class="feat"><b>Recorded speeds</b><span class="speeds"><b>Gemma 4 26B</b> · 168 tok/s<br><b>Strata · Swift 1.5 177B MoE</b> · 72 tok/s<br><b>Qwen 3.6 35B MoE</b> · 82 tok/s<br><b>Qwen 3.8 27B</b> · 55 tok/s<br><b>Qwen 3.8 27B uncensored</b> · 51 tok/s<br><b>Gemma 4 E4B on the A310</b> · 14 to 18 tok/s</span></div>
+   <div class="feat"><b>Recorded speeds</b><span class="speeds"><b>Gemma 4 26B</b> · 168 tok/s<br><b>Basalt Flash · Swift 1.5 177B MoE</b> · 72 tok/s<br><b>Qwen 3.6 35B MoE</b> · 82 tok/s<br><b>Qwen 3.8 27B</b> · 55 tok/s<br><b>Qwen 3.8 27B uncensored</b> · 51 tok/s<br><b>Gemma 4 E4B on the A310</b> · 14 to 18 tok/s</span></div>
    <div class="feat"><b>GPU broker</b><span>Every client talks to one address. A request for the other engine unloads the current one first, and nothing loads while a game is running.</span></div>
-   <div class="feat"><b>Ask box</b><span>Sends just the question by default; a switch adds homelab readings. Strata answers can search the web.</span></div>
+   <div class="feat"><b>Ask box</b><span>Sends just the question by default; a switch adds homelab readings.</span></div>
   </div>
  </div>
  <div class="foot"><span>Homelab Command Center · Local AI</span><span>5 / 9</span></div>

@@ -34,7 +34,7 @@ PORTS = {8080: 'llama', 8092: 'kvllama'}
 # 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has the Basalt control API, so it is driven the same way.
 # 'inkbasalt' (25 Nov 2026, Ryan): Inkling 2 Mini on Basalt 0.5.7 (:8093, task Basalt-Inkling, 128k fp8 KV, lazy);
 # replaced NInfer-all ('inkllama', llama.cpp-API router on the same port). /mnt/share/ai/basalt-inkling-20261125/.
-STRATA = {'basalt': 8090, 'inkbasalt': 8093}
+BASALT = {'basalt': 8090, 'inkbasalt': 8093}
 # The llama.cpp-API routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
 LLAMA = {'llama': 8080, 'kvllama': 8092}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
@@ -331,7 +331,7 @@ def needs_gpu(method, path):
 
 def basalt_loaded(engine):
     try:
-        return ai_monitor.basalt(STRATA[engine]).get('loaded') is True
+        return ai_monitor.basalt(BASALT[engine]).get('loaded') is True
     except Exception:
         return False  # a Basalt server that isn't running holds no GPU
 
@@ -402,7 +402,7 @@ def engine_ready(engine):
                                          headers={'Authorization': 'Bearer ' + llama_token()})
             with urllib.request.urlopen(req, timeout=3) as resp:
                 return resp.status == 200
-        return isinstance(ai_monitor.basalt(STRATA[engine]), dict)
+        return isinstance(ai_monitor.basalt(BASALT[engine]), dict)
     except Exception:
         return False
 
@@ -553,7 +553,7 @@ def ensure(engine, hold=False):
 def _switch(engine):
     """Unload every other engine, then load a Basalt server if needed (callers hold the switch locks)."""
     did = []
-    for other, port in STRATA.items():
+    for other, port in BASALT.items():
         if other != engine and basalt_loaded(other):
             log(f'{engine} request: unloading {other}')
             did.append('unload-' + other)
@@ -568,7 +568,7 @@ def _switch(engine):
             log(f'{engine} request: unloading {other}-server models')
             did.append('unload-' + other)
             unload_fn()
-    if engine in STRATA and not basalt_loaded(engine):
+    if engine in BASALT and not basalt_loaded(engine):
         # The forward() gate already refuses paused requests before the queue; this is the same rule at the
         # switch itself, so no paused request can swap the GPU even if a pause lands while it is in flight.
         if (ai_monitor.pause_state() or {}).get('paused') is True:
@@ -577,8 +577,8 @@ def _switch(engine):
             raise GamePaused()
         log(f'{engine} request: loading it')
         did.append('load-' + engine)
-        ai_monitor.basalt_post('/load', port=STRATA[engine])
-        if not ai_monitor.wait_basalt(True, port=STRATA[engine]):
+        ai_monitor.basalt_post('/load', port=BASALT[engine])
+        if not ai_monitor.wait_basalt(True, port=BASALT[engine]):
             raise RuntimeError(f'{engine} did not load')
     return did
 
@@ -587,13 +587,13 @@ def basalt_names(max_age=60.0):
     """{'basalt': model id, 'inkbasalt': model id} as each Basalt server reports it ('' when it isn't running)."""
     with _names_lock:
         if time.time() - _names['at'] > max_age:
-            for engine, port in STRATA.items():
+            for engine, port in BASALT.items():
                 try:
                     _names[engine] = ai_monitor.basalt(port).get('model') or ''
                 except Exception:
                     pass  # keep the last known name: a restarting server is still the same model
             _names['at'] = time.time()
-        return {e: _names[e] for e in STRATA}
+        return {e: _names[e] for e in BASALT}
 
 
 def route(model, names=None):
@@ -946,7 +946,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if generate and engine in ALWAYS_THINK_ENGINES:
             body = basalt_body(body)
         # A Basalt chat page has its own Load button; it must free the GPU of llama models first, like a request.
-        load = engine in STRATA and self.command == 'POST' and self.path.split('?', 1)[0].rstrip('/') == '/load'
+        load = engine in BASALT and self.command == 'POST' and self.path.split('?', 1)[0].rstrip('/') == '/load'
         t0, held = time.time(), False
         row = dict(ts=t0, engine=engine, model=ai_history.model_of(body) if generate and body else None, ok=0,
                    status=None, client=client_ip(self.client_address[0]), queued_s=None)
@@ -1218,7 +1218,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
     def __init__(self, address, engine, upstream):
         self.engine, self.upstream = engine, upstream
-        self.ports = {**LLAMA, **STRATA}  # the unified port's upstream per engine (tests point these at a fake PC)
+        self.ports = {**LLAMA, **BASALT}  # the unified port's upstream per engine (tests point these at a fake PC)
         super().__init__(address, Handler)
 
 

@@ -1913,12 +1913,12 @@ def patch_audit_fixes(source):
         "        _snap = json.loads(_cs(3600, sections='recovery')) if callable(_cs) else storage_monitor.snapshot(60)\n"
         "        latest = obj(obj(obj(_snap.get('activity')).get('recovery')).get('backup')).get('latest')\n"
     )
-    old_strata = (
+    old_widget_basalt = (
         "        _st = obj(_aim.snapshot().get('strata'))\n"
         "        if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:\n"
         "            pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or 'strata')\n"
     )
-    new_strata = (
+    new_widget_basalt = (
         "        _ais = _aim.snapshot()\n"
         "        for _ek in ('ink',):\n"
         "            _st = obj(_ais.get(_ek))\n"
@@ -1936,7 +1936,7 @@ def patch_audit_fixes(source):
          (new_pihole, 'req_data = None'), '/api/action/pihole-toggle'),
         ('widget cached recovery', old_widget_snap, new_widget_snap,
          (new_widget_snap, "sections='recovery'"), 'storage_monitor.snapshot('),
-        ('Basalt Inkling state', old_strata, new_strata, (new_strata,), '_aim.snapshot()'),
+        ('Basalt Inkling state', old_widget_basalt, new_widget_basalt, (new_widget_basalt,), '_aim.snapshot()'),
     )
     for name, old, new, already, feature in audit_fixes:
         if any(text in source for text in already):

@@ -24,7 +24,7 @@ This repo is one person's homelab, built for one exact set of machines. It is MI
    NAS (Unraid) ───────── storage/SMART/Docker, nightly log review on a small GPU (nightly/)
    DNS pair (Pi-hole ×2 + keepalived VIP) ── stats, blocking pause
    ROUTER (OpenWrt/GL.iNet) ── WAN status, DHCP, config backup
-   GPU PC (Windows, consumer GPU) ── llama-server router :8080, Strata :8088/:8089, GPU metrics :9835,
+   GPU PC (Windows, consumer GPU) ── llama-server router :8080, Basalt :8090/:8093, GPU metrics :9835,
                                      game-watch, forced-command SSH for sleep/wake
    CLIENTS of the broker: Open WebUI, an agent (Hermes), the dashboard Ask box, a reverse proxy (Caddy) page
    ALERTS: ntfy (one private topic), Uptime Kuma via a relay (alerts/kuma_ntfy_relay.py)
@@ -46,15 +46,15 @@ All under `/etc/homelab-dashboard/`, mode 0600, never committed:
 ## 5. What to replace
 
 - Hosts: `grep -rnE "192\.168\.0\.[0-9]+" --include=*.py --include=*.jsx --include=*.mjs --include=*.ps1 --include=*.sh .` (about 270 hits in 86 files). Best first step for a port: move every host/port into one config module and import it.
-- PC paths: `grep -rn 'C:\\llm\|H:\\Strata'` (`pc/`, alert and AI code).
+- PC paths: `grep -rn 'C:\\llm'` (`pc/`, alert and AI code).
 - Guest IDs and `pct`/`qm` calls (Proxmox-specific).
-- Optional integrations; delete or stub what you do not run: Unraid, Pi-hole pair, GL.iNet router, Jellyfin, Sonarr/Prowlarr/RdtClient, speedtest-tracker, NetAlertX, Scrutiny, restic/Google Drive, Strata, the NAS GPU nightly review. Each card in `src/app.jsx` should hide when its block is missing.
+- Optional integrations; delete or stub what you do not run: Unraid, Pi-hole pair, GL.iNet router, Jellyfin, Sonarr/Prowlarr/RdtClient, speedtest-tracker, NetAlertX, Scrutiny, restic/Google Drive, the NAS GPU nightly review. Each card in `src/app.jsx` should hide when its block is missing.
 
 ## 6. Design rules (keep these; each one fixed a real problem)
 
 1. **One GPU engine at a time.** Everything goes through the broker; it unloads the other engine before loading one, shares one file lock with the dashboard's engine switch, and never swaps mid-stream (waits up to 10 min). Clients pointing straight at the GPU PC caused half-filled caches and VRAM fights.
 2. **The broker refuses** foreign `Origin`, unknown `Host` (DNS rebinding), non-JSON generation POSTs, and any client not on its allowlist (`CLIENTS`). A web page on any LAN device could otherwise force GPU swaps.
-3. **Games win.** `pc/game-watch.ps1` stops llama-server and unloads Strata when a game runs; the broker answers 503 instead of loading. Detection is by process path (`games-extra.txt`, `games-ignore.txt`).
+3. **Games win.** `pc/game-watch.ps1` stops llama-server and unloads the Basalt servers when a game runs; the broker answers 503 instead of loading. Detection is by process path (`games-extra.txt`, `games-ignore.txt`).
 4. **Power actions are idempotent.** Wake checks SSH first; sleep joins a pending countdown and never sleeps if it was cancelled or is stale (a countdown surviving sleep used to re-sleep the PC right after wake).
 5. **Alerts fail open and debounce.** A check must be bad twice in a row; missing data is never a recovery; snooze holds alerts and sends them afterwards if still bad; a recovery replaces its alert (ntfy `X-Sequence-ID`).
 6. **Status reads are cheap.** `/api/storage` is a snapshot (~5 ms); slow collectors run in background loops; the PC GPU is polled only while someone is watching.
@@ -68,8 +68,7 @@ All under `/etc/homelab-dashboard/`, mode 0600, never committed:
 - **QAT quants** (quantization-aware trained) beat ordinary quants of the same size; prefer them when they exist.
 - **Windows firewall "Query User" rules** created on first launch allow *any port from any address* for that program; they silently exposed model servers to the whole LAN. Replace them with explicit port + source-address rules and disable the auto ones.
 - **Scheduled tasks** for model servers: run S4U (no console window to close by accident) at **priority 4**; the default 7 (BelowNormal) cut decode ~3×. Add restart-on-failure *and* end the start script with `exit $LASTEXITCODE`, or a crash never counts as a failure.
-- **Killing by command-line pattern** (`pkill -f`, PowerShell `-match 'start-strata'`) also matches your own shell or a sibling server; kill by PID or an exact anchored pattern.
-- **Strata packs** bind to their source GGUF shards by name and size only: a same-size updated shard needs a new pack in a new folder. Junction paths (`terminal\current`) fail from SSH/WMI with "untrusted mount point".
+- **Killing by command-line pattern** (`pkill -f`, PowerShell `-match` on an engine's launch script) also matches your own shell or a sibling server; kill by PID or an exact anchored pattern.
 - **Pi-hole v6** rewrites `pihole.toml`: change settings with `pihole-FTL --config <key> <value>`, not by editing the file.
 - **Bash `read` without `-r`** strips Windows backslashes from paths.
 

@@ -22,7 +22,6 @@ import ai_history  # the database path (DB), the column list (COLS) and median()
 # Model alias -> label, exactly as the clients name them in the request body. qwen3.8-27b runs under two
 # engines (kvllama and llama); both rows count.
 MODELS = (('qwen3.8-flash-basalt', 'Basalt Flash'),
-          ('qwen3.8-flash-next-iq3_xxs', 'Strata Flash'),
           ('qwen3.8-27b', 'Qwen 27B'))
 CAP_N = 8190  # output tokens at the 8192 cap (gen_n = predicted_n from the engine's timings/usage)
 
@@ -56,7 +55,7 @@ def summarize(db, models=MODELS, days=7, now=None):
         ok = [r for r in rs if r['ok']]
         decode = [r['gen_tps'] for r in ok if r['gen_tps'] is not None]
         # Prompt read in seconds, from the engine's own timings (prompt_n / prompt_tps). ttfb_s is not it:
-        # the Strata/Basalt engines send their first stream chunk before the prompt is read, so ttfb_s there
+        # the Basalt servers send their first stream chunk before the prompt is read, so ttfb_s there
         # is connection time (~0.03 s median), not reading.
         reads = [r['prompt_n'] / r['prompt_tps'] for r in ok if r['prompt_n'] and r['prompt_tps']]
         out.append({'model': model, 'label': label, 'requests': len(rs),
