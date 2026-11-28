@@ -283,6 +283,39 @@ export function MenuSelect({value,onChange,options,disabled,className='','aria-l
   </span>;
 }
 
+// One Appearance control (phone top bar: Search, Refresh, Appearance): a single menu holding the theme choice and Colours.
+// Behaviour mirrors MenuSelect (portal, outside click, Escape, focus return), plus menuitemradio radiogroup semantics.
+export function AppearanceMenu({pref,onSet,onColours,label='Appearance'}){
+  const [open,setOpen]=useState(false),[pos,setPos]=useState(null),trigger=useRef(),list=useRef();
+  const place=()=>{const r=trigger.current?.getBoundingClientRect();if(!r)return;const gap=6,estH=210,vh=window.innerHeight;
+    const below=vh-r.bottom-gap-4,above=r.top-gap-4,up=below<estH&&above>below;
+    const width=Math.min(226,Math.max(180,r.width*3));
+    const left=Math.max(8,Math.min(r.right-width,window.innerWidth-width-8));
+    setPos({left,width,top:up?undefined:r.bottom+gap,bottom:up?vh-r.top+gap:undefined,maxHeight:Math.max(140,Math.min(below,above)),up})};
+  const openMenu=()=>{place();setOpen(true)};
+  const close=(focus=true)=>{setOpen(false);if(focus)trigger.current?.focus()};
+  useEffect(()=>{if(!open)return;window.dispatchEvent(new CustomEvent('m3:dialog-open'));requestAnimationFrame(()=>list.current?.focus());
+    const outside=ev=>{if(!list.current?.contains(ev.target)&&!trigger.current?.contains(ev.target))close(false)};
+    const shut=()=>close(false);const resize=()=>close(false);
+    document.addEventListener('pointerdown',outside,true);window.addEventListener('m3:close-all-overlays',shut);window.addEventListener('resize',resize);
+    return()=>{document.removeEventListener('pointerdown',outside,true);window.removeEventListener('m3:close-all-overlays',shut);window.removeEventListener('resize',resize);window.dispatchEvent(new CustomEvent('m3:dialog-close'))}},[open]);
+  const rows=[['system','System'],['light','Light'],['dark','Dark']];
+  const onKey=ev=>{const k=ev.key;
+    if(k==='Escape'){ev.preventDefault();ev.stopPropagation();close()}
+    else if(k==='ArrowDown'||k==='ArrowUp'){ev.preventDefault();const box=list.current;if(!box)return;const items=[...box.querySelectorAll('.m3-appearance__option')];const i=items.indexOf(document.activeElement);const n=items[(i+(k==='ArrowDown'?1:-1)+items.length)%items.length];n?.focus()}
+    else if(k==='Home'||k==='End'){ev.preventDefault();const box=list.current;const items=[...box.querySelectorAll('.m3-appearance__option')];(k==='Home'?items[0]:items[items.length-1])?.focus()}
+    else if(k==='Tab'){close(false)}};
+  const triggerKeys=ev=>{if(['ArrowDown','ArrowUp','Enter',' '].includes(ev.key)&&!open){ev.preventDefault();openMenu()}};
+  return <span className="m3-appearance">
+    <button type="button" ref={trigger} className={cx('m3-icon-btn m3-state m3-icon-btn--touch m3-appearance__trigger',open&&'is-open')} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={()=>open?close():openMenu()} onKeyDown={triggerKeys}><Icon name="palette" size={24}/></button>
+    {open&&pos&&ReactDOM.createPortal(<ul ref={list} role="menu" aria-label={label} tabIndex={-1} className={cx('m3-appearance__menu',pos.up&&'is-up')} style={{left:pos.left,width:pos.width,top:pos.top,bottom:pos.bottom,maxHeight:pos.maxHeight}} onKeyDown={onKey}>
+      <li role="group" aria-label="Theme" className="m3-appearance__group">{rows.map(([val,label])=>{const checked=pref===val;return <button key={val} type="button" role="menuitemradio" aria-checked={checked} className={cx('m3-appearance__option',checked&&'is-selected')} onClick={()=>{onSet(val);close(false)}}><span>{label}</span>{checked&&<Icon name="check" size={18}/>}</button>})}</li>
+      <li role="separator" className="m3-appearance__sep"/>
+      <li role="group"><button type="button" role="menuitem" className="m3-appearance__option m3-appearance__option--link" onClick={()=>{onColours();close(false)}}><span>Colours</span><Icon name="palette" size={18}/></button></li>
+    </ul>,document.body)}
+  </span>;
+}
+
 export function SelectField({label,value,onChange,options,dense,className,children,...props}){
   return <div className={cx('m3-field','m3-field--select',dense&&'m3-field--dense',className)}>
     <select className="m3-field__input" value={value} onChange={onChange} aria-label={props['aria-label']||label} {...props}>

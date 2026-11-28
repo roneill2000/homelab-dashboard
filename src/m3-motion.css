@@ -56,8 +56,8 @@
 /* Small moments: live dot breathes, the theme toggle spins, the selected segment's check pops, the sheet handle stretches. */
 .live-chip .material-symbols-rounded{animation:m3-breathe 2.4s var(--md-sys-motion-spring-default-effects) infinite}
 @keyframes m3-breathe{50%{transform:scale(.82);opacity:.7}}
-.theme-toggle .material-symbols-rounded{transition:transform var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial)}
-.theme-toggle:active .material-symbols-rounded{transform:rotate(90deg) scale(.85)}
+.m3-appearance__trigger .material-symbols-rounded{transition:transform var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial)}
+.m3-appearance__trigger:active .material-symbols-rounded{transform:rotate(90deg) scale(.85)}
 .segments button[aria-pressed=true] .material-symbols-rounded,:is(.segments button,.m3-segment).selected .material-symbols-rounded{animation:m3-pop var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) backwards}
 .is-sheet.open .m3-sheet__handle{animation:m3-handle var(--md-sys-motion-spring-expressive-slow-spatial-duration) var(--md-sys-motion-spring-expressive-slow-spatial) 120ms backwards}
 @keyframes m3-handle{from{transform:scaleX(.3)}}

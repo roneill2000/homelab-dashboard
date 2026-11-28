@@ -115,9 +115,9 @@ try{
   const bg=()=>p.evaluate(()=>getComputedStyle(document.body).backgroundColor);
   const dark=await bg();await p.emulateMedia({colorScheme:'light'});await p.waitForTimeout(400);const light=await bg();
   expect(light).not.toBe(dark);  // the phone switched to light mode: so did the app
-  await p.locator('.theme-toggle').first().click();await p.waitForTimeout(300);expect(await bg()).toBe(dark);  // explicit dark
+  await p.locator('.m3-appearance__trigger').first().click();await p.locator('.m3-appearance__option[role="menuitemradio"]:has-text("Dark")').first().click();await p.waitForTimeout(300);expect(await bg()).toBe(dark);  // explicit dark
   await p.emulateMedia({colorScheme:'dark'});await p.emulateMedia({colorScheme:'light'});await p.waitForTimeout(300);expect(await bg()).toBe(dark);  // a choice sticks
-  await p.locator('.theme-toggle').first().click();await p.waitForTimeout(300);
+  await p.locator('.m3-appearance__trigger').first().click();await p.locator('.m3-appearance__option[role="menuitemradio"]:has-text("System")').first().click();await p.waitForTimeout(300);
   expect(await p.evaluate(()=>localStorage.getItem('homelab.theme.v3'))).toBe('"system"');await p.close()});
 
  await test('phone: after picking a page from More, Android Back sees no open overlay and goes back',async()=>{

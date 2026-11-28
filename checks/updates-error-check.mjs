@@ -29,10 +29,10 @@ try{
  await expect(panel).toContainText('kasm',{timeout:15000});
  // 3) no endless skeleton left over
  expect(await p.locator('.update-row--skeleton').count()).toBe(0);
- // 4) the header status line and the Pending count both say unknown again while data is missing
+ // 4) the header status line and the panel-header badge both say unknown again while data is missing
  mode='500';
  await p.goto(base);await p.goto(base+'#/fleet/updates');await p.reload();
- await expect(p.locator('.updates-section .count').first()).toContainText('Unknown',{timeout:15000});
+ await expect(p.locator('.updates-panel .updates-title-line').first()).toContainText('Unknown',{timeout:15000});
  await expect(p.locator('.panel-title p').filter({hasText:/Status unknown/}).first()).toBeVisible({timeout:5000});
  // 5) B6: clicking Try again on repeat 500 must show Checking... in-flight and notify on repeat failure.
  await p.route('**/api/updates',async r=>{
@@ -45,6 +45,6 @@ try{
  await expect(p.getByRole('button',{name:/checking/i})).toBeVisible({timeout:2000});
  await expect(p.locator('.m3-snackbar').filter({hasText:/still unreachable/i})).toBeVisible({timeout:5000});
  expect(errors).toEqual([]);
- console.log('PASS updates error state: 500 and unreachable service show a warning + working Try again, repeat-fail feedback, no endless skeleton, Pending reads Unknown.');
+ console.log('PASS updates error state: 500 and unreachable service show a warning + working Try again, repeat-fail feedback, no endless skeleton, panel-header badge reads Unknown.');
 }catch(e){console.log('FAIL updates error state',e.message.split('\n').slice(0,6).join(' | '));process.exitCode=1}
 await b.close();

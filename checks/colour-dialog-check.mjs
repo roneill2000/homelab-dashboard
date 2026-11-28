@@ -8,7 +8,7 @@ const check=(name,ok,why)=>{console.log(`${ok?'PASS':'FAIL'} ${name}${why?`: ${w
 try{
  const p=await b.newPage({viewport:{width:1440,height:900}});
  await p.goto(base+'#/overview',{waitUntil:'domcontentloaded'});
- await p.locator('button[aria-label="Colours"]').first().click();
+ await p.locator('.m3-appearance__trigger').first().click();await p.locator('.m3-appearance__option--link').first().click();
  await p.waitForSelector('.colour-grid[role="radiogroup"]');
 
  // 1) Only 1 radio in the radiogroup should have tabIndex=0 (roving tabIndex).

@@ -12,14 +12,14 @@ const h1=async p=>(await p.locator('main h1').first().innerText().catch(()=>'?')
 try{
  // 1) More sheet closed with Escape, then a hash navigation to Services inside the guard window.
  {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
-  await p.goto(base+'#/overview');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await p.goto(base+'#/overview');await p.locator('.m3-appearance__trigger').first().waitFor({state:'visible',timeout:20000});
   await openMore(p);await p.keyboard.press('Escape');await p.waitForTimeout(120);
   await p.evaluate(()=>{location.hash='#/services'});await p.waitForTimeout(1200);
   const hash=await p.evaluate(()=>location.hash),t=await h1(p);
   done('sheet Escape then hash nav -> services',hash==='#/services'&&t==='All services',`hash=${hash} h1=${t}`);await p.close()}
  // 2) MenuSelect closed with Escape, then a hash navigation to Local AI.
  {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
-  await p.goto(base+'#/services');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await p.goto(base+'#/services');await p.locator('.m3-appearance__trigger').first().waitFor({state:'visible',timeout:20000});
   const ms=p.getByRole('combobox',{name:/status/i}).first();
   if(await ms.count()){await ms.tap();await p.waitForTimeout(300)}else await openMore(p);
   await p.keyboard.press('Escape');await p.waitForTimeout(120);
@@ -28,7 +28,7 @@ try{
   done('MenuSelect Escape then hash nav -> ai',hash==='#/ai'&&/AI/.test(t),`hash=${hash} h1=${t}`);await p.close()}
  // 3) scrim tap close, then an immediate bottom-bar tap: must stay on Services.
  {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
-  await p.goto(base+'#/overview');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await p.goto(base+'#/overview');await p.locator('.m3-appearance__trigger').first().waitFor({state:'visible',timeout:20000});
   await openMore(p);const box=await p.locator('.m3-scrim').first().boundingBox();await p.touchscreen.tap(box.x+box.width/2,box.y+8);
   await p.waitForTimeout(150);await p.locator('.m3-nav-bar .nav-item').filter({hasText:'Services'}).first().tap();await p.waitForTimeout(1200);
   const hash=await p.evaluate(()=>location.hash),t=await h1(p);
@@ -36,7 +36,7 @@ try{
  // 4) a genuine Back right after a close is a user navigation and must be honoured (the old guard swallowed it as a
  // phantom double-Back). Previous page here is Services.
  {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
-  await p.goto(base+'#/services');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await p.goto(base+'#/services');await p.locator('.m3-appearance__trigger').first().waitFor({state:'visible',timeout:20000});
   await p.locator('.m3-nav-bar .nav-item').filter({hasText:'Overview'}).first().tap();await p.waitForTimeout(800);
   await openMore(p);await p.keyboard.press('Escape');await p.waitForTimeout(120);
   await p.goBack();await p.waitForTimeout(1200);
@@ -44,7 +44,7 @@ try{
   done('Back press right after a close navigates',hash==='#/services'&&t==='All services',`hash=${hash} h1=${t}`);await p.close()}
  // 5) B2 repro: 0 ms after Escape (while history.back() is still in flight), hash nav must NOT desync location.hash from view.
  {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
-  await p.goto(base+'#/services');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await p.goto(base+'#/services');await p.locator('.m3-appearance__trigger').first().waitFor({state:'visible',timeout:20000});
   const ms=p.getByRole('combobox',{name:/status/i}).first();
   if(await ms.count()){await ms.tap();await p.waitForTimeout(300)}else await openMore(p);
   await p.evaluate(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));location.hash='#/ai'});
@@ -53,7 +53,7 @@ try{
   done('MenuSelect Escape + 0ms hash nav -> ai (no hash/view desync)',hash==='#/ai'&&/AI/.test(t),`hash=${hash} h1=${t}`);await p.close()}
  // 6) B2 repro: 0 ms after More sheet Escape, hash nav to Services must land on Services.
  {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
-  await p.goto(base+'#/overview');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await p.goto(base+'#/overview');await p.locator('.m3-appearance__trigger').first().waitFor({state:'visible',timeout:20000});
   await openMore(p);
   await p.evaluate(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));location.hash='#/services'});
   await p.waitForTimeout(1200);
@@ -61,7 +61,7 @@ try{
   done('sheet Escape + 0ms hash nav -> services (no hash/view desync)',hash==='#/services'&&t==='All services',`hash=${hash} h1=${t}`);await p.close()}
  // 7) B2 repro: 10 ms after Escape (useEffect already called history.back(), popstate in flight).
  {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
-  await p.goto(base+'#/overview');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await p.goto(base+'#/overview');await p.locator('.m3-appearance__trigger').first().waitFor({state:'visible',timeout:20000});
   await openMore(p);await p.keyboard.press('Escape');await p.waitForTimeout(10);
   await p.evaluate(()=>{location.hash='#/services'});await p.waitForTimeout(1200);
   const hash=await p.evaluate(()=>location.hash),t=await h1(p);

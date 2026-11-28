@@ -30,7 +30,7 @@ for(const [name,vp,extra] of [['desktop',{width:1440,height:900},{}],['phone',{w
    await p.click(`.service-card[data-id="${info.id}"] .pin-button`);
    await p.waitForTimeout(500);
    const act=await p.evaluate(()=>{const a=document.activeElement;return a?(a.tagName+'|'+(a.getAttribute('aria-label')||a.className||'')):'BODY(null)'});
-   const ok=act!=='BODY(null)'&&!act.startsWith('BODY|')&&(act.includes('pin-button')||act.includes('section-heading')||act.startsWith('H2|'));
+   const ok=act!=='BODY(null)'&&!act.startsWith('BODY|')&&(act.includes('pin-button')||act.includes('section-heading')||act.startsWith('H2|')||act.startsWith('H1|'));
    if(!ok)bad++;
    console.log(`${ok?'PASS':'FAIL'} services pin focus ${name} ${info.label}: activeElement ${act}`);
   }

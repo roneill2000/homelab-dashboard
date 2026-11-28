@@ -14,7 +14,7 @@ try{
   const first=await p.evaluate(()=>window.__calls);const bars=first.filter(c=>c[0]==='bars');expect(bars.length).toBeGreaterThan(0);
   for(const [,s,n] of bars){expect(s).toMatch(/^#[0-9a-f]{6}$/i);expect(n).toMatch(/^#[0-9a-f]{6}$/i)}
   expect(first.filter(c=>c[0]==='ready').length).toBe(1);
-  const before=bars.at(-1);await p.locator('.theme-toggle').first().click();await p.waitForTimeout(400);
+  const before=bars.at(-1);const cur=await p.evaluate(()=>document.documentElement.dataset.theme||'dark');const want=cur==='dark'?'Light':'Dark';await p.locator('.m3-appearance__trigger').first().click();await p.locator(`.m3-appearance__option[role="menuitemradio"]:has-text("${want}")`).first().click();await p.waitForTimeout(400);
   const after=(await p.evaluate(()=>window.__calls)).filter(c=>c[0]==='bars').at(-1);expect(after[1]).not.toBe(before[1]);expect(after[3]).toBe(!before[3]);
   const meta=await p.evaluate(()=>document.querySelector('meta[name="theme-color"]').content);expect(meta).toBe(after[1]);await p.close()});
  await test('deep links open real pages only (including legacy infra/updates/hosts redirects)',async()=>{const p=await open();

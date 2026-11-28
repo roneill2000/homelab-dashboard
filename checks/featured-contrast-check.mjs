@@ -32,7 +32,7 @@ await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.co
 let bad=0;
 const setTheme=async want=>{
  const cur=await p.evaluate(()=>document.documentElement.dataset.theme||'dark');
- if(cur!==want){await p.locator('.theme-toggle').first().click();await p.waitForTimeout(40);}
+ if(cur!==want){await p.locator('.m3-appearance__trigger').first().click();await p.locator(`.m3-appearance__option[role="menuitemradio"]:has-text("${want==='dark'?'Dark':'Light'}")`).first().click();await p.waitForTimeout(40);}
 };
 const measure=async selMap=>p.evaluate(m=>{
  const parse=c=>{
@@ -55,7 +55,7 @@ try{
   summary[preset]={};
   await setTheme('dark');
   await p.goto(base+'#/overview',{waitUntil:'domcontentloaded'});await p.waitForSelector('.ov-hero--calm');
-  await p.locator('button[aria-label="Colours"]').first().click();
+  await p.locator('.m3-appearance__trigger').first().click();await p.locator('.m3-appearance__option--link').first().click();
   await p.locator(`.colour-grid [role="radio"]:has-text("${preset}")`).first().click();
   await p.locator('.m3-dialog button:has-text("Done")').click();
   for(const th of ['dark','light']){
