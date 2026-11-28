@@ -95,7 +95,7 @@ try{
   // 5. Auto-detected game pause shows the neutral banner instead.
   queue.game_paused=true;
   await p.waitForTimeout(5200);
-  await expect(p.locator('.ai-pause-banner')).toContainText('A game is running on the gaming PC.');
+  await expect(p.locator('.ai-pause-banner')).toContainText('A game is running on the Gaming PC.');
   queue.game_paused=false;
   // 6. Agents & queue card on Operations -> Timeline.
   await p.goto(base+'#/ops/timeline');

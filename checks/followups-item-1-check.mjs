@@ -18,7 +18,7 @@ await test('a failed confirm closes the dialog, shows the snackbar, returns focu
   const opener=p.getByRole('button',{name:/Pause DNS/i}).first();
   await expect(opener).toBeVisible({timeout:10000});
   await opener.click();
-  const confirm=p.getByRole('button',{name:/^Pause DNS$/});
+  const confirm=p.getByRole('button',{name:/^Pause DNS \(5 min\)$/});
   await expect(confirm).toBeVisible({timeout:8000});
   await confirm.click();
   await expect(p.getByRole('dialog')).toHaveCount(0,{timeout:8000});

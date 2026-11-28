@@ -99,7 +99,7 @@ try{
    const during=await row.boundingBox();await p.mouse.move(2,2);await p.mouse.up();expect(Math.round(during.height)).toBe(Math.round(before.height))}
   await p.close()});
 
- await test('Local AI: Ask about the homelab is on the page and takes focus from the first viewport',async()=>{
+ await test('Local AI: Quick ask is on the page and takes focus from the first viewport',async()=>{
   const p=await open(412,915,'#/ai');const box=p.getByRole('textbox',{name:'Your question'});await expect(box).toBeVisible();
   expect((await box.boundingBox()).y).toBeLessThan(915*2);await box.focus();await expect(box).toBeFocused();await p.close()});
 

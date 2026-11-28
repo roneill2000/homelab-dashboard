@@ -50,13 +50,13 @@ await page.getByRole('combobox',{name:'Search service names, IPs or the web'}).f
 await page.keyboard.press('Enter');
 await page.waitForTimeout(300);
 assert.equal(await page.evaluate(()=>location.hash),'#/ops/energy');
-// Cmd-K safe quick action opens confirm dialog (no direct POST)
+// Cmd-K read-only quick action runs in one tap (no confirm dialog, snackbar confirms)
 await page.keyboard.press('Control+k');
 await page.getByRole('combobox',{name:'Search service names, IPs or the web'}).fill('check for updates');
 await page.keyboard.press('Enter');
-await page.getByRole('dialog').waitFor();
-await page.getByRole('button',{name:'Cancel',exact:true}).click();
+await page.waitForTimeout(1500);
 assert.equal(await page.getByRole('dialog').count(),0);
+assert.equal(await page.locator('.m3-snackbar').count(),1);
 // Operations tabs + legacy #/infra redirect
 await page.goto((process.env.DASHBOARD_URL||'http://192.168.0.2/')+'#/infra',{waitUntil:'domcontentloaded'});
 await page.waitForTimeout(300);
@@ -87,7 +87,7 @@ assert.equal(await page.evaluate(()=>location.hash),'#/ai/gpus');
 await page.getByRole('tab',{name:'History'}).click();
 assert.equal(await page.evaluate(()=>location.hash),'#/ai/history');
 await page.getByRole('button',{name:'Network & DNS',exact:true}).click();
-await page.getByRole('button',{name:'Pause DNS 5 min',exact:true}).click();
+await page.getByRole('button',{name:'Pause DNS (5 min)',exact:true}).click();
 await page.getByRole('dialog').waitFor();
 await page.getByRole('button',{name:'Cancel',exact:true}).click();
 assert.equal(await page.getByRole('dialog').count(),0);

@@ -49,7 +49,7 @@ await expect(p.locator('.network-map a').filter({hasText:'Flint 3'})).toHaveCoun
 await expect(p.locator('.network-map a').filter({hasText:'Roam 6'})).toHaveCount(1);
 await p.getByRole('button',{name:'Operations',exact:true}).click();
 await expect(p).toHaveURL(/#\/ops\/backups$/);
-await expect(await p.evaluate(()=>document.body.innerText)).toContain('Not backed up off-site, by choice: the media library and the Private share.');
+await expect(await p.evaluate(()=>document.body.innerText)).toContain('Not backed up off-site, by choice: the media library (movies, shows, books, audiobooks). Off-site: photos, the newest Proxmox vzdumps, Unraid appdata, flash + Private, and router + host configs.');
 for(const phrase of ['GL-BE9300','Proxmox VE 8','109 and 110']){
  await expect(await p.evaluate(()=>document.body.innerText)).not.toContain(phrase);
 }
