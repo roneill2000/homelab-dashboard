@@ -228,11 +228,12 @@ export function Spinner({small,label='Loading'}){
 
 // Outlined text field. Extra props go to the <input>. onClear shows a clear button when there is a value.
 export function TextField({label,icon,value,onChange,onClear,clearLabel='Clear search',dense,className,inputRef,...props}){
+  const localRef=useRef(),ref=inputRef||localRef;
   return <div className={cx('m3-field',dense&&'m3-field--dense',className)}>
     {icon&&<Icon name={icon} size={24}/>}
-    <input className="m3-field__input" ref={inputRef} value={value} onChange={onChange} aria-label={props['aria-label']||label} {...props}/>
+    <input className="m3-field__input" ref={ref} value={value} onChange={onChange} aria-label={props['aria-label']||label} {...props}/>
     {label&&<span className="m3-field__label">{label}</span>}
-    {onClear&&value&&<IconButton icon="close" label={clearLabel} className="m3-field__clear" onClick={onClear}/>}
+    {onClear&&value&&<IconButton icon="close" label={clearLabel} className="m3-field__clear" onClick={()=>{onClear();ref.current?.focus()}}/>}
   </div>;
 }
 
