@@ -59,21 +59,25 @@ export function withPageTransition(update,from,origin,opts={}){
   // Wide screens also start the page shifted toward the clicked item's height (lower items rise in from below, upper
   // ones drop in from above), since the rail sits beside the content and scale alone moves it little.
   const lift=origin&&window.innerWidth>=840?Math.max(-100,Math.min(100,(origin.y-window.innerHeight/2)*.5)):0;
-  const grow=el=>{const r=el.getBoundingClientRect();return [{opacity:0,transformOrigin:`${origin.x-r.left}px ${origin.y-r.top}px`,transform:`translateY(${lift}px) scale(${startScale})`},{opacity:1,transformOrigin:`${origin.x-r.left}px ${origin.y-r.top}px`,transform:'none'}]};
+  // The origin is set as a plain style, not a keyframe: an animated transform-origin keeps the whole entrance off the
+  // compositor, so any main-thread work during it (the new page's first data refresh) froze it and it jumped (28 Nov,
+  // Ryan: 'double pop'). Keyframes carry only transform + opacity; the origin is cleared when the run ends.
+  const grow=el=>{const r=el.getBoundingClientRect();el.style.transformOrigin=`${origin.x-r.left}px ${origin.y-r.top}px`;return [{opacity:0,transform:`translateY(${lift}px) scale(${startScale})`},{opacity:1,transform:'none'}]};
+  const clearOrigin=(el,a)=>{if(origin)a.finished.catch(()=>{}).finally(()=>{el.style.transformOrigin=''});return a};
   // One entrance per switch; the first few parts are staggered lightly so the layers do not
   // all animate in the same frame (27 Nov audit, O1: stagger capped at ~120 ms total).
-  const runs=parts.map((c,i)=>c.animate(origin?grow(c):rise,{duration,easing,delay:0,fill:'backwards'}));
+  const runs=parts.map(c=>clearOrigin(c,c.animate(origin?grow(c):rise,{duration,easing,delay:0,fill:'backwards'})));
   // Late parts (27 Nov, Ryan: the Local AI graph popped in): sections that mount a frame or two after the switch (state
   // set in an effect, e.g. the Engine monitor) were not in `parts` and appeared at full opacity. Give any child added
   // while the entrance runs the same entrance, ending with the rest of the page (never a second animation).
   const t0=performance.now();
   const late=new MutationObserver(list=>{const left=duration+120-(performance.now()-t0);if(left<60){late.disconnect();return}
     for(const m of list)for(const n of m.addedNodes)if(n.nodeType===1&&n.parentElement===content&&!n.classList.contains('m3-top-app-bar'))
-      n.animate(origin?grow(n):rise,{duration:left,easing,fill:'backwards'})});
+      clearOrigin(n,n.animate(origin?grow(n):rise,{duration:left,easing,fill:'backwards'}))});
   late.observe(content,{childList:true});setTimeout(()=>late.disconnect(),duration+120);
   // Nav switches: the old title leaves with the old page and the new one rises in (a fading copy of the old word read
   // as the wrong title). A tapped element (from) still morphs into the title.
-  if(animateTitle&&title&&!from)runs.push(title.animate(origin?grow(title):[{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'none'}],{duration:Math.min(duration,origin?duration:420),easing}));
+  if(animateTitle&&title&&!from)runs.push(clearOrigin(title,title.animate(origin?grow(title):[{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'none'}],{duration:Math.min(duration,origin?duration:420),easing})));
   else if(animateTitle&&title&&ghost&&r0){const r1=title.getBoundingClientRect();
     if(r1.width&&r1.height&&r0.width&&r0.height){document.body.appendChild(ghost);
       // One uniform scale (never separate x/y, which squashed and stretched the text), kept near 1 so a big tile doesn't balloon the title.
