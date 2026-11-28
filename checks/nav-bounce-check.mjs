@@ -42,6 +42,30 @@ try{
   await p.goBack();await p.waitForTimeout(1200);
   const hash=await p.evaluate(()=>location.hash),t=await h1(p);
   done('Back press right after a close navigates',hash==='#/services'&&t==='All services',`hash=${hash} h1=${t}`);await p.close()}
+ // 5) B2 repro: 0 ms after Escape (while history.back() is still in flight), hash nav must NOT desync location.hash from view.
+ {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
+  await p.goto(base+'#/services');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  const ms=p.getByRole('combobox',{name:/status/i}).first();
+  if(await ms.count()){await ms.tap();await p.waitForTimeout(300)}else await openMore(p);
+  await p.evaluate(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));location.hash='#/ai'});
+  await p.waitForTimeout(1200);
+  const hash=await p.evaluate(()=>location.hash),t=await h1(p);
+  done('MenuSelect Escape + 0ms hash nav -> ai (no hash/view desync)',hash==='#/ai'&&/AI/.test(t),`hash=${hash} h1=${t}`);await p.close()}
+ // 6) B2 repro: 0 ms after More sheet Escape, hash nav to Services must land on Services.
+ {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
+  await p.goto(base+'#/overview');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await openMore(p);
+  await p.evaluate(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));location.hash='#/services'});
+  await p.waitForTimeout(1200);
+  const hash=await p.evaluate(()=>location.hash),t=await h1(p);
+  done('sheet Escape + 0ms hash nav -> services (no hash/view desync)',hash==='#/services'&&t==='All services',`hash=${hash} h1=${t}`);await p.close()}
+ // 7) B2 repro: 10 ms after Escape (useEffect already called history.back(), popstate in flight).
+ {const p=await phone();await p.route('**/api/action/**',r=>r.request().method()==='POST'?r.abort():r.continue());
+  await p.goto(base+'#/overview');await p.locator('.theme-toggle').first().waitFor({state:'visible',timeout:20000});
+  await openMore(p);await p.keyboard.press('Escape');await p.waitForTimeout(10);
+  await p.evaluate(()=>{location.hash='#/services'});await p.waitForTimeout(1200);
+  const hash=await p.evaluate(()=>location.hash),t=await h1(p);
+  done('sheet Escape + 10ms hash nav -> services (no hash/view desync)',hash==='#/services'&&t==='All services',`hash=${hash} h1=${t}`);await p.close()}
 }catch(e){console.log('FAIL nav-bounce exception',e.message.split('\n')[0]);bad++}
 if(bad){console.log(`nav-bounce-check: ${bad} failure(s)`);process.exit(1)}
 console.log('PASS nav-bounce: post-overlay hash nav lands on the chosen page; the duplicate-pop undo is kept; a user Back navigates.');
