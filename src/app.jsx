@@ -1558,15 +1558,16 @@ function App(){
  useEffect(()=>{let alive=true,again,inflight=false;
   async function get(){
    // One loop only: a visibility or manual refresh must not start a second chain beside the pending timer.
-   if(inflight)return;
+   if(inflight)return null;
    clearTimeout(again);
-   if(document.hidden){again=setTimeout(get,10000);return}
+   if(document.hidden){again=setTimeout(get,10000);return null}
    inflight=true;
    try{const r=await fetch('/api/updates',{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error();
     const d=await r.json();lastUpdates=d;const items=d.items||[];
-    if(alive){setUpdErr(false);setUpd({pending:items.filter(i=>i.state==='pending').length,failed:d.job?.status==='failed'&&d.job?.kind==='update'});setUpdData(d);updRunning.current=d.job?.status==='running'}}
+    if(alive){setUpdErr(false);setUpd({pending:items.filter(i=>i.state==='pending').length,failed:d.job?.status==='failed'&&d.job?.kind==='update'});setUpdData(d);updRunning.current=d.job?.status==='running'}
+    return true}
    // A failed poll must be visible on the Updates page (audit #2 B2): it used to stay a skeleton forever.
-   catch{if(alive)setUpdErr(true)}
+   catch{if(alive)setUpdErr(true);return false}
    finally{inflight=false;if(alive)again=setTimeout(get,updRunning.current?3000:(view==='fleet'&&tab==='updates')?20000:60000)}
   }
   updRefresh.current=get;
@@ -2141,8 +2142,9 @@ let lastUpdates=null;
 // all share one 3 s/20 s/60 s loop, so the badge updates right after a run instead of lagging up to 60 s.
 function UpdatesPanel({notify=()=>{},data,refresh,pollError}){
  const state=data??lastUpdates;
- const [error,setError]=useState(''),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [error,setError]=useState(''),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[retrying,setRetrying]=useState(false),[note,setNote]=useState('');
  const running=state?.job?.status==='running';
+ async function retryPoll(){if(retrying||!refresh?.current)return;setRetrying(true);const ok=await refresh.current();setRetrying(false);if(ok===false)notify('Update service still unreachable.')}
  async function send(action){setBusy(true);setNote('');try{const r=await fetch('/api/updates',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Action':'1'},body:JSON.stringify({action})});const d=await r.json();if(!r.ok||!d.ok){setNote(d.error||'The request was not accepted.');notify(d.error||'The request was not accepted.')}else notify(action==='check'?'Checking for updates.':'Update run started. Guests update one at a time.')}catch{setNote('Could not confirm the request. Check status before retrying.');notify('Could not confirm the request. Check status before retrying.')}finally{setBusy(false);setConfirm(false);setTimeout(()=>refresh?.current?.(),800)}}
  const items=state?.items||[],pending=items.filter(i=>i.state==='pending'),job=state?.job;
  const checkedAge=state?.checked_at?Date.now()/1000-state.checked_at:null;
@@ -2153,7 +2155,7 @@ function UpdatesPanel({notify=()=>{},data,refresh,pollError}){
  return <section className="updates-section"><div className="section-heading"><div><h2>Pending <span className="count">{state?.checked_at?pending.length:state||error||pollError?'Unknown':<Skeleton w={20} h={18} className="m3-skeleton--inline"/>}</span></h2></div></div>
   {!state&&error&&<p className="source-note error">Update status is unknown until the update service answers. Checking runs again automatically every 20 seconds.</p>}
   {/* The poll itself failed (audit #2 B2): say so and give a retry, instead of showing a skeleton forever. */}
-  {!state&&pollError&&!error&&<div className="notice warning" role="alert"><Icon name="sync_problem" size={18}/><span>Update status is unknown: the update service did not answer. It asks again automatically, or <button className="m3-btn m3-btn--text m3-state text-button" onClick={()=>refresh?.current?.()}>Try again</button> right now.</span></div>}
+  {!state&&pollError&&!error&&<div className="notice warning" role="alert"><Icon name="sync_problem" size={18}/><span>Update status is unknown: the update service did not answer. It asks again automatically, or <button className="m3-btn m3-btn--text m3-state text-button" aria-disabled={retrying||undefined} onClick={retryPoll}>{retrying?'Checking…':'Try again'}</button> right now.</span></div>}
   <article className="m3-card m3-card--outlined panel updates-panel"><header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="refresh"/></span><div><h3>Containers and Docker apps</h3><p role="status" aria-live="polite">{state?<>{jobText}{pending.length>0&&checkedAge>3600&&!running&&' · over an hour old, check again before updating'}</>:error||pollError?'Status unknown':<Skeleton w={150} h={14} className="m3-skeleton--inline"/>}</p></div></div>
    <div className="updates-actions"><button className="m3-btn m3-btn--tonal m3-state secondary-button" disabled={!state} aria-disabled={running||busy} onClick={()=>{if(running||busy)return;send('check')}}>Check for updates</button><button className="m3-btn m3-btn--filled m3-state primary-button" disabled={running||busy||!pending.length||checkedAge===null||checkedAge>3600} onClick={()=>setConfirm(true)}>Update {pending.length||''}</button></div></header>
    {error&&<div className="notice warning">{error}</div>}{note&&<div className="notice warning">{note}</div>}

@@ -34,7 +34,17 @@ try{
  await p.goto(base);await p.goto(base+'#/fleet/updates');await p.reload();
  await expect(p.locator('.updates-section .count').first()).toContainText('Unknown',{timeout:15000});
  await expect(p.locator('.panel-title p').filter({hasText:/Status unknown/}).first()).toBeVisible({timeout:5000});
+ // 5) B6: clicking Try again on repeat 500 must show Checking... in-flight and notify on repeat failure.
+ await p.route('**/api/updates',async r=>{
+  if(r.request().method()==='POST')return r.abort();
+  await new Promise(res=>setTimeout(res,300));
+  return r.fulfill({status:500,contentType:'application/json',body:'{"ok":false,"error":"probe failed"}'});
+ });
+ const retry2=p.getByRole('button',{name:/try again/i});
+ await retry2.click();
+ await expect(p.getByRole('button',{name:/checking/i})).toBeVisible({timeout:2000});
+ await expect(p.locator('.m3-snackbar').filter({hasText:/still unreachable/i})).toBeVisible({timeout:5000});
  expect(errors).toEqual([]);
- console.log('PASS updates error state: 500 and unreachable service show a warning + working Try again, no endless skeleton, Pending reads Unknown.');
+ console.log('PASS updates error state: 500 and unreachable service show a warning + working Try again, repeat-fail feedback, no endless skeleton, Pending reads Unknown.');
 }catch(e){console.log('FAIL updates error state',e.message.split('\n').slice(0,6).join(' | '));process.exitCode=1}
 await b.close();
