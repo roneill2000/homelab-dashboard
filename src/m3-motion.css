@@ -19,14 +19,13 @@
 /* One animation per element: two transform animations on the same element push both onto the main thread (Chrome's
    "incompatible animations"), and the endless turn then cost a main-thread frame at 120 Hz forever. The pop-in runs on
    the glyph, the turn on its shape (::before), so the icon needs no counter-rotation. */
-.ov-hero__glyph{animation:m3-glyph-in var(--md-sys-motion-spring-expressive-slow-spatial-duration) var(--md-sys-motion-spring-expressive-slow-spatial) 80ms backwards}
+/* (28 Nov) No separate glyph entrance: the page entrance already brings the card in; a second scale+twist after it read as a 'double pop'. */
 .ov-hero__glyph::before{animation:m3-turn 28s linear 700ms infinite}
 @keyframes m3-glyph-in{from{transform:scale(0) rotate(-120deg)}}
 @keyframes m3-turn{to{transform:rotate(360deg)}}
 .ov-hero--attention .ov-hero__glyph::before{animation-duration:9s}
 .ov-hero .issue-chip{animation:m3-pop var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) 200ms backwards}
 @keyframes m3-pop{from{opacity:0;transform:scale(.6)}}
-.ai-task__icon{animation:m3-glyph-in var(--md-sys-motion-spring-expressive-slow-spatial-duration) var(--md-sys-motion-spring-expressive-slow-spatial) 150ms backwards}
 
 /* Shape morph on interaction: surfaces you can press round their corners further on hover and squeeze on press. */
 .service-card,.summary-link,.ai-model--row,.disk-row,.summary-tile,.m3-nav-drawer__item{
