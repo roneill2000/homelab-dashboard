@@ -86,7 +86,7 @@ try {
       return of(u, o);
     };
   });
-  await warm.goto(BASE + '/#/ai', { waitUntil: 'networkidle' });
+  await warm.goto(BASE + '/#/ai/monitor', { waitUntil: 'networkidle' });
   await warm.waitForSelector('.emon .emon-grid', { timeout: 15000 });
   await warm.evaluate(() => { window.__monFails = true; });
   await warm.waitForTimeout(7000);
