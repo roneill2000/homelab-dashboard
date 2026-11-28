@@ -55,15 +55,15 @@ class AiHistoryTests(unittest.TestCase):
             connect = lambda: sqlite3.connect(Path(folder) / 'm.db')
             h.initialize(connect)
             now = 1_800_000_000
-            rows = [dict(ts=now - 60, engine='strata', model='swift', ok=1, status=200, swap='unload-llama+load-strata', swap_s=40.0, ttfb_s=14.0, wall_s=20,
+            rows = [dict(ts=now - 60, engine='basalt', model='qwen3.8-flash-basalt', ok=1, status=200, swap='unload-kvllama+load-basalt', swap_s=40.0, ttfb_s=14.0, wall_s=20,
                          prompt_n=2857, prompt_tps=210.0, gen_n=165, gen_tps=60.0, draft_n=100, draft_ok=80),
-                    dict(ts=now - 30, engine='strata', model='swift', ok=1, status=200, ttfb_s=1.0, wall_s=3, prompt_n=40, prompt_tps=30.0, gen_n=50, gen_tps=90.0, draft_n=50, draft_ok=40),
+                    dict(ts=now - 30, engine='basalt', model='qwen3.8-flash-basalt', ok=1, status=200, ttfb_s=1.0, wall_s=3, prompt_n=40, prompt_tps=30.0, gen_n=50, gen_tps=90.0, draft_n=50, draft_ok=40),
                     dict(ts=now - 20, engine='llama', model='qwen3.8-27b', ok=0, status=503, swap='game', wall_s=0.1),
                     dict(ts=now - 10 * 86400, engine='llama', model='old', ok=1, status=200, gen_tps=50.0)]
             for r in rows:
                 h.record(r, connect, now)
             s = h.snapshot(connect, now)
-            st = s['engines']['strata']
+            st = s['engines']['basalt']
             self.assertEqual((st['requests'], st['failed'], st['swaps'], st['swap_s']), (2, 0, 1, 40.0))
             self.assertEqual(st['gen_tps'], 75.0); self.assertEqual(st['prompt_tps'], 210.0)  # the 40-token prompt is left out
             self.assertEqual(st['draft_pct'], 80.0)
@@ -81,7 +81,7 @@ class AiHistoryTests(unittest.TestCase):
             connect = lambda: sqlite3.connect(Path(folder) / 'm.db')
             h.initialize(connect)
             now = 1_800_000_000
-            h.record(dict(ts=now - 60, engine='strata', model='swift', ok=1, status=200, swap='unload-llama+load-strata',
+            h.record(dict(ts=now - 60, engine='basalt', model='qwen3.8-flash-basalt', ok=1, status=200, swap='unload-kvllama+load-basalt',
                           swap_s=40.0, ttfb_s=14.0, wall_s=20, prompt_n=2857, cache_n=0, prompt_tps=210.0, gen_n=165,
                           gen_tps=60.0, draft_n=100, draft_ok=80, client='192.168.0.21', queued_s=3.5), connect, now)
             s = h.snapshot(connect, now)
@@ -94,7 +94,7 @@ class AiHistoryTests(unittest.TestCase):
             for gone in ('engine', 'model', 'cache_n', 'draft_n', 'draft_ok', 'client', 'queued_s', 'ttfb_s'):
                 self.assertNotIn(gone, item)
             # The engine summary still uses the full columns it needs (drafts, ttfb).
-            self.assertEqual((s['engines']['strata']['draft_pct'], s['engines']['strata']['ttfb_s']), (80.0, 14.0))
+            self.assertEqual((s['engines']['basalt']['draft_pct'], s['engines']['basalt']['ttfb_s']), (80.0, 14.0))
 
 
     def test_recent_is_the_last_hours_newest_first_and_one_model(self):

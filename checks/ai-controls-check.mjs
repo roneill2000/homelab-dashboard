@@ -10,7 +10,7 @@ const queue={enabled:true,holder:{session:'aaaa-1111',client:'192.168.0.21',stat
 const live={gpu:{latest:null,history:[],error:null},active_speed:null,is_active:false,is_recent:false,active_model:null,online:false,
  manual_paused:false,manual_pause_since:null,game_paused:false};
 const agents={ok:true,available:true,observed_at:now,
- queue:{paused:false,service:'active',running:[{id:'20261119-090000-1',name:'Build the dflash2 spec',model:'homelab/qwen3.8-flash-next-coder-iq1_m',started_at:now-3000}],
+ queue:{paused:false,service:'active',running:[{id:'20261119-090000-1',name:'Build the dflash2 spec',model:'homelab/basalt-flash',started_at:now-3000}],
   pending:[{id:'20261119-090100-2',name:'Second job',model:'homelab/x'}],
   done:[{id:'20261118-220000-3',name:'Yesterday job',model:'homelab/x',finished_at:now-80000}],failed:[]},
  units:[{unit:'pi-pocket.service',active:'active',sub:'running'},{unit:'paseo.service',active:'active',sub:'running'},{unit:'sync-agent-context.timer',active:'active',sub:'waiting'}],
@@ -29,7 +29,7 @@ try{
   // action routes so the fixtures win, and every other POST still dies on the generic abort.
   await p.route('**/api/action/**',r=>r.abort());await p.route('**/api/qwen',r=>r.request().method()==='POST'?r.abort():r.continue());
   await p.route('**/api/action/ai-queue-release',r=>{posts.push(['ai-queue-release',r.request().postData(),r.request().headers()['x-dashboard-action']]);return r.fulfill({json:{ok:true,released:true,now_holder:null}})});
-  await p.route('**/api/action/ai-pause',r=>{posts.push(['ai-pause',r.request().postData(),r.request().headers()['x-dashboard-action']]);return r.fulfill({json:{ok:true,paused:true,since:now,unloaded:{llama:'unloaded',kvllama:'unloaded',strata:'not-loaded',coder:'not-loaded'}}})});
+  await p.route('**/api/action/ai-pause',r=>{posts.push(['ai-pause',r.request().postData(),r.request().headers()['x-dashboard-action']]);return r.fulfill({json:{ok:true,paused:true,since:now,unloaded:{llama:'unloaded',kvllama:'unloaded',basalt:'not-loaded',inkbasalt:'not-loaded'}}})});
   await p.goto(base+'#/ai');
   const card=p.locator('.ai-queue');
   await expect(card).toContainText('GPU session queue');
@@ -102,7 +102,7 @@ try{
   const ag=p.locator('.agents-card');
   await expect(ag).toContainText('Agents & queue');
   await expect(ag).toContainText('Build the dflash2 spec');
-  await expect(ag).toContainText('homelab/qwen3.8-flash-next-coder-iq1_m');
+  await expect(ag).toContainText('homelab/basalt-flash');
   await expect(ag).toContainText('Second job');
   await expect(ag).toContainText('Yesterday job');
   await expect(ag).toContainText('pi-pocket');

@@ -14,14 +14,14 @@ const test=async(name,fn)=>{try{await fn();console.log('PASS',name)}catch(e){fai
 try{
 await test('Recorded benchmarks stay hidden while the PC is online (desktop down, engine up)',async()=>{
   const now=Math.floor(Date.now()/1000);
-  const up={collected_at:now,ai:{pc:{online:true},desktop:{online:false,last_success_at:now-60},strata:{online:true,last_success_at:now},coder:{online:false,last_success_at:now-60},kv:{online:false,last_success_at:now-60},ink:{online:true,last_success_at:now},webui:{online:false},manual_paused:false,game_paused:false},recovery:{updated_at:now}};
+  const up={collected_at:now,ai:{pc:{online:true},desktop:{online:false,last_success_at:now-60},kv:{online:false,last_success_at:now-60},ink:{online:true,last_success_at:now},webui:{online:false},manual_paused:false,game_paused:false},recovery:{updated_at:now}};
   const p=await open(1440,900,'#/ai',async p=>{
    await p.route('**/api/storage**',r=>r.fulfill({contentType:'application/json',body:JSON.stringify(up)}))});
   await p.waitForTimeout(1200);
   expect(await p.getByText(/Recorded benchmarks/i).count()).toBe(0);
   await p.close();
 
-  const down={collected_at:now,ai:{pc:{online:false},desktop:{online:false,last_success_at:null},strata:{online:false,last_success_at:null},coder:{online:false,last_success_at:null},kv:{online:false,last_success_at:null},ink:{online:false,last_success_at:null},webui:{online:false},manual_paused:false,game_paused:false},recovery:{updated_at:now}};
+  const down={collected_at:now,ai:{pc:{online:false},desktop:{online:false,last_success_at:null},kv:{online:false,last_success_at:null},ink:{online:false,last_success_at:null},webui:{online:false},manual_paused:false,game_paused:false},recovery:{updated_at:now}};
   const p2=await open(1440,900,'#/ai',async p=>{
    await p.route('**/api/storage**',r=>r.fulfill({contentType:'application/json',body:JSON.stringify(down)}))});
   await p2.waitForTimeout(1200);

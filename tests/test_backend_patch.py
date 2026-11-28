@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from backend_patch import patch_actions, patch_action_hardening, patch_nightly_fine
 import qwen_proxy as real_qwen_proxy
-from backend_patch import (patch_widget_more, patch_widget_strata, patch_widget_dns, patch_widget_cloud, patch_backend,
+from backend_patch import (patch_widget_more, patch_widget_basalt, patch_widget_dns, patch_widget_cloud, patch_backend,
                            patch_compression, patch_fonts, patch_hardening, patch_widget, patch_ai_live, patch_ai_queue,
                            patch_inline_safe, patch_jellyfin_auth, patch_speedtest_latest_completed, patch_speedtest_time,
                            patch_gzip_json, patch_storage_sections, patch_audit_fixes, patch_ai_monitor)
@@ -452,17 +452,17 @@ class WidgetTests(unittest.TestCase):
            '        if self.path.startswith("/api/telemetry"):\n'
            '            pass\n')
 
-    def summary(self, telemetry, ids, desktop=None, gpu=None, backup='OK', now=1000, strata=None, updates=None):
+    def summary(self, telemetry, ids, desktop=None, gpu=None, backup='OK', now=1000, ink=None, updates=None):
         import json, sys, types
         from unittest.mock import mock_open
         ai = types.ModuleType('ai_monitor')
-        ai.snapshot = lambda: {'desktop': desktop or {'online': False}, 'strata': strata or {'online': False}}
+        ai.snapshot = lambda: {'desktop': desktop or {'online': False}, 'ink': ink or {'online': False}}
         ai._pc_gpu = {'latest': gpu}
         ai.pc_gpu_poll = lambda t: None
         sm = types.ModuleType('storage_monitor')
         sm.snapshot = lambda w: {'activity': {'recovery': {'backup': {'latest': {'status': backup}}}}}
         ns = {'BaseHTTPRequestHandler': object}
-        exec(compile(patch_widget_more(patch_widget_strata(patch_widget_dns(patch_widget(self.SRC)))), 'widget', 'exec'), ns)
+        exec(compile(patch_widget_more(patch_widget_basalt(patch_widget_dns(patch_widget(self.SRC)))), 'widget', 'exec'), ns)
         ns['TELEMETRY'].update(telemetry)
         up = types.ModuleType('update_proxy'); up.status = (lambda: updates) if updates is not None else (lambda: (_ for _ in ()).throw(RuntimeError('ssh')))
         with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), patch('builtins.open', mock_open(read_data=json.dumps(ids))):
@@ -535,27 +535,27 @@ class WidgetTests(unittest.TestCase):
         bad_drive = self.summary(self.base(unraid={'online': True, 'array_pct': 50, 'last_success_at': 990},
                                            scrutiny={'online': True, 'drives': [{'healthy': False}], 'last_success_at': 990}), ['router'])
         self.assertIs(bad_drive['storage']['drives_ok'], False)
-        src = patch_widget_more(patch_widget_strata(patch_widget_dns(patch_widget(self.SRC))))
+        src = patch_widget_more(patch_widget_basalt(patch_widget_dns(patch_widget(self.SRC))))
         self.assertEqual(patch_widget_more(src), src)
         with self.assertRaises(ValueError):
             patch_widget_more('class DashboardHandler: pass\n')
 
-    def test_loaded_strata_counts_as_the_pc_model(self):
+    def test_loaded_inkbasalt_counts_as_the_pc_model(self):
         desk = {'online': True, 'last_success_at': 995, 'models': [{'id': 'qwen', 'state': 'unloaded'}], 'is_active': False}
-        st = {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'swift-1.5-iq3_xxs'}
-        s = self.summary(self.base(), ['router'], desktop=desk, strata=st)
-        self.assertEqual((s['pc']['state'], s['pc']['model'], s['headline']), ('model_loaded', 'swift-1.5-iq3_xxs', 'Model loaded'))
-        # Unloaded, stale or unreachable Strata leaves the PC idle; a PC that is off stays off.
+        st = {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'inkling-2-mini'}
+        s = self.summary(self.base(), ['router'], desktop=desk, ink=st)
+        self.assertEqual((s['pc']['state'], s['pc']['model'], s['headline']), ('model_loaded', 'inkling-2-mini', 'Model loaded'))
+        # Unloaded, stale or unreachable Inkling leaves the PC idle; a PC that is off stays off.
         for bad in ({**st, 'loaded': False}, {**st, 'last_success_at': 900}, {**st, 'online': False}):
-            self.assertEqual(self.summary(self.base(), ['router'], desktop=desk, strata=bad)['pc']['state'], 'idle')
-        self.assertEqual(self.summary(self.base(), ['router'], strata=st)['pc']['state'], 'off')
+            self.assertEqual(self.summary(self.base(), ['router'], desktop=desk, ink=bad)['pc']['state'], 'idle')
+        self.assertEqual(self.summary(self.base(), ['router'], ink=st)['pc']['state'], 'off')
         # A loaded llama model wins (never both), and the patch is idempotent and refuses drift.
         both = {**desk, 'models': [{'id': 'qwen', 'state': 'loaded'}]}
-        self.assertEqual(self.summary(self.base(), ['router'], desktop=both, strata=st)['pc']['model'], 'qwen')
-        src = patch_widget_strata(patch_widget(self.SRC))
-        self.assertEqual(patch_widget_strata(src), src)
+        self.assertEqual(self.summary(self.base(), ['router'], desktop=both, ink=st)['pc']['model'], 'qwen')
+        src = patch_widget_basalt(patch_widget(self.SRC))
+        self.assertEqual(patch_widget_basalt(src), src)
         with self.assertRaises(ValueError):
-            patch_widget_strata('class DashboardHandler: pass\n')
+            patch_widget_basalt('class DashboardHandler: pass\n')
 
     def test_upgrades_v1_in_place_idempotent_and_refuses_drift(self):
         v1 = self.SRC.replace('class DashboardHandler', '# HOMELAB_WIDGET_V1\ndef _dashboard_widget_summary(now=None):\n    return {}\n\nclass DashboardHandler')
@@ -1295,7 +1295,7 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
         self.assertIn("        if ']' not in host:\n            return False\n", patched)
         self.assertIn('                req_data = None\n', patched)
         self.assertIn("json.loads(_cs(3600, sections='recovery'))", patched)
-        self.assertIn("for _ek in ('strata', 'coder'):", patched)
+        self.assertIn("for _ek in ('ink',):", patched)
         # And the shapes the fixes replace are gone.
         self.assertNotIn("    if etag not in _DASHBOARD_GZIP:\n", patched)
         self.assertNotIn('                req_data = {}\n', patched)
@@ -1310,7 +1310,7 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
     def test_audit_fixes_refuse_a_drifted_anchor_and_name_the_fix(self):
         # The current patches already write 5 of these 6 fixes, so a drifted anchor is the case that used to
         # fail silently: nothing was replaced, the marker was written anyway, and the fix could never apply.
-        chain = patch_widget_more(patch_widget_strata(patch_widget_dns(patch_widget(WidgetTests.SRC))))
+        chain = patch_widget_more(patch_widget_basalt(patch_widget_dns(patch_widget(WidgetTests.SRC))))
         self.assertFalse('# HOMELAB_AUDIT_FIXES_V1' in chain)  # not marked yet
         drifted = chain.replace(
             "        _cs = getattr(storage_monitor, 'cached_snapshot', None)\n"
@@ -1320,20 +1320,19 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
             patch_audit_fixes(drifted)
         self.assertIn('audit fix: widget cached recovery anchor not found', str(ctx.exception))
 
-        coder_drift = chain.replace("        for _ek in ('strata', 'coder'):\n",
-                                    "        for _ek in ('strata',):\n", 1)
+        ink_drift = chain.replace("        for _ek in ('ink',):\n",
+                                  "        for _ek in ():\n", 1)
         with self.assertRaises(ValueError) as ctx:
-            patch_audit_fixes(coder_drift)
-        self.assertIn('audit fix: Strata Coder state anchor not found', str(ctx.exception))
+            patch_audit_fixes(ink_drift)
+        self.assertIn('audit fix: Basalt Inkling state anchor not found', str(ctx.exception))
 
-    def test_widget_recognizes_strata_coder_and_uses_cached_recovery(self):
+    def test_widget_recognizes_loaded_inkbasalt_and_uses_cached_recovery(self):
         import sys
         from unittest.mock import mock_open
         ai = types.ModuleType('ai_monitor')
         ai.snapshot = lambda: {
             'desktop': {'online': True, 'last_success_at': 995, 'models': []},
-            'strata': {'online': True, 'last_success_at': 995, 'loaded': False},
-            'coder': {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'qwen3.8-coder'},
+            'ink': {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'inkling-2-mini'},
         }
         ai._pc_gpu = {'latest': None}
         ai.pc_gpu_poll = lambda t: None
@@ -1345,13 +1344,13 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
         )
         sm.snapshot = lambda w: (_ for _ in ()).throw(AssertionError('uncached snapshot called'))
         ns = {'BaseHTTPRequestHandler': object}
-        src = patch_audit_fixes(patch_widget_more(patch_widget_strata(patch_widget_dns(patch_widget(WidgetTests.SRC)))))
+        src = patch_audit_fixes(patch_widget_more(patch_widget_basalt(patch_widget_dns(patch_widget(WidgetTests.SRC)))))
         exec(compile(src, 'widget-coder', 'exec'), ns)
         ns['TELEMETRY'].update({'updated_at': 990, 'services': {'router': True, 'last_success_at': 990}})
         up = types.ModuleType('update_proxy'); up.status = lambda: None
         with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), patch('builtins.open', mock_open(read_data='["router"]')):
             s = ns['_dashboard_widget_summary'](now=1000)
-        self.assertEqual((s['pc']['state'], s['pc']['model']), ('model_loaded', 'qwen3.8-coder'))
+        self.assertEqual((s['pc']['state'], s['pc']['model']), ('model_loaded', 'inkling-2-mini'))
         self.assertEqual(cached_calls, [(3600, 'recovery')])
 
 

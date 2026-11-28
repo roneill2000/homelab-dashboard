@@ -142,7 +142,7 @@ class CapTableTests(unittest.TestCase):
         caps = {'/api/qwen': 32768,                    # Ask/chat keeps its existing 32 KiB cap
                 '/api/downloads': 8192, '/api/debrid': 8192, '/api/action/download': 8192,
                 '/api/updates': 256, '/api/action/maintenance': 256,
-                '/api/action/sleep-pc': 256, '/api/action/ai-engine': 256,
+                '/api/action/sleep-pc': 256,
                 '/api/action/nightly-fine': 4096, '/api/action/nightly-fine-remove': 4096,
                 '/api/action/syslog-clear': 1024, '/api/action/wake-pc': 1024,
                 '/api/action/pihole-toggle': 16384, '/api/action/anything-else': 16384}

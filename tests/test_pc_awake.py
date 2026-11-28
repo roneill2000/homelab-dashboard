@@ -17,7 +17,7 @@ import energy_monitor
 import storage_monitor
 
 NOW = 1_793_000_000
-ENGINE_KEYS = ('desktop', 'kv', 'ink', 'strata', 'coder')
+ENGINE_KEYS = ('desktop', 'kv', 'ink')
 
 
 def patched(latest=None, gpu_latest=None):
@@ -28,8 +28,7 @@ def patched(latest=None, gpu_latest=None):
 
 class PcAwakeTests(unittest.TestCase):
     def test_ink_online_alone_means_awake(self):
-        with patched({'desktop': {'online': False}, 'kv': {'online': False}, 'ink': {'online': True, 'last_success_at': NOW},
-                      'strata': {'online': False}, 'coder': {'online': False}}):
+        with patched({'desktop': {'online': False}, 'kv': {'online': False}, 'ink': {'online': True, 'last_success_at': NOW}}):
             self.assertTrue(a.pc_awake(NOW))
             online, via, observed_at = a.pc_awake_detail(NOW)
             self.assertEqual(via, 'ink')
@@ -60,7 +59,7 @@ class PcAwakeTests(unittest.TestCase):
     def test_gpu_exporter_wins_over_engine(self):
         with patched({k: {'online': False} for k in ENGINE_KEYS}, {'observed_at': NOW - 5}):
             with patch.object(a, '_latest', {**{k: {'online': False} for k in ENGINE_KEYS},
-                                                'strata': {'online': True, 'last_success_at': NOW}}):
+                                                'kv': {'online': True, 'last_success_at': NOW}}):
                 online, via, _ = a.pc_awake_detail(NOW)
                 self.assertEqual(via, 'gpu-exporter')
 

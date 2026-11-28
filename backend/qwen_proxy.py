@@ -32,7 +32,6 @@ ACTION_BODY_CAPS={
     '/api/action/sleep-pc': 256,
     '/api/action/ai-pause': 256,
     '/api/action/ai-queue-release': 512,
-    '/api/action/ai-engine': 256,
     '/api/action/nightly-fine': 4096,
     '/api/action/nightly-fine-remove': 4096,
     '/api/action/syslog-clear': NOBODY_BODY_LIMIT,

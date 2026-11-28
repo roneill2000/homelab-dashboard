@@ -626,21 +626,6 @@ def patch_jellyfin_auth(source):
     return source
 
 
-def patch_strata(source):
-    """Add Strata (gaming PC :8088) to the TCP monitor so its tile shows Online/Unreachable instead of Unmonitored."""
-    tree = ast.parse(source)
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'poll_network_and_matrix')
-    target = next(n for n in ast.walk(fn) if isinstance(n, ast.Assign) and len(n.targets) == 1
-                  and isinstance(n.targets[0], ast.Name) and n.targets[0].id == 'port_targets')
-    if 'strata' in [getattr(k, 'value', None) for k in target.value.keys]:
-        return source
-    target.value.keys.append(ast.Constant('strata'))
-    target.value.values.append(expression("('192.168.0.12', 8088)"))
-    lines = source.splitlines(keepends=True)
-    lines[fn.lineno-1:fn.end_lineno] = [ast.unparse(ast.fix_missing_locations(fn))+'\n']
-    return ''.join(lines)
-
-
 def patch_opencode(source):
     """Retired agents' probes. OpenCode (:4096) was removed and OpenHands (LXC 114, :4097) retired on 2 Nov 2026; Hermes
     (LXC 116 WebUI :8787, row .21) was retired on 9 Nov 2026 for pi (patch_pi_webui adds pi's row, which renders on .21).
@@ -1450,12 +1435,13 @@ def patch_widget_dns(source):
     return source
 
 
-WIDGET_STRATA = r"""    # Strata is the other GPU engine: llama-server's model list never shows it, so with no llama model loaded a
-    # loaded Strata (fresh /health read from ai_monitor) is the PC's model. Engines are one-at-a-time.
+WIDGET_BASALT = r"""    # The Basalt servers (Flash :8090, Inkling :8093) are the other GPU engines: llama-server's model list never
+    # shows them, so with no llama model loaded a loaded Inkling server (fresh /health read from ai_monitor) is the
+    # PC's model. Engines are one-at-a-time.
     try:
         import ai_monitor as _aim
         _ais = _aim.snapshot()
-        for _ek in ('strata', 'coder'):
+        for _ek in ('ink',):
             _st = obj(_ais.get(_ek))
             if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:
                 pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)
@@ -1465,15 +1451,15 @@ WIDGET_STRATA = r"""    # Strata is the other GPU engine: llama-server's model l
 """
 
 
-def patch_widget_strata(source):
-    """Count a loaded Strata in /api/widget's PC state, so the headline stops saying 'no model loaded' while it runs."""
-    marker = '# HOMELAB_WIDGET_STRATA_V1'
+def patch_widget_basalt(source):
+    """Count a loaded Basalt server in /api/widget's PC state, so the headline stops saying 'no model loaded' while it runs."""
+    marker = '# HOMELAB_WIDGET_BASALT_V1'
     if marker in source:
         return source
     anchor = "    headline = {'off': 'PC asleep or off',"
     if source.count(anchor) != 1:
-        raise ValueError('widget summary shape changed; Strata state not added')
-    source = source.replace(anchor, WIDGET_STRATA + anchor) + '\n' + marker + '\n'
+        raise ValueError('widget summary shape changed; Basalt state not added')
+    source = source.replace(anchor, WIDGET_BASALT + anchor) + '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source
 
@@ -1848,7 +1834,7 @@ def patch_audit_fixes(source):
     1) Thread-safe 16-entry _DASHBOARD_GZIP cache + skip double-gzipping font/woff2 and image/*;
     2) Guard malformed IPv6 Host headers ('Host: [abc') in _dashboard_host_ok;
     3) Reject malformed JSON on POST /api/action/pihole-toggle with 400 instead of defaulting to {};
-    4) Use cached recovery projection in /api/widget and recognize loaded Strata Coder ('coder').
+    4) Use cached recovery projection in /api/widget and recognize the loaded Inkling 2 Mini server ('ink').
 
     Anchor rule (fix 20 Nov 2026): each replacement only runs when its old anchor is there. A fix already in
     place is recognized by its own text or by a known newer form (for example the gzip rule now ships as
@@ -1934,7 +1920,7 @@ def patch_audit_fixes(source):
     )
     new_strata = (
         "        _ais = _aim.snapshot()\n"
-        "        for _ek in ('strata', 'coder'):\n"
+        "        for _ek in ('ink',):\n"
         "            _st = obj(_ais.get(_ek))\n"
         "            if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:\n"
         "                pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)\n"
@@ -1950,7 +1936,7 @@ def patch_audit_fixes(source):
          (new_pihole, 'req_data = None'), '/api/action/pihole-toggle'),
         ('widget cached recovery', old_widget_snap, new_widget_snap,
          (new_widget_snap, "sections='recovery'"), 'storage_monitor.snapshot('),
-        ('Strata Coder state', old_strata, new_strata, (new_strata, "'coder'"), '_aim.snapshot()'),
+        ('Basalt Inkling state', old_strata, new_strata, (new_strata,), '_aim.snapshot()'),
     )
     for name, old, new, already, feature in audit_fixes:
         if any(text in source for text in already):

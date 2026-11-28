@@ -111,7 +111,7 @@ class EngineMonitorTests(unittest.TestCase):
   self.assertEqual(payload['experts']['totals']['rates'], {})       # a first read has no previous read to differ from
  def test_the_panel_is_still_readable_with_an_asleep_pc_and_no_engine(self):
   with patch.object(a, 'fetch', dead), patch.object(a, 'strata', side_effect=OSError('asleep')), \
-       patch.object(a, '_latest', {'desktop': {'online': False}, 'kv': {}, 'strata': {}, 'coder': {}}), \
+       patch.object(a, '_latest', {'desktop': {'online': False}, 'kv': {}}), \
        patch.object(a, '_live_until', 1000.0 + 30), \
        patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \
        patch.object(a, '_pc_gpu', {'latest': None, 'history': [], 'error': 'GPU metrics unavailable', 'last_try': 0}):
@@ -137,11 +137,11 @@ class EngineMonitorTests(unittest.TestCase):
   own request log, and the Experts card is absent, because that engine reports no expert counters."""
   rows = [{'ts': 1000, 'gen_n': 120, 'gen_tps': 31.5, 'wall_s': 4.2, 'prompt_n': 900, 'cache_n': 600,
            'prompt_tps': 210.0, 'ttfb_s': 0.6, 'ok': True, 'client': 'Open WebUI', 'queued_s': 1.4}]
-  coder = {'online': True, 'loaded': True, 'active_model': 'Qwen3-8B', 'active_speed': 31.5,
-           'models': [{'id': 'Qwen3-8B', 'state': 'loaded', 'context_tokens': 32768}]}
+  kv = {'online': True, 'loaded': True, 'active_model': 'Qwen3-8B', 'active_speed': 31.5,
+        'models': [{'id': 'Qwen3-8B', 'state': 'loaded', 'context_tokens': 32768}]}
   asked = []
   with patch.object(a, 'fetch', dead), patch.object(a, 'strata', side_effect=OSError('asleep')), \
-       patch.object(a, '_latest', {'desktop': {'online': False}, 'kv': {}, 'strata': {}, 'coder': coder}), \
+       patch.object(a, '_latest', {'desktop': {'online': False}, 'kv': kv}), \
        patch.object(a, '_live_until', 1000.0 + 30), \
        patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \
        patch.object(a, '_pc_gpu', {'latest': None, 'history': [], 'error': 'GPU metrics unavailable', 'last_try': 0}), \
@@ -149,7 +149,7 @@ class EngineMonitorTests(unittest.TestCase):
    a.monitor_collect(1000.0)
    payload = a.monitor_snapshot()
   self.assertEqual(asked[0].get('model'), 'Qwen3-8B')               # only the loaded model's requests
-  self.assertEqual((payload['engine'], payload['state'], payload['model']), ('coder', 'idle', 'Qwen3-8B'))
+  self.assertEqual((payload['engine'], payload['state'], payload['model']), ('kvllama', 'idle', 'Qwen3-8B'))
   self.assertIsNone(payload['experts'])                             # no Experts card without expert counters
   row = payload['requests'][0]
   self.assertEqual((row['out'], row['tps'], row['dur'], row['prompt'], row['reused'], row['ttfb']),

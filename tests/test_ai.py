@@ -19,80 +19,32 @@ class AITests(unittest.TestCase):
  def test_duplicate_ids_are_not_counted_twice(self):
   self.assertEqual(len(a.models({'data':[{'id':'a'},{'id':'a'}]})),1)
  def test_failure_keeps_last_inventory_but_marks_unavailable(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'strata',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={'version':'test'}),patch.object(a,'desktop',return_value={'models':[{'id':'a','state':'loaded'}]}):
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={'version':'test'}),patch.object(a,'desktop',return_value={'models':[{'id':'a','state':'loaded'}]}):
    a.collect(1000);self.assertTrue(a.snapshot()['desktop']['online'])
    with patch.object(a,'desktop',side_effect=TimeoutError):a.collect(1031)
    result=a.snapshot()['desktop'];self.assertFalse(result['online']);self.assertEqual(result['last_success_at'],1000);self.assertEqual(result['models'][0]['id'],'a')
    self.assertTrue(a.snapshot()['webui']['online'])
    a.collect(1062);self.assertTrue(a.snapshot()['desktop']['online']);self.assertIsNone(a.snapshot()['desktop']['error']);self.assertEqual(a.snapshot()['desktop']['last_success_at'],1062)
  def test_cold_start_while_pc_is_offline(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'strata',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={'version':'test'}),patch.object(a,'desktop',side_effect=TimeoutError):
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={'version':'test'}),patch.object(a,'desktop',side_effect=TimeoutError):
    a.collect(1000)
    result=a.snapshot();self.assertTrue(result['webui']['online']);self.assertFalse(result['desktop']['online']);self.assertNotIn('models',result['desktop']);self.assertNotIn('last_success_at',result['desktop'])
  def test_poll_is_cached_and_snapshot_cannot_mutate_state(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'strata',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={}) as web,patch.object(a,'desktop',return_value={'models':[{'id':'a'}]}) as desk:
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={}) as web,patch.object(a,'desktop',return_value={'models':[{'id':'a'}]}) as desk:
    a.collect(1000,min_interval=30);a.collect(1010,min_interval=30);self.assertEqual(desk.call_count,1)
    result=a.snapshot();result['desktop']['models'][0]['id']='changed'
    self.assertEqual(a.snapshot()['desktop']['models'][0]['id'],'a')
 
- def test_strata_health_is_parsed_and_foreign_services_rejected(self):
-  with patch.object(a,'fetch',return_value={'service':'strata','model':'swift-1.5-iq3_s','loaded':True,'max_context':32768,'images':True,'api_key':False}):
-   self.assertEqual(a.strata(),{'model':'swift-1.5-iq3_s','loaded':True,'context_tokens':32768,'images':True})
-  with patch.object(a,'fetch',return_value={'service':'strata','loaded':'yes','max_context':-1}):
+ def test_basalt_health_is_parsed_and_foreign_services_rejected(self):
+  with patch.object(a,'fetch',return_value={'service':'basalt','model':'qwen3.8-flash-basalt','loaded':True,'max_context':32768,'images':True,'api_key':False}):
+   self.assertEqual(a.strata(),{'model':'qwen3.8-flash-basalt','loaded':True,'context_tokens':32768,'images':True})
+  with patch.object(a,'fetch',return_value={'service':'basalt','loaded':'yes','max_context':-1}):
    r=a.strata();self.assertFalse(r['loaded']);self.assertIsNone(r['context_tokens']);self.assertEqual(r['model'],'')
   with patch.object(a,'fetch',return_value={'status':'ok'}):
    with self.assertRaises(ValueError):a.strata()
- def test_strata_offline_does_not_affect_desktop(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}),patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'strata',side_effect=TimeoutError):
-   a.collect(1000);r=a.snapshot();self.assertFalse(r['strata']['online']);self.assertTrue(r['desktop']['online'])
-
-class EngineSwitchTests(unittest.TestCase):
- def setUp(self):
-  a._switch={}
-  import tempfile;d=tempfile.TemporaryDirectory();self.addCleanup(d.cleanup)
-  for name,value in (('GPU_LOCK',Path(d.name)/'gpu.lock'),('game_running',lambda:False)):
-   p=patch.object(a,name,value);p.start();self.addCleanup(p.stop)
- def test_strata_is_not_loaded_while_a_game_runs(self):
-  calls=[]
-  with patch.object(a,'game_running',return_value=True),patch.object(a,'unload_llama',side_effect=lambda:calls.append('unload-llama')),patch.object(a,'strata_post',side_effect=lambda p:calls.append(p)):
-   a.switch_engine('strata',start=False);a._run_switch('strata')
-  self.assertEqual(calls,[]);self.assertEqual(a._switch['state'],'failed');self.assertIn('game',a._switch['message'])
- def test_switches_hold_the_lock_shared_with_the_broker(self):
-  import fcntl
-  seen=[]
-  def probe(p):
-   with open(a.GPU_LOCK,'a') as f:
-    try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);seen.append('free')
-    except BlockingIOError:seen.append('held')
-  with patch.object(a,'strata_post',side_effect=probe),patch.object(a,'wait_strata',return_value=True):
-   a.switch_engine('llama',start=False);a._run_switch('llama')
-  self.assertEqual(seen,['held'])
- def test_switch_to_strata_unloads_llama_then_loads_strata(self):
-  calls=[]
-  with patch.object(a,'unload_llama',side_effect=lambda:calls.append('unload-llama')),patch.object(a,'strata_post',side_effect=lambda p:calls.append(p)),patch.object(a,'wait_strata',return_value=True):
-   ok,state=a.switch_engine('strata',start=False);self.assertTrue(ok);self.assertEqual(state['state'],'running')
-   a._run_switch('strata')
-  self.assertEqual(calls,['unload-llama','/load']);self.assertEqual(a.snapshot()['switch']['state'],'done')
- def test_switch_to_llama_only_unloads_strata(self):
-  calls=[]
-  with patch.object(a,'unload_llama',side_effect=lambda:calls.append('unload-llama')),patch.object(a,'strata_post',side_effect=lambda p:calls.append(p)),patch.object(a,'wait_strata',return_value=True):
-   a.switch_engine('llama',start=False);a._run_switch('llama')
-  self.assertEqual(calls,['/unload'])
- def test_one_switch_at_a_time_and_unknown_targets_rejected(self):
-  self.assertTrue(a.switch_engine('strata',start=False)[0])
-  ok,state=a.switch_engine('llama',start=False);self.assertFalse(ok);self.assertIn('error',state)
-  a._switch={};self.assertFalse(a.switch_engine('gpt',start=False)[0]);self.assertFalse(a.switch_engine(None,start=False)[0])
- def test_unreachable_pc_and_timeout_are_reported_as_failed(self):
-  with patch.object(a,'strata_post',side_effect=OSError):
-   a.switch_engine('llama',start=False);a._run_switch('llama')
-  self.assertEqual(a._switch['state'],'failed');self.assertTrue(a._switch['message'])
-  with patch.object(a,'unload_llama'),patch.object(a,'strata_post'),patch.object(a,'wait_strata',return_value=False):
-   a.switch_engine('strata',start=False);a._run_switch('strata')
-  self.assertEqual(a._switch['state'],'failed')
- def test_wait_strata_polls_until_state_matches(self):
-  seq=iter([{'loaded':False},{'loaded':False},{'loaded':True}])
-  with patch.object(a,'strata',side_effect=lambda port=8088:next(seq)):
-   self.assertTrue(a.wait_strata(True,timeout=60,sleep=lambda s:None))
+ def test_basalt_offline_does_not_affect_desktop(self):
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}),patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'ink',side_effect=TimeoutError):
+   a.collect(1000);r=a.snapshot();self.assertFalse(r['ink']['online']);self.assertTrue(r['desktop']['online'])
 
 if __name__=='__main__':unittest.main()
 
@@ -163,11 +115,11 @@ class PcGpuTests(unittest.TestCase):
   self.assertEqual(a._pc_gpu['latest']['power_w'],80);self.assertEqual(a._pc_gpu['error'],'GPU metrics unavailable')
   with patch.object(a,'fetch',return_value={'error':'GPU reading failed'}):a.pc_gpu_poll(2006)
   self.assertEqual(a._pc_gpu['error'],'GPU metrics unavailable')
- def test_strata_live_speed_fills_desktop_while_watching(self):
-  res={'desktop':{'online':True,'is_active':False,'active_speed':None},'strata':{'online':True,'loaded':True,'model':'flash'},'coder':{'online':True,'loaded':False}}
+ def test_basalt_live_speed_fills_desktop_while_watching(self):
+  res={'desktop':{'online':True,'is_active':False,'active_speed':None},'ink':{'online':True,'loaded':True,'model':'inkling-2-mini'}}
   with patch.object(a,'_live_until',2000),patch.object(a,'_strata_hold',{}),patch.object(a,'fetch',return_value={'live':{'state':'generating','tok_s':74.2}}):
    a.apply_strata_speed(res,1000)
-  d=res['desktop'];self.assertEqual(d['active_speed'],74.2);self.assertTrue(d['is_active']);self.assertFalse(d['is_recent']);self.assertEqual(d['active_model'],'flash')
+  d=res['desktop'];self.assertEqual(d['active_speed'],74.2);self.assertTrue(d['is_active']);self.assertFalse(d['is_recent']);self.assertEqual(d['active_model'],'inkling-2-mini')
  def test_kv_speed_feeds_desktop_live_fields(self):
   res={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':True,'active_speed':42.5,'is_recent':False,'active_model':'qwen3.8-27b'}}
   a.apply_kv_speed(res)
@@ -176,14 +128,14 @@ class PcGpuTests(unittest.TestCase):
   a.apply_kv_speed(busy); self.assertEqual(busy['desktop']['active_speed'],200)
   idle={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':False}}
   a.apply_kv_speed(idle); self.assertNotIn('active_speed',idle['desktop'])
- def test_strata_speed_held_briefly_then_cleared(self):
+ def test_basalt_speed_held_briefly_then_cleared(self):
   with patch.object(a,'_strata_hold',{}):
-   with patch.object(a,'fetch',return_value={'live':{'tok_s':70.0}}):self.assertEqual(a.strata_live(8088,1000),(70.0,False))
+   with patch.object(a,'fetch',return_value={'live':{'tok_s':70.0}}):self.assertEqual(a.strata_live(8090,1000),(70.0,False))
    with patch.object(a,'fetch',return_value={'live':{'tok_s':None}}):
-    self.assertEqual(a.strata_live(8088,1004),(70.0,True));self.assertIsNone(a.strata_live(8088,1006))
- def test_strata_speed_skipped_when_not_watching_or_llama_active(self):
+    self.assertEqual(a.strata_live(8090,1004),(70.0,True));self.assertIsNone(a.strata_live(8090,1006))
+ def test_basalt_speed_skipped_when_not_watching_or_llama_active(self):
   for until,active in ((0,False),(2000,True)):
-   res={'desktop':{'online':True,'is_active':active,'active_speed':5},'strata':{'online':True,'loaded':True}}
+   res={'desktop':{'online':True,'is_active':active,'active_speed':5},'ink':{'online':True,'loaded':True}}
    with patch.object(a,'_live_until',until),patch.object(a,'fetch',side_effect=AssertionError):a.apply_strata_speed(res,1000)
    self.assertEqual(res['desktop']['active_speed'],5)
 
@@ -216,14 +168,14 @@ class KvTests(unittest.TestCase):
   self.assertEqual(r3['watchdog']['action'],'unloaded')
  def test_collect_reports_kv_key_independently_of_desktop(self):
   with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={'version':'test'}), \
-       patch.object(a,'desktop',return_value={'models':[],'online':True}),patch.object(a,'strata',return_value={'model':'m','loaded':False}), \
+       patch.object(a,'desktop',return_value={'models':[],'online':True}),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
        patch.object(a,'kv',return_value={'models':[{'id':'qwen3.8-27b','state':'loaded'}],'active_speed':31.5,'is_active':True,'is_recent':False,'active_model':'qwen3.8-27b','live':True,'watchdog':None}):
    a.collect(1000)
    snap=a.snapshot()
   self.assertTrue(snap['kv']['online']);self.assertEqual(snap['kv']['active_model'],'qwen3.8-27b');self.assertEqual(snap['kv']['active_speed'],31.5)
   self.assertTrue(snap['desktop']['online']);self.assertEqual(snap['desktop']['models'],[])
   with patch.object(a,'_latest',snap),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
-       patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'strata',return_value={'model':'m','loaded':False}), \
+       patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
        patch.object(a,'kv',side_effect=TimeoutError):
    a.collect(1031)
    snap2=a.snapshot()
@@ -247,7 +199,7 @@ class InkTests(unittest.TestCase):
   self.assertEqual(seen,['http://192.168.0.12:8093/health'])
   self.assertEqual(r,dict(model='inkling-2-mini',loaded=True,context_tokens=131072,images=True))
  def test_loaded_inkling_speed_goes_to_desktop(self):
-  result={'desktop':{'online':True,'is_active':False},'strata':{'online':True,'loaded':False},
+  result={'desktop':{'online':True,'is_active':False},
           'ink':{'online':True,'loaded':True,'model':'inkling-2-mini'}}
   with patch.object(a,'_live_until',10**12),patch.object(a,'strata_live',side_effect=lambda port,now:(150.0,False) if port==8093 else None):
    a.apply_strata_speed(result,1000)

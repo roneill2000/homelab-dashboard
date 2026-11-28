@@ -100,15 +100,15 @@ class UnloadAllEnginesTests(unittest.TestCase):
             calls.append('lock-end')
         with patch.object(ai_monitor, 'unload_llama', side_effect=lambda: calls.append('llama')), \
              patch.object(ai_monitor, 'unload_kvllama', side_effect=lambda: calls.append('kvllama')), \
-             patch.object(ai_monitor, 'strata', side_effect=lambda port: {'loaded': port == 8088}), \
-             patch.object(ai_monitor, 'strata_post', side_effect=lambda p, port=8088: calls.append(p + str(port))), \
+             patch.object(ai_monitor, 'strata', side_effect=lambda port: {'loaded': port == 8090}), \
+             patch.object(ai_monitor, 'strata_post', side_effect=lambda p, port=8090: calls.append(p + str(port))), \
              patch.object(ai_monitor, 'wait_strata', return_value=True), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
-        self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', strata='unloaded', coder='not-loaded', basalt='not-loaded', inkbasalt='not-loaded'))
+        self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', basalt='unloaded', inkbasalt='not-loaded'))
         self.assertEqual(calls[0], 'lock-begin')
         self.assertEqual(calls[-1], 'lock-end')
-        self.assertIn('/unload8088', calls)
+        self.assertIn('/unload8090', calls)
 
     def test_unreachable_engines_are_reported_not_raised(self):
         @contextlib.contextmanager
@@ -119,7 +119,7 @@ class UnloadAllEnginesTests(unittest.TestCase):
              patch.object(ai_monitor, 'strata', side_effect=OSError('no server')), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
-        self.assertEqual(result, dict(llama='unreachable', kvllama='failed', strata='unreachable', coder='unreachable', basalt='unreachable', inkbasalt='unreachable'))
+        self.assertEqual(result, dict(llama='unreachable', kvllama='failed', basalt='unreachable', inkbasalt='unreachable'))
 
 
 class BrokerPauseTests(unittest.TestCase):
@@ -227,7 +227,7 @@ class AiPauseRouteTests(unittest.TestCase):
             self.assertEqual(h.codes, [400], body)
 
     def test_pause_unloads_every_engine_and_reports_it(self):
-        unloaded = dict(llama='unloaded', kvllama='unreachable', strata='not-loaded', coder='unloaded')
+        unloaded = dict(llama='unloaded', kvllama='unreachable', basalt='not-loaded', inkbasalt='unloaded')
         with tempfile.TemporaryDirectory() as d:
             orig = ai_monitor.PAUSE_FILE
             ai_monitor.PAUSE_FILE = Path(d) / 'paused.json'

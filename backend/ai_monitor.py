@@ -33,8 +33,7 @@ _stuck = None        # {'key': (model, task id), 'decoded': n, 'since': t} while
 _watchdog = {}       # last watchdog action, reported in the snapshot
 # Gaming PC GPU readings (pc/gpu_metrics.py on the PC, NVML, cached 2 s there). Read only while someone is watching.
 PC_GPU_URL = 'http://192.168.0.12:9835/gpu'
-# Strata (Qwen3.8-Flash-Next; Coder on :8089) on the gaming PC. /health is cheap and does not count as model activity.
-STRATA_URL = 'http://192.168.0.12:8088/health'
+# Basalt (Flash :8090, Inkling :8093) on the gaming PC. /health is cheap and does not count as model activity.
 # KV-streaming llama-server router on the gaming PC (qwen3.8-27b; same HTTP API and token as :8080).
 KV_BASE = 'http://192.168.0.12:8092'
 KV_URL = KV_BASE + '/v1'
@@ -153,20 +152,20 @@ def webui():
     return dict(version=str(result.get('version', ''))[:40])
 
 
-def strata(port=8088):
-    result = fetch(STRATA_URL if port == 8088 else f'http://192.168.0.12:{port}/health')
-    # Basalt (the opt-in Flash engine on :8090, 20 Nov 2026) answers Strata's /health shape with service 'basalt'.
-    if result.get('service') not in ('strata', 'basalt'):
-        raise ValueError('Unexpected Strata response')
+def strata(port=8090):
+    result = fetch(f'http://192.168.0.12:{port}/health')
+    # The two Basalt servers answer the /health shape with service 'basalt'.
+    if result.get('service') != 'basalt':
+        raise ValueError('Unexpected Basalt response')
     return dict(model=str(result.get('model') or '')[:80], loaded=result.get('loaded') is True,
                 context_tokens=positive(result.get('max_context')), images=result.get('images') is True)
 
 
-_strata_hold = {}    # port -> (last live tok/s, at, model): keeps the speed ~5 s after a Strata reply ends
+_strata_hold = {}    # port -> (last live tok/s, at, model): keeps the speed ~5 s after a Basalt reply ends
 
 
 def strata_live(port, now):
-    """Live decode speed from a loaded Strata server's GET /metrics ('live' block), else None."""
+    """Live decode speed from a loaded Basalt server's GET /metrics ('live' block), else None."""
     live = (fetch(f'http://192.168.0.12:{port}/metrics') or {}).get('live') or {}
     tps = live.get('tok_s')  # rolling decode rate; null between requests and while reading the prompt
     if isinstance(tps, (int, float)) and not isinstance(tps, bool) and tps > 0:
@@ -189,13 +188,13 @@ def apply_kv_speed(result):
 
 
 def apply_strata_speed(result, now):
-    """While the Local AI page is open and llama-server is idle, report the loaded Strata server's live speed."""
+    """While the Local AI page is open and llama-server is idle, report the loaded Inkling server's live speed."""
     desk = result.get('desktop')
     with _lock:
         watching = now < _live_until
     if not watching or not desk or not desk.get('online') or desk.get('is_active'):
         return
-    for key, port, engine in (('strata', 8088, 'strata'), ('coder', 8089, 'coder'), ('ink', INK_PORT, 'inkbasalt')):
+    for key, port, engine in (('ink', INK_PORT, 'inkbasalt'),):
         st = result.get(key) or {}
         if not (st.get('online') and st.get('loaded')):
             continue
@@ -365,7 +364,6 @@ def collect(now=None, min_interval=1.0):
         prior = copy.deepcopy(_latest)
     result = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        # 'coder': the second Strata server (Qwen3.8 Coder for coding agents, :8089, started unloaded)
         # 'kv': the KV-streaming llama-server router (qwen3.8-27b, :8092)
         # 'ink': Basalt serving Inkling 2 Mini (:8093, Strata-style /health)
         futures = {k: pool.submit(fn) for k, fn in [
@@ -373,8 +371,6 @@ def collect(now=None, min_interval=1.0):
             ('desktop', desktop),
             ('kv', kv),
             ('ink', ink),
-            ('strata', strata),
-            ('coder', lambda: strata(8089)),
         ]}
         for key, future in futures.items():
             old = prior.get(key, {})
@@ -435,7 +431,7 @@ def pc_awake_detail(now=None):
         at = sample.get('observed_at')
         if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= now - at <= 30:
             return True, 'gpu-exporter', int(at)
-    for key in ('desktop', 'kv', 'ink', 'strata', 'coder'):
+    for key in ('desktop', 'kv', 'ink'):
         src = latest.get(key) or {}
         if src.get('online') is True:
             at = src.get('last_success_at') or src.get('observed_at') or now
@@ -451,8 +447,6 @@ def pc_awake(now=None):
 def snapshot():
     with _lock:
         result = copy.deepcopy(_latest)
-        if _switch:
-            result['switch'] = dict(_switch)
     online, via, observed_at = pc_awake_detail()
     result['pc'] = dict(online=online, via=via, observed_at=observed_at)
     return dict(pause_snapshot(), **result)
@@ -491,12 +485,7 @@ def set_manual_pause(paused):
     return state
 
 
-# GPU engine switch. llama-server's models and Strata cannot share the 16 GB card, so switching unloads one engine
-# and (for Strata) loads the other. Runs in a thread: Strata takes ~2 min warm, up to ~15 min cold.
-STRATA_BASE = 'http://192.168.0.12:8088'
 SWITCH_TIMEOUT = 1200
-_switch = {}
-_switch_lock = threading.Lock()
 # The dashboard (this module) and gpu_broker.py run as separate processes and both switch engines; this file lock keeps
 # their load/unload sequences from interleaving (30 Oct 2026).
 GPU_LOCK = Path('/run/homelab-gpu-switch.lock')
@@ -539,14 +528,14 @@ def game_paused_cached(max_age=15.0):
     return _game_cached['value']
 
 
-def strata_post(path, port=8088):
-    base = STRATA_BASE if port == 8088 else f'http://192.168.0.12:{port}'
+def strata_post(path, port=8090):
+    base = f'http://192.168.0.12:{port}'
     req = urllib.request.Request(base + path, data=b'{}', method='POST', headers={'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=SWITCH_TIMEOUT) as response:
         return response.status
 
 
-def wait_strata(loaded, timeout=SWITCH_TIMEOUT, sleep=time.sleep, port=8088, every=0.5):
+def wait_strata(loaded, timeout=SWITCH_TIMEOUT, sleep=time.sleep, port=8090, every=0.5):
     # every: /health is a cheap local call; the old 5 s poll left each GPU switch idle for up to 5 s per wait (8 Nov 2026)
     until = time.time() + timeout
     while time.time() < until:
@@ -577,10 +566,10 @@ def unload_kvllama():
 
 
 def unload_all_engines():
-    """Free the GPU across all four engines (the dashboard's Pause action). Under the shared switch lock, so it
+    """Free the GPU across all engines (the dashboard's Pause action). Under the shared switch lock, so it
     cannot interleave with a broker swap. Each engine is best-effort: an unreachable server (PC asleep, a game
     already stopped it) holds no VRAM and is reported, not an error. Returns {'llama': ..., 'kvllama': ...,
-    'strata': ..., 'coder': ...} with per-engine results."""
+    'basalt': ..., 'inkbasalt': ...} with per-engine results."""
     results = {}
     with gpu_switch():
         for name, fn in (('llama', unload_llama), ('kvllama', unload_kvllama)):
@@ -590,7 +579,7 @@ def unload_all_engines():
             except Exception as exc:
                 # URLError is an OSError subclass: a dead network path is 'unreachable', not a failure.
                 results[name] = 'unreachable' if isinstance(exc, OSError) else 'failed'
-        for name, port in (('strata', 8088), ('coder', 8089), ('basalt', 8090), ('inkbasalt', INK_PORT)):
+        for name, port in (('basalt', 8090), ('inkbasalt', INK_PORT)):
             try:
                 st = strata(port)
             except Exception:
@@ -604,54 +593,6 @@ def unload_all_engines():
             except Exception:
                 results[name] = 'failed'
     return results
-
-
-def _run_switch(target):
-    global _switch, _last_poll
-    try:
-        with gpu_switch():
-            if target == 'strata' and game_running():
-                ok, message = None, 'A game is running on the gaming PC, so Strata was not loaded.'
-            elif target == 'strata':
-                unload_llama()
-                try:
-                    unload_kvllama()
-                except Exception:
-                    pass
-                for port in (8090, INK_PORT):  # the Basalt servers (Flash, Inkling) share the GPU too
-                    try:
-                        if strata(port).get('loaded') is True:
-                            strata_post('/unload', port=port)
-                            wait_strata(False, timeout=120, port=port)
-                    except Exception:
-                        pass
-                strata_post('/load')
-                ok = wait_strata(True)
-            else:
-                strata_post('/unload')
-                ok = wait_strata(False)
-        state, message = ('done', None) if ok else ('failed', message if ok is None else 'The engine did not finish switching in time.')
-    except Exception:
-        state, message = 'failed', 'Could not reach the gaming PC.'
-    with _switch_lock:
-        _switch = dict(_switch, state=state, finished_at=int(time.time()), message=message)
-    with _lock:
-        _last_poll = 0
-
-
-def switch_engine(target, start=True):
-    """Start switching the GPU to 'strata' or 'llama'. Returns (accepted, state)."""
-    global _switch
-    if target not in ('strata', 'llama'):
-        return False, dict(error='Unknown engine')
-    with _switch_lock:
-        if _switch.get('state') == 'running':
-            return False, dict(_switch, error='A switch is already running')
-        _switch = dict(target=target, state='running', started_at=int(time.time()), message=None)
-        state = dict(_switch)
-    if start:
-        threading.Thread(target=_run_switch, args=(target,), daemon=True).start()
-    return True, state
 
 
 # ---- Engine monitor (21 Nov 2026) -----------------------------------------------------------------------
@@ -683,7 +624,7 @@ MONITOR_REQUESTS = 12      # Basalt's own /metrics request list is 12 rows
 MONITOR_LOG_LINES = 120    # the log window kept for the panel
 MONITOR_REQUEST_HOURS = 24 # the request list and best rates of an engine with no monitor API of its own
 # engine id -> key in _latest, in the order the panel prefers when more than one could be described
-MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('inkbasalt', 'ink'), ('strata', 'strata'), ('coder', 'coder'))
+MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('inkbasalt', 'ink'))
 _monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}
 # The engine's own Prometheus page (Basalt's monitor_port, 8081 in the sample): the expert totals and the time to
 # first byte, the two numbers the engine keeps as counters and histograms instead of a JSON block. Read at most
@@ -1001,7 +942,7 @@ def broker_queue():
 
 def monitor_engine(prior):
     """Which engine the panel describes: the one holding a model on the GPU. llama-server first (it answers the
-    dashboard's own chats), then the KV router, then Strata, then the Coder. (None, None) when nothing is loaded."""
+    dashboard's own chats), then the KV router, then the Basalt Inkling server. (None, None) when nothing is loaded."""
     for key, latest_key in MONITOR_ENGINES:
         st = prior.get(latest_key) or {}
         if not st.get('online'):
@@ -1068,14 +1009,13 @@ def engine_monitor(key, st, requests, queue):
         state, label = 'loading', 'Loading'
     elif active and not recent:
         state, label = 'generating', 'Generating'
-    elif key in ('strata', 'coder', 'inkbasalt') and st.get('loaded') is not True and not models:
+    elif key in ('inkbasalt',) and st.get('loaded') is not True and not models:
         state, label = 'unloaded', 'No model'
     else:
         state, label = 'idle', 'Idle'
     window = (loaded or {}).get('context_tokens') or monitor_num(st.get('context_tokens'))
     return {'engine': key, 'host': {'llama': '192.168.0.12:8080', 'kvllama': '192.168.0.12:8092',
-                                    'inkbasalt': '192.168.0.12:8093',
-                                    'strata': '192.168.0.12:8088', 'coder': '192.168.0.12:8089'}[key],
+                                    'inkbasalt': '192.168.0.12:8093'}[key],
             'model': model, 'state': state, 'label': label, 'phase': None, 'load_percent': None, 'queued': 0,
             'gpu': {}, 'system': {}, 'experts': None,
             'speed': engine_speed(requests, st.get('active_speed'), state == 'generating'),
@@ -1114,10 +1054,10 @@ def monitor_collect(now=None):
         if now >= _live_until or now - _monitor['at'] < MONITOR_INTERVAL:
             return
         prior = copy.deepcopy(_latest)
-    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'ink', 'strata', 'coder'))
+    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'ink'))
     metrics, slots, base = None, [], BASALT_BASE
     if reachable:
-        # /health first (cheap, and it does not count as model activity, like the :8088 probe). Only when Basalt
+        # /health first (cheap, and it does not count as model activity. Only when Basalt
         # answers and holds a model do we ask it for /metrics, /slots and the log window - no faster than its own
         # monitor page polls the same three.
         for port in BASALT_PORTS:

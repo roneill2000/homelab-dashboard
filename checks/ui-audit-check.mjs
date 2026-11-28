@@ -69,7 +69,7 @@ try{
    const now=Date.now()/1000,ok={online:true,last_success_at:now,last_attempt_at:now,error:null};
    d.ai={...(d.ai||{}),
     desktop:{online:false,last_attempt_at:now,error:'llm-router down',models:[]},
-    strata:{...ok,loaded:false,model:'qwen3.8-flash-next-iq3_xxs'},
+    ink:{...ok,loaded:false,model:'inkling-2-mini'},
     webui:{...ok}};
    await r.fulfill({response:res,json:d})});
   const p=await open(1440,900,'#/ai',setup);

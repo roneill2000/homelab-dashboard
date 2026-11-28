@@ -35,22 +35,6 @@ try{
   // keptMark: the unmounted dialog still says the exit already played, whatever order React runs its cleanup in.
   expect(r).toEqual({see:0,copies:0,keptMark:true});await expect(p.getByRole('dialog')).toHaveCount(0);await p.close()});
 
- await test('Local AI: Strata is listed with the other chat models (no separate switch card) and opens in Open WebUI',async()=>{
-  // The preview builds /api/storage on Proxmox, which cannot read the PC's model server, so pin the AI sources to a known
-  // state (PC up, a llama model loaded, Strata unloaded) instead of depending on whatever the PC is doing right now.
-  const pin=async r=>{const res=await r.fetch();const d=await res.json();const now=Date.now()/1000,ok={online:true,last_success_at:now,last_attempt_at:now,error:null};
-   d.ai={...(d.ai||{}),desktop:{...(d.ai?.desktop||{}),...ok,models:[{id:'qwen3.8-27b-uncensored',state:'loaded',context_tokens:65536}]},strata:{...(d.ai?.strata||{}),...ok,loaded:false,model:'qwen3.8-flash-next-iq3_xxs'},webui:{...(d.ai?.webui||{}),...ok}};
-   await r.fulfill({response:res,json:d})};
-  const p=await open(1440,900,'#/ai',p=>p.route('**/api/storage*',pin));const chat=p.locator('.ai-task--chat');
-  // Loaded (featured) or under the collapsed Other models: open that list first so the row is visible either way.
-  await p.waitForTimeout(1500);await chat.locator('details.ai-others').evaluate(d=>{d.open=true}).catch(()=>{});
-  await expect(chat.getByRole('heading',{name:'Qwen3.8 Flash'})).toHaveCount(1,{timeout:8000});
-  const row=chat.locator('.ai-model').filter({has:p.getByRole('heading',{name:'Qwen3.8 Flash'})});
-  const link=row.getByRole('link',{name:/Open chat/});
-  if(await link.count())expect(await link.getAttribute('href')).toBe('https://ai.lan/?model=qwen3.8-flash-next-iq3_xxs');  // catalog URL via serviceUrl() (19 Nov 2026)
-  await expect(p.getByRole('group',{name:'GPU engine'})).toHaveCount(0);
-  await expect(chat.getByRole('link',{name:/^Strata/})).toHaveCount(0);await p.close()});  // one chat app: Open WebUI
-
  await test('Overview: Quick actions and Activity come before Pinned services and the Ask panel (phone and desktop)',async()=>{
   for(const [w,h] of [[412,915],[1440,900]]){
    const p=await open(w,h);await p.waitForTimeout(900);
@@ -72,10 +56,10 @@ try{
   const p=await open(1440,900,'#/ai');
   await p.addInitScript(()=>{try{localStorage.setItem('qwenTarget','a310')}catch{}});
   const now=Math.floor(Date.now()/1000);
-  await p.route('**/api/qwen',r=>r.request().method()==='GET'?r.fulfill({json:{status:'complete',model:'Strata · Swift 1.5 IQ3_XXS · gaming PC',id:'f',prompt:'q',answer:'An answer.',performance:{tokens_per_second:40,input_tokens:10,output_tokens:20,generation_seconds:1},total_seconds:3,context_at:now,context_note:'Readings captured',evidence:{observed_at:now,sources:{},not_selected:[],budget_omissions:[]},updated_at:now}}):r.abort());
+  await p.route('**/api/qwen',r=>r.request().method()==='GET'?r.fulfill({json:{status:'complete',model:'Basalt Flash · gaming PC',id:'f',prompt:'q',answer:'An answer.',performance:{tokens_per_second:40,input_tokens:10,output_tokens:20,generation_seconds:1},total_seconds:3,context_at:now,context_note:'Readings captured',evidence:{observed_at:now,sources:{},not_selected:[],budget_omissions:[]},updated_at:now}}):r.abort());
   await p.reload();await p.waitForTimeout(1500);
   await expect(p.locator('.qwen-model')).toHaveText('Nemotron Bolt E4B · Unraid');
-  await expect(p.locator('.qwen-panel')).toContainText('Strata · Swift 1.5 IQ3_XXS · gaming PC');await p.close()});
+  await expect(p.locator('.qwen-panel')).toContainText('Basalt Flash · gaming PC');await p.close()});
 
  await test('badges: the warning tone is amber, not the neutral grey',async()=>{
   const p=await open(1440,900);
