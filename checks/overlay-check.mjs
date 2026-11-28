@@ -161,10 +161,9 @@ try{
   await p.goto(base);await p.waitForTimeout(700);
   await p.locator('.ov-hero .summary-link').last().click();
   expect(await p.evaluate(()=>location.hash)).toBe('#/ops/logs');
-  st=await landed(p,()=>{const h=[...document.querySelectorAll('h2')].find(x=>x.textContent.trim()==='Nightly log review');
-   if(!h)return{ok:false,why:'no Nightly log review heading'};const r=h.getBoundingClientRect(),a=document.activeElement;
-   const focus=a===h||h.closest('section')===a||document.getElementById('ops-logs')===a;
-   return{ok:r.top>=-1&&r.bottom<=innerHeight+1&&focus,why:`heading ${Math.round(r.top)}..${Math.round(r.bottom)} of ${innerHeight}, focus=${focus}, active=${a.id||a.tagName}`}});
+  st=await landed(p,()=>{const s=document.getElementById('ops-logs');if(!s)return{ok:false,why:'no #ops-logs'};const r=s.getBoundingClientRect(),a=document.activeElement;
+   const focus=a===s||s.contains(a);
+   return{ok:r.top>=-1&&r.top<innerHeight&&focus,why:`section top ${Math.round(r.top)} of ${innerHeight}, focus=${focus}, active=${a.id||a.tagName}`}});
   expect(st).toEqual(expect.objectContaining({ok:true}));await p.close()});
 }finally{await b.close()}
 if(failures){console.log(`${failures} FAILED`);process.exit(1)}console.log('PASS: overlay and interaction regressions');

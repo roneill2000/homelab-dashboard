@@ -74,8 +74,9 @@ try{
   });
   await p.route('**/api/action/nightly-fine**',async r=>{await new Promise(res=>setTimeout(res,400));await r.fulfill({status:405,contentType:'application/json',body:JSON.stringify({error:'disabled in preview'})})});
   await p.goto(base+'#/ops/logs',{waitUntil:'domcontentloaded'});
-  await p.locator('button:has-text("Read report")').waitFor({state:'visible',timeout:20000});
-  await p.locator('button:has-text("Read report")').click();
+  // Collapsed by default (no act findings in this fixture): expand the one-row head first.
+  await p.locator('.nightly-head').waitFor({state:'visible',timeout:20000});
+  if ((await p.locator('.nightly-head').getAttribute('aria-expanded')) !== 'true') await p.locator('.nightly-head').click();
   await p.locator('button:has-text("This is fine")').first().click();
   await p.locator('button:has-text("Save mark")').first().click();
   await p.waitForTimeout(50);

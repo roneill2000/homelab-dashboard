@@ -18,7 +18,7 @@ try {
   await page.goto(base);
   const panel = page.locator('.nightly-panel').first();
   await expect(panel.locator('.badge')).toHaveText('Reviewed');
-  await panel.getByRole('button',{name:'Read report'}).click();
+  if ((await panel.locator('.nightly-head').getAttribute('aria-expanded')) !== 'true') await panel.locator('.nightly-head').click();
   await expect(panel).toContainText('gemma-4-E4B-it-Q4_K_M');
   await mkdir('.preview',{recursive:true});
   for (const width of [360,448,1920,3440]) {

@@ -135,13 +135,6 @@ select{background:var(--md-sys-color-surface-container-low);border:1px solid var
 .empty h3{margin-top:10px;color:var(--md-sys-color-on-surface)}
 .empty p{margin:8px}
 .empty button{margin-top:12px}
-.log-summary{display:flex;gap:15px;align-items:center}
-.log-summary>svg{color:var(--md-custom-amber)}
-.log-summary>div{min-width:0;flex:1}
-.log-summary h3{font-size:14px}
-.log-summary p{font-size:14px;color:var(--md-sys-color-on-surface-variant);overflow-wrap:anywhere;margin-top:5px}
-.log-summary small{font-size:14px;color:var(--md-sys-color-on-surface-variant);display:block;margin-top:8px}
-.log-summary button{flex-shrink:0}
 .fleet-table{border:1px solid var(--md-sys-color-outline-variant);border-radius:12px;background:var(--md-sys-color-surface-container-low);overflow:hidden}
 .fleet-row{display:grid;grid-template-columns:minmax(160px,2fr) .7fr .6fr .8fr .65fr;align-items:center;gap:20px;padding:13px 20px;border-bottom:1px solid var(--md-sys-color-outline-variant);font-size:14px;color:var(--md-sys-color-on-surface-variant)}
 .fleet-row:last-child{border:0}
@@ -275,7 +268,6 @@ select{background:var(--md-sys-color-surface-container-low);border:1px solid var
   .inline-search input{width:100%;font-size:14px}
   .fleet-table{overflow-x:auto}
   .fleet-row{min-width:580px}
-  .log-summary{align-items:flex-start;flex-wrap:wrap}
   .storage-explainer p{font-size:14px}
   .drive-row{padding:13px;gap:10px}
   .drive-row strong{font-size:14px}
@@ -325,7 +317,6 @@ select{background:var(--md-sys-color-surface-container-low);border:1px solid var
   .drive-row .badge{margin-left:auto}
   .drive-row p{font-size:14px}
   .storage-toolbar{flex-wrap:wrap}
-  .log-summary button{flex-basis:100%;margin-left:0}
   .storage-explainer svg{display:none}
 }
 @media(max-width:599px){.page-footer{justify-content:center}}
@@ -481,8 +472,6 @@ h1{font-size:36px}
 .network-map strong{font-size:16px}
 .network-map small{font-size:14px}
 .notice{font-size:15px}
-.log-summary h3{font-size:18px}
-.log-summary p,.log-summary small{font-size:14px}
 .storage-explainer summary,.storage-explainer p{font-size:14px}
 .page-footer{font-size:14px}
 .drive-row{flex-wrap:wrap}
@@ -602,11 +591,10 @@ h1{font-size:36px}
 .log-notice-heading{display:flex;align-items:baseline;gap:8px 18px;flex-wrap:wrap;margin-bottom:8px}
 .log-notice-heading>strong{font-size:17px}
 .log-event-meta,.log-detail-note{font-size:14px;opacity:.85}
-.log-message,.log-summary p{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;text-overflow:clip;overflow:visible;max-width:100%;line-height:1.65}
+.log-message{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;text-overflow:clip;overflow:visible;max-width:100%;line-height:1.65}
 .log-message{font-size:16px}
 .log-open,.log-expand{display:inline-flex;margin-top:8px;margin-right:20px}
 .log-detail-note{margin-top:8px}
-.log-summary>div{min-width:0}
 @media(max-width:760px){
   .log-notice{padding:16px;gap:10px}
   .log-event-meta{font-size:14px}
@@ -638,7 +626,32 @@ h1{font-size:36px}
   .log-entry-details .log-message{padding:12px}
   .log-groups .section-heading{align-items:flex-start}
 }
-.nightly-section{margin:28px 0}
+/* Compact 24h summary bar (SPEC A item 3): one line of counts, one link to logs.lan, one clear button. */
+/* Compact 24h bar (SPEC A item 3): counts on the left, actions right, one row on desktop. */
+.logs-24h{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 14px;align-items:center;padding:12px 16px;margin:0 0 18px}
+.logs-24h__body{display:flex;flex-direction:column;gap:3px;min-width:0}
+.logs-24h__body strong{font-size:min(var(--md-sys-typescale-body-large-size),17px);white-space:nowrap}
+.logs-24h__body p{margin:0;font-size:13px;color:var(--md-sys-color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logs-24h__actions{display:flex;align-items:center;gap:6px}
+.logs-24h .text-button{font-size:14px;padding:0 8px;min-height:40px}
+@media(max-width:560px){
+  .logs-24h{grid-template-columns:minmax(0,1fr);gap:6px 10px;padding:11px 14px}
+  .logs-24h__body strong{font-size:15px}
+  .logs-24h__body p{font-size:12.5px}
+  .logs-24h .text-button{font-size:13px;padding:0 5px}
+  .logs-24h__actions{justify-content:flex-end}
+}
+.nightly-section{margin:0 0 18px}
+.nightly-panel{overflow:hidden;padding:0}
+.nightly-panel .nightly-body{padding:14px 18px 18px;border-top:1px solid var(--md-sys-color-outline-variant)}
+.nightly-head{all:unset;position:relative;isolation:isolate;display:flex;align-items:center;gap:14px;width:100%;padding:12px 16px;box-sizing:border-box;cursor:pointer;color:inherit;text-align:left;border-radius:inherit;min-height:48px}
+.nightly-head:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:-3px}
+.nightly-head__text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.nightly-head__text strong{font-size:min(var(--md-sys-typescale-title-small-size),16px);line-height:1.35;letter-spacing:0}
+.nightly-head__text small{font-size:13px;color:var(--md-sys-color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nightly-head__text small .mono{font-size:12px}
+.nightly-chevron{color:var(--md-sys-color-on-surface-variant);flex-shrink:0}
+.nightly-panel .badge{flex-shrink:0}
 .nightly-schedule{font-size:14px}
 .nightly-facts{display:flex;flex-wrap:wrap;gap:10px 24px;margin:16px 0;font-size:15px;color:var(--md-sys-color-on-surface-variant)}
 .nightly-facts strong{color:var(--md-sys-color-on-surface);font-size:21px;margin-right:5px}
@@ -670,7 +683,6 @@ h1{font-size:36px}
 @media(max-width:760px){
   .nightly-panel .panel-header{flex-wrap:wrap}
   .nightly-facts{flex-direction:column;gap:8px}
-  .nightly-section .section-heading{align-items:flex-start}
   .nightly-model-note{padding-left:12px}
 }
 .capacity-forecast{margin-top:18px;padding:15px 16px;border:1px solid var(--md-sys-color-outline-variant);border-radius:12px;display:flex;flex-direction:column;gap:7px;font-size:15px;line-height:1.5}
