@@ -16,7 +16,6 @@
 .section-heading h2,main h2{font:var(--md-sys-typescale-title-large-weight) var(--md-sys-typescale-title-large-size)/var(--md-sys-typescale-title-large-line-height) var(--md-sys-typescale-title-large-font);letter-spacing:var(--md-sys-typescale-title-large-tracking);color:var(--md-sys-color-on-surface)}
 .section-heading p{color:var(--md-sys-color-on-surface-variant)}
 .section-heading{margin:32px 0 16px}
-/* .segments -> segmented buttons (40px, 1px outline, full shape, selected = secondary-container) */
 /* Buttons: .primary-button -> filled, .secondary-button -> tonal, .text-button -> text */
 /* .notice -> warning banner (amber custom colour container, medium shape) */
 .notice{border:0;border-radius:var(--md-sys-shape-corner-medium);background:var(--md-custom-amber-container);color:var(--md-custom-on-amber-container);padding:12px 16px}

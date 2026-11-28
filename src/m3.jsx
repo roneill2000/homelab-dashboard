@@ -119,7 +119,7 @@ export function tabbables(root){
 }
 // Expressive press feedback: a tap is ~80ms of :active, too short for the shape morph to read. Pointer presses on buttons
 // get .is-pressing for at least 240ms (the fast spatial spring's settle point), then release springs back.
-const PRESSABLE='.m3-btn,.primary-button,.secondary-button,.text-button,.m3-icon-btn,.issue-chip,.segments button,.m3-segment,.service-card,.net-row,.disk-row,.summary-link';
+const PRESSABLE='.m3-btn,.primary-button,.secondary-button,.text-button,.m3-icon-btn,.issue-chip,.m3-segment,.service-card,.net-row,.disk-row,.summary-link';
 if(typeof document!=='undefined')document.addEventListener('pointerdown',ev=>{const el=ev.target.closest?.(PRESSABLE);if(!el||el.disabled)return;
   const t=performance.now();el.classList.add('is-pressing');
   const up=()=>{removeEventListener('pointerup',up,true);removeEventListener('pointercancel',up,true);setTimeout(()=>el.classList.remove('is-pressing'),Math.max(0,240-(performance.now()-t)))};
@@ -149,10 +149,10 @@ export function IconButton({icon,label,selected,tonal,touch,className,href,iconS
 }
 
 // Segmented buttons (single select). options: [[value,label],...]. Selected segment shows a check.
-export function Segmented({label,options,value,onChange,className}){
-  return <div className={cx('m3-segmented',className)} role="group" aria-label={label}>
+export function Segmented({label,options,value,onChange,compact,className}){
+  return <div className={cx('m3-segmented',compact&&'m3-segmented--compact',className)} role="group" aria-label={label}>
     {options.map(([v,text])=><button type="button" key={v} className="m3-segment m3-state" aria-pressed={value===v} onClick={()=>onChange(v)}>
-      {text}<Icon name="check" size={18} className="m3-segment__check"/></button>)}
+      {text}{!compact&&<Icon name="check" size={18} className="m3-segment__check"/>}</button>)}
   </div>;
 }
 

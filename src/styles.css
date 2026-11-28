@@ -711,9 +711,6 @@ h1{font-size:36px}
 .qwen-help__top>span{white-space:nowrap;font-variant-numeric:tabular-nums}
 .qwen-help p{max-width:980px;margin:0}
 /* M3 filter chip: outlined off, secondary container with a check on */
-.qwen-homelab{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 16px;border-radius:var(--md-sys-shape-corner-small,8px);border:1px solid var(--md-sys-color-outline-variant);background:transparent;color:var(--md-sys-color-on-surface-variant);font:inherit;font-size:14px;font-weight:500;cursor:pointer;flex:none}
-.qwen-homelab[aria-pressed=true]{background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container);border-color:transparent;padding-left:8px}
-.qwen-homelab:disabled{opacity:.38;cursor:default}
 .qwen-status{margin-top:12px;font-size:14px;line-height:1.6;color:var(--md-sys-color-on-surface-variant)}
 .qwen-status>span{color:var(--md-sys-color-on-surface);font-weight:550}
 .qwen-status p{margin-top:4px}
@@ -820,15 +817,8 @@ h1{font-size:36px}
  padding:12px 18px;margin:0;font-size:12.5px;color:var(--md-sys-color-on-surface-variant)}
 .emon-hfoot span{font-variant-numeric:tabular-nums;white-space:nowrap}
 /* Detail card: the tabs, then one pane (Basalt's .tabs and .pane). */
-.emon-tabs{display:flex;flex-wrap:wrap;gap:8px;padding:12px 14px;border-bottom:1px solid var(--md-sys-color-outline-variant)}
-/* M3 filter chips (the browser's own button box showed through on phones: grey fill, thick border). */
-.emon-tabs button{appearance:none;-webkit-appearance:none;margin:0;display:inline-flex;align-items:center;min-height:36px;padding:0 16px;
- border:1px solid var(--md-sys-color-outline-variant);border-radius:18px;background:transparent;font:inherit;font-size:14px;
- font-weight:500;letter-spacing:.1px;color:var(--md-sys-color-on-surface-variant);box-shadow:none}
-@media (hover:hover){.emon-tabs button:hover{background:color-mix(in srgb,var(--md-sys-color-on-surface) 8%,transparent);color:var(--md-sys-color-on-surface)}}
-.emon-tabs button:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:2px}
-.emon-tabs button[aria-selected="true"]{border-color:transparent;background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container)}
-@media (pointer:coarse){.emon-tabs button{min-height:40px}}
+/* Detail card: a row of connected segments, then one pane of content. */
+.emon-tabs{padding:14px 14px 0}
 .emon-pane{display:flex;flex-direction:column;gap:14px;padding:14px 0 16px;min-width:0}
 .emon-tbl{width:100%;border-collapse:collapse}
 .emon-tbl th,.emon-tbl td{padding:6px 18px;font-size:12.5px;line-height:1.5;white-space:nowrap;border-bottom:1px solid var(--md-sys-color-surface-container)}

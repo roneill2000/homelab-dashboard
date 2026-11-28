@@ -1,37 +1,23 @@
-/* Buttons, connected button groups (.segments / .m3-segment) and chips: the single home for their styles.
+/* Buttons, connected button groups (.m3-segmented) and chips: the single home for their styles.
    Consolidated 26 Oct 2026 from styles.css, m3-legacy.css, m3-components.css and m3-expressive-components.css
    (tools-consolidate-controls.py); computed styles verified identical with style-snapshot.mjs.
    Loaded last. Order matters: later rules refine earlier ones (variants, states, phone layout). */
-.segments{display:flex}
-.segments button{background:none;border:0}
-.segments button.selected{background:var(--md-sys-color-surface-container-high);color:var(--md-sys-color-on-surface);box-shadow:0 1px 3px color-mix(in srgb,var(--md-sys-color-scrim) 13%,transparent)}
-.segments button:hover{color:var(--md-sys-color-on-surface)}
 .text-button{display:inline-flex;align-items:center;gap:7px;background:none;border:0;white-space:nowrap}
 .secondary-button,.primary-button{border:1px solid var(--md-sys-color-outline-variant);border-radius:7px;padding:8px 12px;background:var(--md-sys-color-surface-container);display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .primary-button{border-color:var(--md-sys-color-primary);font-weight:600}
 
 @media(max-width:760px){
-  .segments button{padding:4px 7px}
 }
-.segments button{font-size:14px}
 @media(max-width:760px){
-  .segments button{min-width:44px;min-height:44px;font-size:14px}
-  .storage-toolbar .segments button{font-size:14px}
-  .secondary-button,.primary-button{min-height:44px}
+  .storage-toolbar   .secondary-button,.primary-button{min-height:44px}
 }
 .text-button{font-size:14px}
-.segments button,.storage-toolbar .segments button{font-size:14px;min-height:44px;min-width:44px}
 .secondary-button,.primary-button{font-size:15px;min-height:44px}
 @media(max-width:760px){
-  .activity-toolbar .segments{width:100%}
 }
 .nightly-panel .text-button{margin-top:10px}
 .qwen-result .text-button{gap:10px}
 @media(max-width:560px){
-  .gpu-toolbar .segments{width:100%}
-  .gpu-toolbar .segments button{flex:1;min-height:44px}
-  .gpu-section .section-heading>.segments{width:100%}
-  .gpu-section .section-heading>.segments button{flex:1;min-height:44px}
 }
 .ai-model .secondary-button{align-self:flex-start;margin-top:auto;min-height:44px}
 @media(max-width:760px){
@@ -48,15 +34,9 @@
 }
 .text-button.inline{display:inline;font:inherit;text-decoration:underline}
 @media (max-width:760px){
-  .section-heading .segments{flex-wrap:nowrap}
 }
-.segments{gap:0;padding:0;border:0;background:transparent;border-radius:var(--md-sys-shape-corner-full);overflow:hidden;box-shadow:inset 0 0 0 1px var(--md-sys-color-outline);flex-wrap:nowrap;max-width:100%;overflow-x:auto;scrollbar-width:none}
-.segments button{position:relative;min-height:40px;min-width:48px;padding:0 12px;border-radius:0;border-left:1px solid var(--md-sys-color-outline);color:var(--md-sys-color-on-surface);font:var(--md-sys-typescale-label-large-weight) var(--md-sys-typescale-label-large-size)/var(--md-sys-typescale-label-large-line-height) var(--md-sys-typescale-label-large-font);letter-spacing:var(--md-sys-typescale-label-large-tracking);white-space:nowrap}
-.segments button:first-child{border-left:0;padding-left:16px}
-.segments button:last-child{padding-right:16px}
-.segments button.selected,.segments button[aria-pressed=true]{background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container);box-shadow:none}
-.segments button:hover{background:color-mix(in srgb,var(--md-sys-color-on-surface) 8%,transparent)}
-.segments button.selected:hover,.segments button[aria-pressed=true]:hover{background:color-mix(in srgb,var(--md-sys-color-on-secondary-container) 8%,var(--md-sys-color-secondary-container))}
+h:none}
+le-label-large-line-height) var(--md-sys-typescale-label-large-font);letter-spacing:var(--md-sys-typescale-label-large-tracking);white-space:nowrap}
 .primary-button,.secondary-button{min-height:40px;padding:0 24px;border:0;border-radius:var(--md-sys-shape-corner-full);gap:8px;font:var(--md-sys-typescale-label-large-weight) var(--md-sys-typescale-label-large-size)/var(--md-sys-typescale-label-large-line-height) var(--md-sys-typescale-label-large-font);letter-spacing:var(--md-sys-typescale-label-large-tracking)}
 .primary-button{background:var(--md-sys-color-primary);color:var(--md-sys-color-on-primary)}
 .primary-button:hover{background:color-mix(in srgb,var(--md-sys-color-on-primary) 8%,var(--md-sys-color-primary));box-shadow:var(--md-sys-elevation-level1)}
@@ -69,7 +49,6 @@
 .issue-chip{min-height:32px;border-radius:var(--md-sys-shape-corner-small);border:0;background:var(--md-custom-amber-container);color:var(--md-custom-on-amber-container);font:var(--md-sys-typescale-label-large-weight) var(--md-sys-typescale-label-large-size)/var(--md-sys-typescale-label-large-line-height) var(--md-sys-typescale-label-large-font)}
 .issue-chip.soft{background:transparent;color:var(--md-sys-color-on-surface)}
 @media (max-width:599px){
-  .activity-toolbar .segments button,.gpu-toolbar .segments button{flex:1 0 auto}
 }
 .m3-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 24px;border:0;border-radius:var(--md-sys-shape-corner-full);font:var(--md-sys-typescale-label-large-weight) var(--md-sys-typescale-label-large-size)/var(--md-sys-typescale-label-large-line-height) var(--md-sys-typescale-label-large-font);letter-spacing:var(--md-sys-typescale-label-large-tracking);text-decoration:none;white-space:nowrap;background:transparent;transition:box-shadow var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard)}
 .m3-btn.has-icon{padding-left:16px}
@@ -117,14 +96,14 @@ button.m3-chip[aria-pressed=true] .material-symbols-rounded{color:inherit}
 .m3-btn,.primary-button,.secondary-button{transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
   box-shadow var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects)}
 .quick-actions{gap:var(--md-comp-button-group-standard-gap)}
-.segments,.m3-segmented{gap:var(--md-comp-button-group-connected-gap);box-shadow:none;border:0;background:transparent;overflow-x:auto;overflow-y:hidden;padding:0;max-width:100%;scrollbar-width:none}
-.segments button,.m3-segment{border:0;margin:0;border-radius:var(--md-comp-button-group-connected-inner-corner);transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
+.m3-segmented{gap:var(--md-comp-button-group-connected-gap);box-shadow:none;border:0;background:transparent;overflow-x:auto;overflow-y:hidden;padding:0;max-width:100%;scrollbar-width:none}
+.m3-segment{border:0;margin:0;border-radius:var(--md-comp-button-group-connected-inner-corner);transition:border-radius var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial),
     background-color var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects)}
-.segments button:first-child,.m3-segment:first-child{border-radius:var(--md-sys-shape-corner-full) var(--md-comp-button-group-connected-inner-corner) var(--md-comp-button-group-connected-inner-corner) var(--md-sys-shape-corner-full)}
-.segments button:last-child,.m3-segment:last-child{border-radius:var(--md-comp-button-group-connected-inner-corner) var(--md-sys-shape-corner-full) var(--md-sys-shape-corner-full) var(--md-comp-button-group-connected-inner-corner)}
-.segments button:only-child,.m3-segment:only-child{border-radius:var(--md-sys-shape-corner-full)}
-.segments button:active,.m3-segment:active{border-radius:var(--md-comp-button-group-connected-pressed-inner-corner)}
-.segments button.selected,.segments button[aria-pressed=true],.m3-segment[aria-pressed=true]{border-radius:var(--md-sys-shape-corner-full)}
+.m3-segment:first-child{border-radius:var(--md-sys-shape-corner-full) var(--md-comp-button-group-connected-inner-corner) var(--md-comp-button-group-connected-inner-corner) var(--md-sys-shape-corner-full)}
+.m3-segment:last-child{border-radius:var(--md-comp-button-group-connected-inner-corner) var(--md-sys-shape-corner-full) var(--md-sys-shape-corner-full) var(--md-comp-button-group-connected-inner-corner)}
+.m3-segment:only-child{border-radius:var(--md-sys-shape-corner-full)}
+.m3-segment:active{border-radius:var(--md-comp-button-group-connected-pressed-inner-corner)}
+.m3-segment[aria-pressed=true]{border-radius:var(--md-sys-shape-corner-full)}
 /* The check is always in the layout and opens to its width when chosen, so switching never makes both buttons jump to a
    new size in one frame (the old display:none flip re-laid out the whole row mid-animation). */
 /* The check is pinned in the segment's own padding and appears with opacity/transform only
@@ -138,13 +117,13 @@ button.m3-chip[aria-pressed=true] .material-symbols-rounded{color:inherit}
 .m3-btn--text:disabled,.m3-btn--outlined:disabled{background:transparent}
 .m3-btn--outlined{box-shadow:inset 0 0 0 1px var(--md-sys-color-outline-variant)}
 .m3-chip:not([class*="m3-chip--"]){box-shadow:inset 0 0 0 1px var(--md-sys-color-outline-variant)}
-.segments button,.m3-segment{background:var(--md-sys-color-surface-container);color:var(--md-sys-color-on-surface-variant)}
-.segments button:hover,.m3-segment:hover{background:color-mix(in srgb,var(--md-sys-color-on-surface) 8%,var(--md-sys-color-surface-container))}
-.segments button.selected,.segments button[aria-pressed=true],.m3-segment[aria-pressed=true]{background:var(--md-sys-color-primary);color:var(--md-sys-color-on-primary)}
-.segments button.selected:hover,.segments button[aria-pressed=true]:hover,.m3-segment[aria-pressed=true]:hover{background:color-mix(in srgb,var(--md-sys-color-on-primary) 8%,var(--md-sys-color-primary))}
+.m3-segment{background:var(--md-sys-color-surface-container);color:var(--md-sys-color-on-surface-variant)}
+.m3-segment:hover{background:color-mix(in srgb,var(--md-sys-color-on-surface) 8%,var(--md-sys-color-surface-container))}
+.m3-segment[aria-pressed=true]{background:var(--md-sys-color-primary);color:var(--md-sys-color-on-primary)}
+.m3-segment[aria-pressed=true]:hover{background:color-mix(in srgb,var(--md-sys-color-on-primary) 8%,var(--md-sys-color-primary))}
 @media (max-width:599px){
-  .m3-btn,.segments button,.issue-chip,.text-button{position:relative}
-  .m3-btn::after,.segments button::after,.issue-chip::after{content:'';position:absolute;left:0;right:0;top:-4px;bottom:-4px}
+  .m3-btn,.issue-chip,.text-button{position:relative}
+  .m3-btn::after,.issue-chip::after{content:'';position:absolute;left:0;right:0;top:-4px;bottom:-4px}
   .issue-chip::after{top:-8px;bottom:-8px}
 }
 .issue-chip{position:relative;isolation:isolate}
@@ -167,20 +146,19 @@ button.m3-chip[aria-pressed=true] .material-symbols-rounded{color:inherit}
 .text-button.m3-btn:hover{background:transparent}
 .m3-btn .material-symbols-rounded{font-size:20px!important}
 .m3-btn--outlined{color:var(--md-sys-color-on-surface-variant)}
-.segments button:active,.m3-segment:active{background:color-mix(in srgb,var(--md-sys-color-on-surface) 10%,var(--md-sys-color-surface-container))}
+.m3-segment:active{background:color-mix(in srgb,var(--md-sys-color-on-surface) 10%,var(--md-sys-color-surface-container))}
 /* Held down on the button that has just been chosen: keep the chosen fill under its dark label (the plain :active fill
    above is dark too, which hid the label until the finger lifted). */
-.segments button.selected:active,.segments button[aria-pressed=true]:active,.m3-segment[aria-pressed=true]:active{background:color-mix(in srgb,var(--md-sys-color-on-primary) 10%,var(--md-sys-color-primary))}
+.m3-segment[aria-pressed=true]:active{background:color-mix(in srgb,var(--md-sys-color-on-primary) 10%,var(--md-sys-color-primary))}
 .issue-chip{padding:0 16px;gap:8px}
 .issue-chip.soft{border:1px solid var(--md-sys-color-outline-variant)}
 @media (max-width:599px){
   .quick-actions{padding-top:8px;padding-bottom:8px}
   .quick-actions>.m3-btn::after{top:-8px;bottom:-8px}
-  .segments{padding-top:4px;padding-bottom:4px}
 }
 
 .ov-status>.m3-btn{margin-left:0}
-.segments button.selected:active,.segments button[aria-pressed=true]:active,.m3-segment[aria-pressed=true]:active{border-radius:var(--md-comp-button-group-connected-pressed-inner-corner)}
+.m3-segment[aria-pressed=true]:active{border-radius:var(--md-comp-button-group-connected-pressed-inner-corner)}
 @media (max-width:599px){
   .quick-actions>.m3-btn .material-symbols-rounded{font-size:18px!important}
 }
@@ -276,12 +254,14 @@ html.m3-scroll-locked body{overscroll-behavior:none}
   .directory-controls{flex-wrap:nowrap}
   .m3-select--qwen{flex:1 1 100%}.m3-select--qwen select{max-width:none;width:100%}
 }
+/* Filter chips (Services, Timeline and any other collection filter): one row of m3-chip toggles. */
+.chip-row{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
 /* Category filters scroll sideways on phones instead of clipping their labels. */
 @media (max-width:839px){
-  .service-categories{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-left:-16px;margin-right:-16px;padding:0 16px;
+  .service-categories,.timeline-filter{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-left:-16px;margin-right:-16px;padding:2px 16px;
     mask-image:linear-gradient(90deg,transparent 0,#000 16px,#000 calc(100% - 32px),transparent)}
-  .service-categories::-webkit-scrollbar{display:none}
-  .service-categories>button{flex:0 0 auto;width:auto}
+  .service-categories::-webkit-scrollbar,.timeline-filter::-webkit-scrollbar{display:none}
+  .service-categories>button,.timeline-filter>button{flex:0 0 auto;width:auto}
 }
 
 
@@ -311,21 +291,13 @@ html.m3-scroll-locked body{overscroll-behavior:none}
 .chart-legend i{width:16px;height:4px;border-radius:2px;display:inline-block}
 /* Manual-update exception: a route to where the update is done. */
 .update-detail__link{display:flex;width:fit-content;align-items:center;gap:4px;margin-top:4px;color:var(--md-sys-color-primary);font-weight:500;min-height:32px}
-/* What changed filter: always its own row under the description, every label whole, nothing scrolls. Phones get a
-   3 x 2 grid of the same connected segments. */
+/* What changed filter: chips live in one row, scrolling sideways with a fade at the edge on phones. */
 .section-heading:has(>.timeline-filter){flex-wrap:wrap}
 .section-heading:has(>.timeline-filter)>div:first-child{flex:1 1 100%}
 .section-heading>.timeline-filter{flex:0 0 auto;max-width:100%;flex-wrap:nowrap}
-.segments.timeline-filter>button{flex:0 0 auto;white-space:nowrap}
+.timeline-filter>.m3-chip{flex:0 0 auto;white-space:nowrap}
 /* The description has the full row here (the generic phone cap of 170-220px is for headings with controls beside them). */
 .section-heading:has(>.timeline-filter) p{max-width:none}
-@media (max-width:519px){
-  .section-heading>.timeline-filter{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));flex-basis:100%;gap:2px;border-radius:0;overflow:visible;clip-path:none}
-  .segments.timeline-filter>button{width:100%;padding-inline:8px;border-radius:8px}
-  .segments.timeline-filter>button:nth-child(1){border-top-left-radius:20px}.segments.timeline-filter>button:nth-child(3){border-top-right-radius:20px}
-  .segments.timeline-filter>button:nth-child(4){border-bottom-left-radius:20px}.segments.timeline-filter>button:nth-child(6){border-bottom-right-radius:20px}
-  .segments.timeline-filter>button:is(.selected,[aria-pressed=true]){border-radius:20px}
-}
 /* Quick actions never leave one control alone on a line: all three in a row when they fit the column, otherwise the
    PC card takes the first row and the two buttons share the second at equal width (container width, not viewport,
    because the Overview column narrows when Backups sits beside it). */
@@ -551,7 +523,6 @@ details[open]>summary:not(:has(.material-symbols-rounded))::after{transform:rota
 /* Phones: every button and segment is a 48 px touch target (M3), up from 40. The quick-action rows keep their layout. */
 @media(max-width:599px){
   .m3-btn,.text-button,.secondary-button,.primary-button{min-height:48px}
-  .segments button,.storage-toolbar .segments button{min-height:48px;min-width:48px}
   .ov-actions .quick-actions>.m3-btn,.ov-actions .quick-actions>.m3-btn:active:not(:disabled),.ov-actions .quick-actions__grid>.m3-btn,.ov-actions .quick-actions__grid>.m3-btn:active:not(:disabled),.ov-actions .pc-power .m3-btn,.ov-actions .pc-power .m3-btn:active:not(:disabled){height:48px;min-height:48px}
 }
 /* Tablet and desktop: the pin star keeps its 36 px look but gets a 48 px hit area. */
@@ -572,14 +543,13 @@ details[open]>summary:not(:has(.material-symbols-rounded))::after{transform:rota
   .m3-segment{min-height:48px;height:auto}
   .dl-row--result .m3-btn,.m3-dialog__actions .m3-btn{min-width:48px}
   details>summary{min-height:48px;box-sizing:border-box}
-  .qwen-homelab,button.dl-filter,button.m3-chip{position:relative}
-  .qwen-homelab::after,button.dl-filter::after,button.m3-chip::after{content:'';position:absolute;left:0;right:0;top:50%;height:48px;transform:translateY(-50%)}
+  button.dl-filter,button.m3-chip{position:relative}
+  button.dl-filter::after,button.m3-chip::after{content:'';position:absolute;left:0;right:0;top:50%;height:48px;transform:translateY(-50%)}
   .dl-filters{flex-wrap:wrap;overflow-x:visible}
   /* Wrapped on phones (18 Nov 2026): a wrapped row cannot sit inside one pill outline (overflow:hidden clipped the
      second row into half-pills), so each option becomes its own outlined chip with gaps. */
-  .segments.service-categories,.gpu-toolbar .segments{flex-wrap:wrap;gap:8px;overflow:visible;border-radius:0;box-shadow:none}
-  .segments.service-categories>button,.gpu-toolbar .segments>button{border-left:0;border-radius:var(--md-sys-shape-corner-full);box-shadow:inset 0 0 0 1px var(--md-sys-color-outline);padding:0 16px}
-  .segments.service-categories>button[aria-pressed=true],.gpu-toolbar .segments>button[aria-pressed=true]{box-shadow:none}
+  .service-categories{flex-wrap:wrap;gap:8px}
+  .service-categories>button[aria-pressed=true]{box-shadow:none}
   .energy-devices .mono{font-size:13px}
 }
 .updates-section>.source-note.error{margin:0 0 12px}
@@ -593,3 +563,7 @@ details[open]>summary:not(:has(.material-symbols-rounded))::after{transform:rota
 .energy-days{margin-bottom:4px}
 .energy-days__axis{display:flex;justify-content:space-between;margin:0 0 12px;font-size:12px;color:var(--md-sys-color-on-surface-variant)}
 .dl-nomatch .text-button{margin-left:4px}
+
+/* Compact segmented control for short labels (ranges, switch-like views): 32 px, no check icon. */
+.m3-segmented--compact .m3-segment{min-height:32px;min-width:0;padding:0 14px;font:var(--md-sys-typescale-label-medium-weight) var(--md-sys-typescale-label-medium-size)/var(--md-sys-typescale-label-medium-line-height) var(--md-sys-typescale-label-medium-font);letter-spacing:var(--md-sys-typescale-label-medium-tracking)}
+.m3-segmented--compact .m3-segment .m3-segment__check{display:none}

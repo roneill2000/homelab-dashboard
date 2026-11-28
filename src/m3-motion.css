@@ -58,7 +58,7 @@
 @keyframes m3-breathe{50%{transform:scale(.82);opacity:.7}}
 .m3-appearance__trigger .material-symbols-rounded{transition:transform var(--md-sys-motion-spring-expressive-default-spatial-duration) var(--md-sys-motion-spring-expressive-default-spatial)}
 .m3-appearance__trigger:active .material-symbols-rounded{transform:rotate(90deg) scale(.85)}
-.segments button[aria-pressed=true] .material-symbols-rounded,:is(.segments button,.m3-segment).selected .material-symbols-rounded{animation:m3-pop var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) backwards}
+.m3-segment[aria-pressed=true] .material-symbols-rounded,:is(.m3-segment).selected .material-symbols-rounded{animation:m3-pop var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial) backwards}
 .is-sheet.open .m3-sheet__handle{animation:m3-handle var(--md-sys-motion-spring-expressive-slow-spatial-duration) var(--md-sys-motion-spring-expressive-slow-spatial) 120ms backwards}
 @keyframes m3-handle{from{transform:scaleX(.3)}}
 @keyframes m3-arrive{from{opacity:0;transform:translateY(28px) scale(.96)}}
@@ -70,7 +70,7 @@
 /* Expressive buttons: a spring on shape and size. Hover rounds a full-pill button down to a large corner, press squares
    it off to a small corner and squashes it 5%; release springs back past round (spatial spring overshoot). Icon buttons
    morph circle -> squircle. Arrow and open-in-new icons nudge toward where they go. Width never changes (no re-flow). */
-.m3-btn,.primary-button,.secondary-button,.text-button,.issue-chip,.segments button,.m3-segment{
+.m3-btn,.primary-button,.secondary-button,.text-button,.issue-chip,.m3-segment{
   transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
              transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial),
              background-color var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects),
@@ -84,14 +84,14 @@
 .m3-btn .material-symbols-rounded,.m3-icon-btn .material-symbols-rounded{transition:transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial)}
 /* Press = .is-pressing (added on pointerdown by m3.jsx, held for at least 240ms so a quick tap shows the whole morph) or
    :active (keyboard). Text buttons morph shape only - squashing a wide pill reads as a jump; small controls also squeeze. */
-:is(.m3-btn,.primary-button,.secondary-button,.issue-chip,.segments button,.m3-segment):not(:disabled):is(.is-pressing,:active){border-radius:var(--md-sys-shape-corner-small)}
-:is(.issue-chip,.segments button,.m3-segment):not(:disabled):is(.is-pressing,:active){transform:scale(.96)}
+:is(.m3-btn,.primary-button,.secondary-button,.issue-chip,.m3-segment):not(:disabled):is(.is-pressing,:active){border-radius:var(--md-sys-shape-corner-small)}
+:is(.issue-chip,.m3-segment):not(:disabled):is(.is-pressing,:active){transform:scale(.96)}
 .m3-icon-btn{transition:border-radius 300ms var(--md-sys-motion-spring-expressive-fast-spatial),transform 300ms var(--md-sys-motion-spring-expressive-fast-spatial),background-color var(--md-sys-motion-spring-default-effects-duration) var(--md-sys-motion-spring-default-effects)}
 .m3-icon-btn:not(:disabled):is(.is-pressing,:active){transform:scale(.9);border-radius:var(--md-sys-shape-corner-medium)}
 .m3-icon-btn:not(:disabled):is(.is-pressing,:active) .material-symbols-rounded{transform:scale(.9)}
 [aria-label="Refresh telemetry"]:is(.is-pressing,:active) .material-symbols-rounded{transform:rotate(-120deg)}
 /* Selected toggles (connected groups, segmented buttons) settle with a small overshoot when chosen. */
-:is(.segments button,.m3-segment):is([aria-pressed=true],.selected){animation:m3-select var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial)}
+:is(.m3-segment):is([aria-pressed=true],.selected){animation:m3-select var(--md-sys-motion-spring-expressive-fast-spatial-duration) var(--md-sys-motion-spring-expressive-fast-spatial)}
 @keyframes m3-select{from{transform:scale(.92)}}
 /* Segmented buttons: fill and label colour switch at once. Fading them crossed light text over a light fill halfway
    through, so for a moment both labels vanished (the "laggy" look on the phone). The motion is the shape: corners
@@ -140,7 +140,7 @@
 /* "Full" corners as real values on pressable controls (half their height). The 9999px token made the press spring
    interpolate 9999 -> 8 px, overshoot below zero and flash square; with 20/24px the morph is a smooth squircle. */
 .m3-btn,.primary-button,.secondary-button,.issue-chip,.quick-actions>.m3-btn{--md-sys-shape-corner-full:20px}
-.segments button,.m3-segment{--md-sys-shape-corner-full:24px}
+.m3-segment{--md-sys-shape-corner-full:24px}
 .m3-icon-btn{--md-sys-shape-corner-full:20px}.m3-icon-btn--touch{--md-sys-shape-corner-full:24px}
 /* The navigation gets its own view-transition layer, painted after (above) the page, and holds still: without it the
    rising page snapshot was drawn over the bottom bar for the length of the transition. */

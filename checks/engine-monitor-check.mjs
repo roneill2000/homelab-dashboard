@@ -56,7 +56,7 @@ try {
     return {problems, cards, must, main: page.locator('.emon-card--main'), gpu: page.locator('.emon-card--gpu'),
       head: () => page.locator('.emon .section-heading').innerText(),
       txt: async (sel) => (await page.locator(sel).first().innerText()).replace(/\n+/g, ' | '),
-      tab: async (label) => { await page.getByRole('tab', {name: label, exact: true}).click(); await page.waitForTimeout(300); }};
+      tab: async (label) => { await page.locator('.emon-tabs').getByRole('button', {name: label, exact: true}).click(); await page.waitForTimeout(300); }};
   };
   for (const name of Object.keys(states)) {
     const s = await open(name);

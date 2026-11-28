@@ -622,8 +622,8 @@ h2 .count,h3 .count,.section-heading .count{border:0;background:none;padding:0 0
 .disk-rows>li{list-style:none}
 button.disk-row{width:100%;border:0;text-align:left;cursor:pointer;color:inherit;font:inherit}
 button.disk-row:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:-2px}
-.disk-pick{margin:0 0 16px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-.disk-pick>button{flex:0 0 auto;width:auto}
+.disk-pick{margin:0 0 16px;overflow-x:auto;scrollbar-width:none}
+.disk-pick .m3-segmented{width:max-content;max-width:100%}
 .storage-grid.is-single{display:block}
 /* Hosts: cards stretch to equal heights with footers pinned to the bottom; Orange Pi detail folds away.
    One column below 900px, three above. */
