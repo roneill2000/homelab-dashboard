@@ -1521,6 +1521,39 @@ def patch_widget_more(source):
     return source
 
 
+def patch_widget_model_label(source):
+    """Add pc.model_label and ai_paused to /api/widget (spec v1.11 item A). The display names come from
+    model-names.json (build.mjs writes it from src/catalog.mjs, the same map the page renders), so the Android
+    app shows exactly what the page shows; an unknown id falls back to the id itself. ai_paused is the manual
+    pause state, one cheap read of ai_monitor. Idempotent."""
+    marker = '# HOMELAB_WIDGET_MODEL_V1'
+    if marker in source:
+        return source
+    anchor = "    return {'storage': widget_storage,"
+    if source.count(anchor) != 1:
+        raise ValueError('widget summary shape changed; model label not added')
+    block = (
+        "    # Model display name + AI pause state for the Android widget (spec v1.11 item A).\n"
+        "    try:\n"
+        "        import json as _json\n"
+        "        _mn = _json.load(open('/opt/homelab-dashboard/model-names.json', encoding='utf-8'))\n"
+        "        if not isinstance(_mn, dict): _mn = {}\n"
+        "    except Exception:\n"
+        "        _mn = {}\n"
+        "    _mid = pc.get('model') if isinstance(pc, dict) else None\n"
+        "    pc['model_label'] = (_mn.get(_mid) if isinstance(_mid, str) else None) or _mid\n"
+        "    try:\n"
+        "        import ai_monitor as _aim_pause\n"
+        "        widget_ai_paused = _aim_pause.pause_snapshot().get('manual_paused') is True\n"
+        "    except Exception:\n"
+        "        widget_ai_paused = None\n"
+    )
+    source = source.replace(anchor, block + anchor, 1)
+    source = source.replace("    return {'storage'", "    return {'ai_paused': widget_ai_paused, 'storage'", 1)
+    compile(source, '<dashboard>', 'exec')
+    return source + '\n' + marker + '\n'
+
+
 def patch_wireguard_lxc117(source):
     """WireGuard moved from VM 107 to LXC 117 (Nov 2026). The service probe follows the container, and VM 107 stays accepted while it exists as the stopped rollback copy."""
     marker = '# HOMELAB_WG_LXC117_V1'

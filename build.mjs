@@ -159,7 +159,9 @@ for (const name of await readdir('static')) {
 const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#091613"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg">${preloads}<title>Homelab · Control room</title><style>${fontsCss}</style><link rel="stylesheet" href="/static/app.${cssHash}.css"><script src="/static/react.js"></script><script src="/static/react-dom.js"></script><script>/*__INITIAL_TELEMETRY_SLOT__*/</script></head><body><div id="root"></div><noscript>This dashboard needs JavaScript to display live telemetry.</noscript><script src="/static/app.${jsHash}.js"></script></body></html>`;
 await writeFile('index.html',html);
 // Service ids for the server's /api/widget, so it counts exactly the services the app counts.
-const { catalogRows } = await import('./src/catalog.mjs');
+const { catalogRows, modelNames } = await import('./src/catalog.mjs');
 await writeFile('catalog.json', JSON.stringify(catalogRows.map(row => row[0])) + '\n');
+// Model display names for the server's /api/widget (pc.model_label), the same names the page shows.
+await writeFile('model-names.json', JSON.stringify(modelNames) + '\n');
 const fs = await import('node:fs');
 console.log(`Built index.html (${Math.round(html.length/1024)} KiB), static/app.${jsHash}.js (${Math.round(fs.statSync(`static/app.${jsHash}.js`).size/1024)} KiB), static/app.${cssHash}.css (${Math.round(fs.statSync(`static/app.${cssHash}.css`).size/1024)} KiB)`);

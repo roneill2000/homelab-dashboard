@@ -13,6 +13,7 @@ from unittest.mock import patch
 from backend_patch import patch_actions, patch_action_hardening, patch_nightly_fine
 import qwen_proxy as real_qwen_proxy
 from backend_patch import (patch_widget_more, patch_widget_basalt, patch_widget_dns, patch_widget_cloud, patch_backend,
+                           patch_widget_model_label,
                            patch_compression, patch_fonts, patch_hardening, patch_widget, patch_ai_live, patch_ai_queue,
                            patch_inline_safe, patch_jellyfin_auth, patch_speedtest_latest_completed, patch_speedtest_time,
                            patch_gzip_json, patch_storage_sections, patch_audit_fixes, patch_ai_monitor)
@@ -556,6 +557,48 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(patch_widget_basalt(src), src)
         with self.assertRaises(ValueError):
             patch_widget_basalt('class DashboardHandler: pass\n')
+
+    def test_model_label_and_ai_paused_from_model_names_json(self):
+        import sys
+        ai = types.ModuleType('ai_monitor')
+        ai.snapshot = lambda: {'desktop': {'online': True, 'last_success_at': 995, 'models': [{'id': 'qwen3.8-27b', 'state': 'loaded'}], 'is_active': False}}
+        ai._pc_gpu = {'latest': None}
+        ai.pc_gpu_poll = lambda t: None
+        ai.pause_snapshot = lambda: {'manual_paused': True, 'manual_pause_since': 900, 'game_paused': False}
+        sm = types.ModuleType('storage_monitor')
+        sm.snapshot = lambda w: {'activity': {'recovery': {'backup': {'latest': {'status': 'OK'}}}}}
+        up = types.ModuleType('update_proxy')
+        up.status = lambda: (_ for _ in ()).throw(RuntimeError('ssh'))
+        ns = {'BaseHTTPRequestHandler': object}
+        exec(compile(patch_widget_model_label(patch_widget_more(patch_widget_basalt(patch_widget_dns(patch_widget(self.SRC))))), 'widget', 'exec'), ns)
+        ns['TELEMETRY'].update(self.base())
+
+        def fake_open(path, *a, **k):
+            if str(path).endswith('model-names.json'):
+                return io.StringIO(json.dumps({'qwen3.8-27b': 'Qwen3.8 27B'}))
+            return io.StringIO(json.dumps(['router']))
+
+        with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), patch('builtins.open', fake_open):
+            s = ns['_dashboard_widget_summary'](now=1000)
+        self.assertEqual((s['pc']['model'], s['pc']['model_label']), ('qwen3.8-27b', 'Qwen3.8 27B'))
+        self.assertTrue(s['ai_paused'])
+        # Unknown ids fall back to the id itself; a not-paused state is still read out.
+        ai.pause_snapshot = lambda: {'manual_paused': False, 'manual_pause_since': None, 'game_paused': False}
+        ai.snapshot = lambda: {'desktop': {'online': True, 'last_success_at': 995, 'models': [{'id': 'mystery-9', 'state': 'loaded'}], 'is_active': False}}
+        ns['TELEMETRY'].update(self.base())
+        with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), patch('builtins.open', fake_open):
+            s = ns['_dashboard_widget_summary'](now=1000)
+        self.assertEqual(s['pc']['model_label'], 'mystery-9')
+        self.assertFalse(s['ai_paused'])
+
+    def test_model_label_patch_idempotent_and_refuses_drift(self):
+        src = patch_widget_more(patch_widget_basalt(patch_widget_dns(patch_widget(self.SRC))))
+        out = patch_widget_model_label(src)
+        self.assertIn('model-names.json', out)
+        self.assertIn("'ai_paused'", out)
+        self.assertEqual(patch_widget_model_label(out), out)
+        with self.assertRaises(ValueError):
+            patch_widget_model_label('class DashboardHandler: pass\n')
 
     def test_upgrades_v1_in_place_idempotent_and_refuses_drift(self):
         v1 = self.SRC.replace('class DashboardHandler', '# HOMELAB_WIDGET_V1\ndef _dashboard_widget_summary(now=None):\n    return {}\n\nclass DashboardHandler')

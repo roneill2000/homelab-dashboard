@@ -10,3 +10,7 @@ export const catalogRows=[
  ['jellyfin','Jellyfin','Movies & TV','https://jellyfin.lan','media','play','purple'],['readarr','Readarr','Books & audiobooks','https://readarr.lan','media','book','purple'],['prowlarr','Prowlarr','Indexer management','https://prowlarr.lan','media','search','purple'],['sabnzbd','SABnzbd','Usenet downloads','https://sab.lan','media','download','purple'],['rdt','RdtClient','Real-Debrid downloads','https://rdt.lan','media','cloud','purple'],['audiobooks','Audiobookshelf','Audiobooks & podcasts','https://audiobooks.lan','media','book','purple'],['flaresolverr','FlareSolverr','Indexer proxy','http://192.168.0.13:8191','media','cloud','purple'],
  ['minecraft','Minecraft','Java server · .25:25565','http://192.168.0.4/Docker','cloud','game','cyan'],['nexterm','Nexterm','SSH console for every host','https://nexterm.lan','cloud','terminal','cyan'],['files','FileBrowser','Scratch disk file manager','https://files.lan','cloud','folder','cyan'],['glances','Glances','Host telemetry','https://glances.lan','infra','activity','orange']
 ];
+
+// Model display names, shared by the page (bundled) and the server (build.mjs writes this to
+// model-names.json, shipped for /api/widget, so the Android app shows the same names the page shows).
+export const modelNames={'qwen3.8-27b':'Qwen3.8 27B','qwen3.8-27b-heretic':'Heretic 27B','inkling-2-mini':'Inkling 2 Mini','gemma-4-26b-a4b':'Gemma 4 26B'};

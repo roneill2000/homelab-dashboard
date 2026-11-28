@@ -1,6 +1,6 @@
 import {aiPollInterval} from './ai-poll.mjs';
 import {num,fmtMem,fmtDisk,fmtRate,fmtRelative,fmtTokens} from './format.js';
-import {catalogRows} from './catalog.mjs';
+import {catalogRows,modelNames} from './catalog.mjs';
 import {tokens as m3Tokens,SEED as PINE} from '../m3-tokens.mjs';
 import {scrimProps,shellProps} from './moment.jsx';
 import {LogoMark,withPageTransition,morph,CountUp,Icon,Button,IconButton,Segmented,Chip,BadgeHost,Card,LinearProgress,IndeterminateProgress,LoadingIndicator,tabbables,lockScroll,TextField,Dialog,Snackbar,ListItem,Divider,PageHeader,Section,useWindowClass,Skeleton,MenuSelect,AppearanceMenu} from './m3.jsx';
@@ -775,7 +775,7 @@ function QwenEvidence({evidence}){
  const labels=items=>(items||[]).map(k=>evidenceNames[k]||k).join(', ');
  return <details className="qwen-evidence"><summary>Show evidence</summary><p className="source-note">Exact observations supplied to the model. Freshness is measured at capture time; general knowledge is not sourced here.</p>{valid(evidence.observed_at)&&<p className="source-note">Captured {new Date(evidence.observed_at*1000).toLocaleString()}</p>}{Object.entries(evidence.sources).map(([key,value])=><details className="evidence-source" key={key}><summary>{evidenceNames[key]||key}</summary><pre>{JSON.stringify(value,null,2)}</pre></details>)}{evidence.recorded_configuration&&<details className="evidence-source"><summary>Recorded configuration · {evidence.recorded_configuration.as_of}</summary><pre>{JSON.stringify(evidence.recorded_configuration,null,2)}</pre></details>}{evidence.budget_omissions?.length>0&&<p className="source-note warning">Trimmed to fit: {evidence.budget_omissions.join(', ')}</p>}{evidence.not_selected?.length>0&&<p className="source-note">Not selected for this question: {labels(evidence.not_selected)}</p>}</details>
 }
-const PC_MODEL_NAMES={'qwen3.8-27b':'Qwen3.8 27B','qwen3.8-27b-heretic':'Heretic 27B','inkling-2-mini':'Inkling 2 Mini','gemma-4-26b-a4b':'Gemma 4 26B'};
+const PC_MODEL_NAMES=modelNames;
 const ASK_HINTS={'qwen3.8-27b':'coding, long documents, 256k','qwen3.8-27b-heretic':'uncensored, close to stock','gemma-4-26b-a4b':'all-round, reads images'};
 // Ask box menu (Ryan, 13 Nov 2026: trim it): the stock 27B; other models still answer if asked by id.
 const ASK_PC_MODELS=['qwen3.8-27b'],ASK_TARGETS=['a310','auto',...ASK_PC_MODELS.map(id=>'pc:'+id)];
