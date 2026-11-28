@@ -67,6 +67,52 @@ try {
   await cdl.goto(BASE + '/#/media', { waitUntil: 'networkidle' });
   await cdl.waitForTimeout(3000);
   if (/Both download sources are unreachable/i.test(await cdl.locator('.downloads-section').innerText())) errs.push('downloads note shown with working endpoints');
+
+  // B3 (1): No double-period 'lasts..' in cold monitor error.
+  if (/lasts\.\./.test(mon || '')) errs.push('double period in monitor error: lasts..');
+
+  // B3 (2): Post-warm /api/ai/monitor 500 must surface an error note on .emon instead of silently freezing emonCache.data.
+  const warm = await browser.newPage();
+  warm.on('pageerror', e => errs.push('pageerror(warm): ' + e.message));
+  await warm.addInitScript(() => {
+    window.__monFails = false;
+    const of = window.fetch;
+    window.fetch = async (u, o) => {
+      const path = String(new URL(u, location.href).pathname);
+      if (path === '/api/ai/monitor') {
+        if (window.__monFails) return new Response('{"detail":"boom"}', { status: 500, headers: { 'content-type': 'application/json' } });
+        return new Response(JSON.stringify({ model: 'qwen', host: 'desktop', state: 'idle', speed: { tok_s: 42 }, gpu: { vram_used_mib: 1000, vram_total_mib: 16000 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return of(u, o);
+    };
+  });
+  await warm.goto(BASE + '/#/ai', { waitUntil: 'networkidle' });
+  await warm.waitForSelector('.emon .emon-grid', { timeout: 15000 });
+  await warm.evaluate(() => { window.__monFails = true; });
+  await warm.waitForTimeout(7000);
+  const wmon = await text(warm, '.emon');
+  if (!/Monitor poll failed|probe could not be reached/i.test(wmon || '')) errs.push('post-warm /api/ai/monitor 500 masked silently by emonCache');
+
+  // B3 (3): /api/ai/live 500 when llama-server (:8080) is online must still show the live readings warning.
+  const liveOn = await browser.newPage();
+  liveOn.on('pageerror', e => errs.push('pageerror(liveOn): ' + e.message));
+  await liveOn.addInitScript(() => {
+    const of = window.fetch;
+    window.fetch = async (u, o) => {
+      const path = String(new URL(u, location.href).pathname);
+      if (path === '/api/ai/live') return new Response('{"detail":"boom"}', { status: 500, headers: { 'content-type': 'application/json' } });
+      if (path === '/api/storage') {
+        const r = await of(u, o); const j = await r.json(); const now = Date.now() / 1000;
+        j.ai = { ...(j.ai || {}), pc: { online: true, via: 'mock', observed_at: now }, desktop: { online: true, last_success_at: now, models: [{ id: 'gemma-4-26b', state: 'loaded', context_tokens: 131072 }] } };
+        return new Response(JSON.stringify(j), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return of(u, o);
+    };
+  });
+  await liveOn.goto(BASE + '/#/ai', { waitUntil: 'networkidle' });
+  await liveOn.waitForTimeout(3000);
+  const lbody = await liveOn.locator('.ai-task--chat').innerText();
+  if (!/Live readings \(tokens\/s\) are unavailable/i.test(lbody)) errs.push('live 500 warning hidden when desktop (:8080) is online');
 } finally { await browser.close(); }
 console.log(JSON.stringify(errs, null, 2));
 process.exit(errs.length ? 1 : 0);
