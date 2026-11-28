@@ -31,11 +31,11 @@ try{
   await p.route('**/api/action/ai-queue-release',r=>{posts.push(['ai-queue-release',r.request().postData(),r.request().headers()['x-dashboard-action']]);return r.fulfill({json:{ok:true,released:true,now_holder:null}})});
   await p.route('**/api/action/ai-pause',r=>{posts.push(['ai-pause',r.request().postData(),r.request().headers()['x-dashboard-action']]);return r.fulfill({json:{ok:true,paused:true,since:now,unloaded:{llama:'unloaded',kvllama:'unloaded',basalt:'not-loaded',inkbasalt:'not-loaded'}}})});
   await p.goto(base+'#/ai');
-  const card=p.locator('.ai-queue');
-  await expect(card).toContainText('GPU session queue');
+  const card=p.locator('.ai-queue-bar');   // design review 2026-11-27: the compact queue bar, not the old card
   await expect(card).toContainText('pi (agents)');
-  // SPEC 2 styles: the release row is a wrapping flex row, not stacked blocks.
-  expect(await card.locator('.ai-queue__release').first().evaluate(el => getComputedStyle(el).display)).toBe('flex');
+  await expect(card).toContainText('1 waiting');
+  // one compact bar under the loaded model: flex row, not stacked blocks
+  expect(await card.evaluate(el => getComputedStyle(el).display)).toBe('flex');
   // 1. Done holder: Release lease, dialog first, no POST until confirmed.
   // posts accumulates across width iterations, so assert against per-iteration baselines.
   const before=posts.length,relBase=posts.filter(x=>x[0]==='ai-queue-release').length,pauseBase=posts.filter(x=>x[0]==='ai-pause').length;

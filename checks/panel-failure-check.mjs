@@ -30,7 +30,7 @@ try {
   page.on('pageerror', e => errs.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
   await page.addInitScript(MOCK, AI_PATHS);
-  await page.goto(BASE + '/#/ai', { waitUntil: 'networkidle' });
+  await page.goto(BASE + '/#/ai/monitor', { waitUntil: 'networkidle' });   // the Engine monitor is its own tab (design review 27 Nov)
   await page.waitForTimeout(6000);
 
   // The Engine monitor panel must still be there, and say why it has no numbers.
@@ -39,6 +39,8 @@ try {
   else if (!/engine monitor probe could not be reached/i.test(mon)) errs.push('monitor panel missing its error state: ' + JSON.stringify(mon.slice(0, 120)));
   if (!/Engine monitor/.test(mon)) errs.push('monitor panel lost its heading');
 
+  await page.goto(BASE + '/#/ai', { waitUntil: 'networkidle' });   // Chat & Ask carries the queue and live failure notes
+  await page.waitForTimeout(4000);
   const body = await page.locator('body').innerText();
   if (!/GPU session queue: the probe could not be reached/i.test(body)) errs.push('queue failure note missing');
   if (!/Live readings \(tokens\/s\) are unavailable/i.test(body)) errs.push('live failure note missing');
@@ -56,7 +58,7 @@ try {
   // Sanity: with working endpoints none of these notes appear, and the monitor shows readings.
   const clean = await browser.newPage();
   clean.on('pageerror', e => errs.push('pageerror(clean): ' + e.message));
-  await clean.goto(BASE + '/#/ai', { waitUntil: 'networkidle' });
+  await clean.goto(BASE + '/#/ai/monitor', { waitUntil: 'networkidle' });
   await clean.waitForSelector('.emon', { timeout: 15000 });
   await clean.waitForTimeout(3000);
   const cbody = await clean.locator('body').innerText();

@@ -26,6 +26,7 @@ page.on('request', r => {
 await page.goto(process.env.DASHBOARD_URL || 'http://127.0.0.1:8799/', { waitUntil: 'domcontentloaded' });
 await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
 await page.locator('.m3-xrail, .m3-nav-rail, .m3-nav-drawer, .m3-nav-bar').first().getByRole('button', { name: /Local AI/ }).first().click();
+await page.getByRole('tab', { name: 'Monitor', exact: true }).click();   // only the Monitor tab polls /api/ai/monitor now
 await page.waitForTimeout(1500);
 await page.waitForTimeout(12000);
 const liveIdle = counts.live || 0;

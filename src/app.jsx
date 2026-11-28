@@ -306,6 +306,8 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
  const [pausing,setPausing]=useState(false),[releasing,setReleasing]=useState(false);
  const qErr=d=>typeof d?.error==='string'?d.error:d?.error?.message||null;
  const qWho=x=>{const people=[queue?.holder,...(queue?.queue||[])].filter(Boolean);const n=queueClients[x?.client]||x?.client||'a session';return people.filter(y=>y.client===x?.client).length>1&&x?.session?`${n} · …${String(x.session).slice(-4)}`:n};
+ const who=qWho;
+ const turnLeft=h=>h&&queue?.enabled&&(queue.queue||[]).length&&valid(h.hold_s)?Math.max(0,queueTurnS-h.hold_s):null;
  async function runPause(v){window.dispatchEvent(new Event('homelab-ai-action'));setPausing(true);try{const d=await postAction('/api/action/ai-pause',{paused:v});ask(null);if(d.ok)notify(v?'AI paused: models unloaded, requests held until you resume.':'Local AI is running again.');else notify(qErr(d)||'The pause state could not be set.');refreshQueue?.()}catch{ask(null);notify('The pause state could not be set.');}finally{setPausing(false)}}
  function togglePause(){const v=!paused;ask({type:'ai-pause',icon:v?'savings':'play_arrow',title:v?'Unload models & pause AI?':'Resume Local AI?',text:v?'Unloads any model in RTX 5070 Ti VRAM and holds incoming pi, Pocket and Open WebUI requests until you resume. Useful before launching a game.':'Allows pi, Pocket and Open WebUI requests to load models on the gaming PC again.',confirmLabel:v?'Pause AI · Free VRAM':'Resume AI',run:()=>runPause(v)})}
  async function runRelease(force,h){window.dispatchEvent(new Event('homelab-ai-action'));setReleasing(true);try{const d=await postAction('/api/action/ai-queue-release',force?{session:h.session,force:true}:{});ask(null);if(d.ok&&d.released===false)notify(d.reason?'The lease could not be released: '+d.reason+'.':'The lease could not be released.');else if(d.ok)notify('GPU lease released.');else notify(qErr(d)||'The lease could not be released.');refreshQueue?.()}catch{ask(null);notify('The lease could not be released.');}finally{setReleasing(false)}}
@@ -323,7 +325,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
  const anyEngine=live||kvLive||inkLive;
  const pcOnline=pcOnlineOf(ai);
  const pcOffSignal=ai?.pc===undefined?(pc.online===false):(ai.pc?.online===false);
- const pcStatus=anyEngine?'llama-server offline':(pcOffSignal?'Gaming PC unavailable':'Waiting for gaming PC status');
+ const pcStatus=pcOffSignal?'Gaming PC unavailable':'llama-server offline';
  const labels={loaded:'Loaded',unloaded:'Loads on demand',loading:'Loading',unloading:'Unloading',sleeping:'Idle · unloaded',failed:'Failed',unknown:'Unknown'};
  const loaded=items.filter(m=>fresh(m)&&m.state==='loaded'),others=items.filter(m=>!(fresh(m)&&m.state==='loaded'));
  const chat=id=>`${serviceUrl('openwebui')||'https://ai.lan'}/?model=${encodeURIComponent(id)}`;
@@ -338,17 +340,26 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
     {loaded.map(m=><div className="ai-model is-featured" key={m.id}><div className="ai-model-title"><div><span className="ai-featured__badge">Loaded now</span><h3>{PC_MODEL_NAMES[m.id]||m.id}</h3>{modelProfiles[m.id]&&<p className="ai-role">{modelProfiles[m.id].role}</p>}<p className="ai-facts">{facts(m)}</p></div></div>
      {canChat(m)?<a className="m3-btn m3-btn--filled m3-state" href={chat(m.id)} target="_blank" rel="noreferrer" onClick={()=>window.dispatchEvent(new Event('homelab-ai-action'))}>Open chat <Icon name="external" size={18}/></a>:<button className="m3-btn m3-btn--filled m3-state" disabled>Web UI unavailable</button>}</div>)}
     {live&&!loaded.length&&<p className="ai-task__note">No model is loaded. Choosing one in Open WebUI loads it (about 30 s).</p>}
-    {!live&&<p className="ai-task__note ai-offline" role="status"><strong>{pcStatus}.</strong>{anyEngine?' The gaming PC is on; only its desktop model server is stopped, so the other engines keep working.':' It may be off, asleep, or its model server stopped. Wake it to chat;'} Status checks resume automatically.</p>}{!live&&liveErr&&<p className="source-note warning" role="status">Live readings (tokens/s) are unavailable: the dashboard could not reach the engine poll.</p>}
-    {live&&others.length>0&&<details className="ai-others"><summary>Other models <span className="count">{others.length}</span><Icon name="down" size={20} className="ai-others__chevron"/></summary><div className="ai-model-list">{others.map(modelRow)}</div><p className="source-note">One desktop model loads at a time. Opening a chat with another model switches to it.</p></details>}
-    <div className="ai-task__actions">{!live&&anyEngine?null:power}<button className={'m3-btn m3-btn--tonal m3-state secondary-button ai-pause-toggle'+(paused?' is-paused':'')} onClick={togglePause} disabled={pausing||!queue||(!pcOnline&&!paused)} title={paused?'Resume Local AI':!pcOnline?'The gaming PC is offline':'Free the GPU for gaming'}>{paused?'Resume AI':'Pause AI · Free VRAM'}</button><span className="ai-task__links"><a className="m3-btn m3-btn--text m3-state text-button ai-launch" href={serviceUrl('openwebui')||'https://ai.lan'} target="_blank" rel="noreferrer">Open WebUI <Icon name="external" size={16}/></a></span></div>
+    {/* Spec A item 1: drop the llama-server offline note when another engine is serving (the card still shows the loaded/other models from those engines). */}
+    {!live&&!anyEngine&&<p className="ai-task__note ai-offline" role="status"><strong>{pcStatus}.</strong> It may be off, asleep, or its model server stopped. Wake it to chat; status checks resume automatically.</p>}{!live&&liveErr&&<p className="source-note warning" role="status">Live readings (tokens/s) are unavailable: the dashboard could not reach the engine poll.</p>}
+    {pcOnline&&others.length>0&&<details className="ai-others"><summary>Other models <span className="count">{others.length}</span><Icon name="down" size={20} className="ai-others__chevron"/></summary><div className="ai-model-list">{others.map(modelRow)}</div><p className="source-note">One desktop model loads at a time. Opening a chat with another model switches to it.</p></details>}
     {(paused||gamePaused)&&<div className={'ai-pause-banner'+(paused?' is-manual':'')} role="status">{paused?<><Icon name="savings" size={22}/><div><strong>Paused for gaming from the dashboard.</strong><p>Models are unloaded from the RTX 5070 Ti and incoming pi, Pocket and Open WebUI requests are held.{valid(pauseSince)?` Paused ${new Date(pauseSince*1000).toLocaleTimeString()}.`:''} Resume when you're done.</p></div></>:<><Icon name="sports_esports" size={22}/><div><strong>A game is running on the gaming PC.</strong><p>game-watch paused the model server, so the GPU is free for the game. It comes back when the game closes.</p></div></>}</div>}
+    {/* One compact GPU bar (design review 2026-11-27): who holds the card, who waits, what you can do about it. */}
+    {queue&&<div className={'ai-queue-bar m3-state'+(queue.holder?' has-holder':'')} role="status">
+     <Icon name="bolt" size={18}/>
+     <span className="ai-queue-bar__who">{queue.holder?who(queue.holder):'The GPU is free'}</span>
+     <span className="ai-queue-bar__state">{queue.holder?(queue.holder.state==='working'?'working':queue.holder.state==='waiting'?'waiting on you':`idle ${dur(queue.holder.idle_s)}`):queue.enabled?(queue.queue?.length?`${queue.queue.length} waiting`:'No one waiting'):'Queue off: requests run as they arrive'}</span>
+     {queue.enabled&&queue.queue?.length>0&&<span className="ai-queue-bar__wait">{queue.queue.length} waiting</span>}
+     {queue.holder&&<button className="m3-btn m3-btn--text m3-state text-button" disabled={releasing} onClick={()=>askRelease(queue.holder)}>{queue.holder.state==='working'?'Force release':'Release lease'}</button>}
+     {queue.holder&&queue.enabled&&queue.queue?.length>0&&turnLeft(queue.holder)!==null&&<span className="ai-queue-bar__wait">next turn in about {dur(turnLeft(queue.holder))}</span>}
+    </div>}
+    <div className="ai-task__actions">{power}<button className={'m3-btn m3-btn--tonal m3-state secondary-button ai-pause-toggle'+(paused?' is-paused':'')} onClick={togglePause} disabled={pausing||!queue||(!pcOnline&&!paused)} title={paused?'Resume Local AI':!pcOnline?'The gaming PC is asleep or off':'Free the GPU for gaming'}>{paused?'Resume AI':'Pause AI · Free VRAM'}</button><span className="ai-task__links"><a className="m3-btn m3-btn--text m3-state text-button ai-launch" href={serviceUrl('openwebui')||'https://ai.lan'} target="_blank" rel="noreferrer">Open WebUI <Icon name="external" size={16}/></a></span></div>
     <SourceNote source={web}/>
    </article>
    <AskQwen gpu={gpu} ai={ai} task/>
   </div>
   {!pcOnline&&items.length>0&&<details className="ai-history"><summary><Icon name="schedule" size={20}/>Recorded benchmarks · {items.length} {items.length===1?'model':'models'} <span className="ai-history__hint">from the last time the PC was online</span><Icon name="down" size={20} className="ai-history__chevron"/></summary><div className="ai-model-list">{items.map(modelRow)}</div></details>}
   {!items.length&&<div className="m3-card panel ai-empty">{live?'No models reported.':'Waiting for model status.'}</div>}
-  {queue&&(()=>{const people=[queue.holder,...(queue.queue||[])].filter(Boolean);const shared=c=>people.filter(x=>x.client===c).length>1;const who=x=>{const n=queueClients[x?.client]||x?.client||"a session";return shared(x?.client)&&x?.session?`${n} · …${String(x.session).slice(-4)}`:n};const h=queue.holder,waiting=queue.enabled?(queue.queue||[]):[];const turnLeft=h&&waiting.length&&valid(h.hold_s)?Math.max(0,queueTurnS-h.hold_s):null;return <div className="m3-card panel ai-queue" role="status"><h3>GPU session queue</h3>{!queue.enabled?<p className="ai-queue__line">Queue off: requests run as they arrive.</p>:h?<><p className="ai-queue__label">Using the GPU now</p><p className="ai-queue__line"><span className="ai-queue__chip"><Icon name="bolt" size={18}/>{who(h)}</span><span>{h.state==="working"?"working":h.state==="waiting"?"waiting on you":`idle ${dur(h.idle_s)}`}{valid(h.hold_s)?` · has had the GPU ${dur(h.hold_s)}`:""}</span></p><div className="ai-queue__release"><button className={'m3-btn m3-btn--tonal m3-state secondary-button'+(h.state==='working'?' ai-queue__force':'')} disabled={releasing} onClick={()=>askRelease(h)}>{h.state==='working'?'Force release':'Release lease'}</button><p className="source-note" style={{margin:0}}>{h.state==='working'?'It is mid-turn, so releasing interrupts it.':'Lets the next waiting session start now.'}</p></div></>:<p className="ai-queue__line">No session holds the GPU right now.</p>}{waiting.length?<><p className="ai-queue__label">Waiting</p><ol className="ai-queue__list" aria-label="Waiting sessions">{waiting.map(q=><li key={q.position}>{who(q)} · waiting {dur(q.age_s)}</li>)}</ol>{turnLeft!==null&&<p className="source-note">Next turn within about {dur(turnLeft)} (each session gets up to {dur(queueTurnS)} while others wait).</p>}</>:(queue.enabled?<p className="source-note">No one waiting in line.</p>:null)}</div>})()}
   {!queue&&queueErr&&<p className="source-note warning" role="status">GPU session queue: the probe could not be reached. It retries on its own.</p>}
   <details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Connection details</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Model status: 192.168.0.12:8080 · llama.cpp · {live?'Online':'Unavailable'}; 192.168.0.12:8092 · llama.cpp KV streaming (27B) · {kvLive?'Online':'Unavailable'}; 192.168.0.12:8093 · Basalt (Inkling 2 Mini) · {inkLive?'Online':'Unavailable'}. Chats go through the GPU broker (192.168.0.2), which gives the GPU to whichever engine is asked for. {pc.last_success_at?`Last read ${new Date(pc.last_success_at*1000).toLocaleTimeString()}.`:''} Context values show server settings. Live speeds are a rolling 5-second average during generation; recorded speeds are earlier benchmarks. Ask about the homelab runs Nemotron Bolt E4B on the Unraid A310 (loads in ~10 s), separately from the gaming PC.</p><SourceNote source={pc}/></div></details>
  </section>
@@ -581,14 +592,14 @@ function EmCtxHistory({requests}){
   </div>
  </div>}
 // Context, Requests and Queue in one card with Basalt's own tabs (its drawMain): Slots when the engine runs more
-// than one slot, Context when a window is in use, then Requests and Queue (n).
+// than one slot, Context when a window is in use, then Requests and the engine's own Engine queue tab.
 function EmMainCard({m}){
  const [tab,setTab]=useState('ctx'),ctx=m.context,requests=m.requests||[],queue=m.queue,totals=m.totals,slots=m.slots||[];
  const multi=slots.length>1;
  // Basalt lists the request still running above the finished ones, from the slot that is working.
  const live=!multi&&slots[0]&&slots[0].is_processing===true?{t:null,out:slots[0].generated,tps:slots[0].tok_s}:null;
  const rows=requests;
- const tabs=(slots.length>1?[['slots','Slots']]:[]).concat(ctx&&valid(ctx.max)?[['ctx','Context']]:[]).concat([['req','Requests'],['queue',`Queue (${num(queue?.count??0)})`]]);
+ const tabs=(slots.length>1?[['slots','Slots']]:[]).concat(ctx&&valid(ctx.max)?[['ctx','Context']]:[]).concat([['req','Requests'],['queue','Engine queue']]);
  const cur=tabs.some(t=>t[0]===tab)?tab:tabs[0][0];
  return <article className="m3-card m3-card--outlined panel emon-card emon-card--main">
   <div className="emon-tabs" role="tablist" aria-label="Engine monitor detail">{tabs.map(([id,label])=><button key={id} type="button" role="tab" aria-selected={cur===id} onClick={()=>setTab(id)}>{label}</button>)}</div>
@@ -986,13 +997,14 @@ const navigation=[['overview','Overview','home'],['services','All services','gri
 // Inside the Android app (its WebView exposes AndroidBridge before page scripts run): app-only CSS hangs off html.in-app.
 if(typeof window!=='undefined'&&window.AndroidBridge)document.documentElement.classList.add('in-app');
 const VIEWS=['overview','services','ai','media','network','fleet','storage','ops'];
-const SUBTABS={ops:['backups','energy','logs','timeline'],fleet:['hosts','updates'],ai:['live','gpus','history']};
-const DEFAULT_TAB={ops:'backups',fleet:'hosts',ai:'live'};
-const ANDROID_ALLOWED=new Set([...VIEWS,'infra','updates','hosts','ops/backups','ops/energy','ops/logs','ops/timeline','fleet/hosts','fleet/updates','ai/live','ai/gpus','ai/history']);
+// Design review 2026-11-27: Local AI leads with Chat & Ask, then GPUs, History and the Engine queue.
+const SUBTABS={ops:['backups','energy','logs','timeline'],fleet:['hosts','updates'],ai:['chat','monitor','gpus','history']};
+const DEFAULT_TAB={ops:'backups',fleet:'hosts',ai:'chat'};
+const ANDROID_ALLOWED=new Set([...VIEWS,'infra','updates','hosts','ops/backups','ops/energy','ops/logs','ops/timeline','fleet/hosts','fleet/updates','ai/live','ai/gpus','ai/history','ai/chat','ai/monitor']);
 function routeHash(view,tab){
  if(view==='ops')return '#/ops/'+(SUBTABS.ops.includes(tab)?tab:'backups');
  if(view==='fleet')return tab==='updates'?'#/fleet/updates':'#/fleet';
- if(view==='ai')return tab&&tab!=='live'&&SUBTABS.ai.includes(tab)?'#/ai/'+tab:'#/ai';
+ if(view==='ai')return tab&&tab!=='chat'&&SUBTABS.ai.includes(tab)?'#/ai/'+tab:'#/ai';
  return '#/'+view;
 }
 function parseRoute(rawHash){
@@ -1011,8 +1023,9 @@ function parseRoute(rawHash){
   return {view:'fleet',tab:t,redirect:Boolean(seg1&&seg1!=='updates')};
  }
  if(seg0==='ai'){
-  const t=SUBTABS.ai.includes(seg1)?seg1:'live';
-  return {view:'ai',tab:t,redirect:Boolean(seg1&&!SUBTABS.ai.includes(seg1))};
+  const legacy={live:'chat'};
+  const t=SUBTABS.ai.includes(seg1)?seg1:(legacy[seg1]||'chat');
+  return {view:'ai',tab:t,redirect:Boolean(seg1&&t!==seg1)};
  }
  if(VIEWS.includes(seg0))return {view:seg0,tab:null,redirect:Boolean(seg1)};
  return {view:'overview',tab:null,redirect:true};
@@ -1026,6 +1039,7 @@ function storageSectionsFor(view,tab){
  if(view==='ai'){
   if(tab==='gpus')return 'ai,gpu,pc_gpu,recovery';
   if(tab==='history')return 'ai,ai_history,recovery';
+  if(tab==='monitor')return 'ai,recovery';
   return 'ai,recovery';
  }
  if(view==='ops'){
@@ -1460,7 +1474,7 @@ function App(){
  // fast (live tokens/s) while it is open; everywhere else the endpoint stays quiet so the model can reach
  // llama.cpp's idle sleep (fast /slots polling kept it loaded for hours). AbortController + in-flight guard.
  useEffect(()=>{
-  if(view!=='ai'||tab==='history'){setAiLive(null);setAiLiveErr(false);return}
+  if(view!=='ai'||(tab&&tab!=='chat'&&tab!=='monitor'&&tab!=='gpus')){setAiLive(null);setAiLiveErr(false);return}
   let alive=true,controller,inflight=false,timer=null;
   function schedule(){
    clearTimeout(timer);if(!alive)return;
@@ -1479,11 +1493,12 @@ function App(){
   const vis=()=>{if(!document.hidden){fastUntilRef.current=Date.now()+10000;get()}};document.addEventListener('visibilitychange',vis);
   return()=>{alive=false;clearTimeout(timer);fastGetters.current.delete(get);controller?.abort();document.removeEventListener('visibilitychange',vis)}
  },[view,tab]);
- // /api/ai/monitor (Engine monitor, 21 Nov 2026): the same 2 s beat as /api/ai/live, on the same tabs only, and only
+ // /api/ai/monitor (Engine monitor, 21 Nov 2026): the same 2 s beat as /api/ai/live, but only on the Monitor tab
+ // (design review 2026-11-27: the panel mounts on Monitor alone, so the other tabs never poll the engine).
  // while the page is visible. Asking it is what tells the server it may poll the gaming PC; the browser never
  // touches 192.168.0.12 itself, so no model is loaded and no lease is touched by looking at the panel.
  useEffect(()=>{
-  if(view!=='ai'||tab==='history'){setEmon(null);return}
+  if(view!=='ai'||tab!=='monitor'){setEmon(null);return}
   setEmon(emonCache.data&&Date.now()-emonCache.at<EMON_KEEP_MS?emonCache.data:EMON_LOADING);
   let alive=true,controller,inflight=false,timer=null;
   function schedule(){
@@ -1503,9 +1518,10 @@ function App(){
   const vis=()=>{if(!document.hidden){fastUntilRef.current=Date.now()+10000;get()}};document.addEventListener('visibilitychange',vis);
   return()=>{alive=false;clearTimeout(timer);fastGetters.current.delete(get);controller?.abort();document.removeEventListener('visibilitychange',vis)}
  },[view,tab]);
- // /api/ai/queue (Spec C, Part D): Local AI Live tab only - the GPUs tab doesn't render the queue card.
+ // /api/ai/queue (Spec C, Part D): the Local AI Chat & Ask tab, plus Overview, where the Pause AI action and the
+ // Media & AI row read the same lease snapshot.
  useEffect(()=>{
-  if(!(view==='ai'&&(tab||'live')==='live')){setAiQueue(null);setAiQueueErr(false);return}
+  if(!((view==='ai'&&(tab||'chat')==='chat')||view==='overview')){setAiQueue(null);setAiQueueErr(false);return}
   let alive=true,controller,inflight=false;
   async function get(){
    if(inflight)return;
@@ -1606,6 +1622,9 @@ function App(){
  const snoozeButton=snooze?.active?<button className="m3-btn m3-btn--tonal m3-state secondary-button is-snoozed" onClick={()=>snoozeFor(0)} aria-label={`Alerts snoozed until ${snoozeUntil}. Resume alerts`}><Icon name="notifications_paused" size={16}/>Snoozed until {snoozeUntil} · Resume</button>:<button className="m3-btn m3-btn--tonal m3-state secondary-button" disabled={!snooze} onClick={openSnooze}><Icon name="notifications_paused" size={16}/>Snooze alerts</button>;
  const openDnsDialog=()=>setDialog({type:'dns',enable:dns.blocking===false,title:dns.blocking===false?'Resume DNS protection?':'Pause DNS protection for 5 minutes?',text:'This applies to both Pi-hole servers. Other devices on the network will be affected.',confirmLabel:dns.blocking===false?'Resume DNS':'Pause DNS'});
  const openClearLogsDialog=()=>setDialog({type:'logs',title:'Clear the current log alerts?',text:'This clears the current 24-hour alert summary in your syslog monitor.',confirmLabel:'Clear alerts'});
+ // Pause AI off the Overview quick-action row (design review 2026-11-27): the same guarded action as on Local AI.
+ const aiPaused=aiQueue?.manual_paused===true;
+ const openAIPauseDialog=()=>{const v=!aiPaused;setDialog({type:'ai-pause',icon:v?'savings':'play_arrow',title:v?'Unload models & pause AI?':'Resume Local AI?',text:v?'Unloads any model in RTX 5070 Ti VRAM and blocks new loads until you resume. Your Open WebUI chats keep their history; answers route to the experts instead.':`Local AI accepts model loads and Ask requests again. ${v?'Pause AI':'Resume AI'} is logged in the homelab event log.`,confirmLabel:v?'Pause AI':'Resume AI',run:async()=>{const d=await postAction('/api/action/pause-ai',{pause:v});if(d.ok){setDialog(null);notify(v?'Local AI paused: models unloaded, new loads blocked. Ask now goes to the experts.':'Local AI resumed: model loads and Ask are accepted again.');aiQueueRef.current=null;refresh();fastTick()}else{setDialog(null);notify(d.error||'Could not change the AI pause state',true)}}})};
  const pcSignal=storage?.ai?.pc,pcOnline=pcSignal?pcSignal.online===true:sourceFresh(storage?.ai?.desktop);
  const runPcSleep=force=>async()=>{try{const d=await postAction('/api/action/sleep-pc',{force});if(d.ok){setDialog(null);notify(d.already?(d.action==='already asleep'?'The PC is already asleep.':'The PC is already going to sleep.'):'The PC shows a 60-second warning, then sleeps.')}else if(d.busy)setDialog({type:'pc',icon:'moon',title:`The GPU is busy (${d.gpu}%)`,text:'A game or model may be running. Put the PC to sleep anyway?',confirmLabel:'Sleep anyway',run:runPcSleep(true)});else{setDialog(null);notify(d.error||'The PC did not accept the request.')}}catch{setDialog(null);notify('Could not reach the gaming PC.')}};
  const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put the gaming PC to sleep?',text:'It shows a 60-second warning on screen first. Wake PC brings it back.',confirmLabel:'Sleep PC',run:runPcSleep(false)}):setDialog({type:'pc',icon:'power_settings_new',title:'Wake the gaming PC?',text:'Sends a Wake-on-LAN packet to the gaming PC. From sleep, local models are back in about 30 s.',confirmLabel:'Wake PC',run:async()=>{try{const d=await postAction('/api/action/wake-pc');setDialog(null);notify(d.ok?(d.already?(d.cancelled_sleep?'The PC is on. Its sleep countdown was cancelled.':'The PC is already on.'):'Wake signal sent. From sleep, the models are back in about 30 s.'):'The wake signal could not be sent.')}catch{setDialog(null);notify('The wake signal could not be sent.')}}});
@@ -1725,12 +1744,13 @@ function App(){
  })();
  const opsTabs=[{id:'backups',label:'Backups',icon:'backup'},{id:'energy',label:'Energy',icon:'bolt'},{id:'logs',label:'Logs & review',shortLabel:'Logs',icon:'receipt_long'},{id:'timeline',label:'Timeline',icon:'history'}];
  const fleetTabs=[{id:'hosts',label:'Hosts & containers',icon:'layers'},{id:'updates',label:'Updates',icon:'refresh',badge:updBadge}];
- const aiTabs=[{id:'live',label:'Live & Ask',icon:'forum'},{id:'gpus',label:'GPUs',icon:'activity'},{id:'history',label:'History',icon:'history'}];
+ const aiTabs=[{id:'chat',label:'Chat & Ask',icon:'forum'},{id:'monitor',label:'Monitor',icon:'monitoring'},{id:'gpus',label:'GPUs',icon:'activity'},{id:'history',label:'History',icon:'history'}];
  const cmdQuery=cmdSearch.trim().toLowerCase();
  const cmdPages=[
   {id:'p-overview',kind:'page',label:'Overview',sub:'Health, quick actions and activity',icon:'home',view:'overview',tab:null,kw:'home status health dashboard'},
   {id:'p-services',kind:'page',label:'All services',sub:`${catalog.length} homelab services`,icon:'grid',view:'services',tab:null,kw:'apps directory pinned'},
-  {id:'p-ai-live',kind:'page',label:'Local AI · Live & Ask',sub:'Models, Ask box and GPU queue',icon:'forum',view:'ai',tab:'live',kw:'llm chat qwen gemma'},
+  {id:'p-ai-chat',kind:'page',label:'Local AI · Chat & Ask',sub:'Loaded model, Open WebUI, Ask box, Pause AI',icon:'forum',view:'ai',tab:'chat',kw:'llm chat qwen gemma ask'},
+  {id:'p-ai-monitor',kind:'page',label:'Local AI · Monitor',sub:'Engine, GPU and expert telemetry',icon:'monitoring',view:'ai',tab:'monitor',kw:'engine monitor vram tokens gpu experts'},
   {id:'p-ai-gpus',kind:'page',label:'Local AI · GPUs',sub:'RTX 5070 Ti and Intel Arc A310 metrics',icon:'activity',view:'ai',tab:'gpus',kw:'vram power temp rtx a310'},
   {id:'p-ai-history',kind:'page',label:'Local AI · History',sub:'Request speed and session history',icon:'history',view:'ai',tab:'history',kw:'requests sessions timings tok/s'},
   {id:'p-media',kind:'page',label:'Media & downloads',sub:'Now playing, search, SABnzbd and debrid',icon:'play',view:'media',tab:null,kw:'jellyfin movies shows torrent usenet'},
@@ -1826,11 +1846,11 @@ function App(){
  {/* 5. Ask AI: optional entry point, last so a long answer never pushes the controls and activity down. */}
  <AskQwen gpu={storage?.gpu} ai={storage?.ai} slim/>
  </>}
- {view==='ai'&&<><PageTabs label="Local AI sections" tabs={aiTabs} active={tab||'live'} onSelect={t=>navigate('ai',null,{tab:t})}/>
-  <EngineMonitorPanel m={emon}/>
-  {(tab||'live')==='live'&&<LocalAI ai={storage?.ai} gpu={storage?.gpu} live={aiLive} liveErr={aiLiveErr} queue={aiQueue} queueErr={aiQueueErr} power={power} ask={setDialog} notify={notify} refreshQueue={()=>aiQueueGet.current?.()}/>}
+ {view==='ai'&&<><PageTabs label="Local AI sections" tabs={aiTabs} active={tab||'chat'} onSelect={t=>navigate('ai',null,{tab:t})}/>
+  {(tab||'chat')==='chat'&&<LocalAI ai={storage?.ai} gpu={storage?.gpu} live={aiLive} liveErr={aiLiveErr} queue={aiQueue} queueErr={aiQueueErr} power={power} ask={setDialog} notify={notify} refreshQueue={()=>aiQueueGet.current?.()}/>}
   {tab==='gpus'&&<><PcGpuPanel live={aiLive} history={storage?.pc_gpu} ranges={ranges}/><GpuPanel gpu={storage?.gpu} ranges={ranges}/></>}
   {tab==='history'&&<AiHistoryPanel history={storage?.ai_history}/>}
+  {tab==='monitor'&&<EngineMonitorPanel m={emon}/>}
 
  </>}
  {storageError&&['storage','media','ai','network','overview'].includes(view)&&view!=='overview'&&<div className="notice warning" role="alert">Disk and network readings are unavailable right now. Retrying every 10 seconds.</div>}

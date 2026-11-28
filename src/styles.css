@@ -776,7 +776,7 @@ h1{font-size:36px}
  font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface-variant)}
 .emon-hw-warn{font-style:normal;color:var(--md-custom-amber)}
 .emon-note{padding:0 18px 14px;font-size:13px;color:var(--md-sys-color-on-surface-variant)}
-.emon-foot{font-size:11.5px;color:var(--md-sys-color-on-surface-variant);overflow:hidden;text-overflow:ellipsis}
+.emon-foot{font-size:11.5px;color:var(--md-sys-color-on-surface-variant);overflow:hidden;text-overflow:ellipsis;padding:0 16px 12px}
 /* Basalt's expert legend (drawSide): one bar per tier in its order (VRAM, Peer, CPU, SSD) with the share beside it. */
 .emon-tiers{display:flex;flex-direction:column;gap:12px;padding:12px 18px 16px}
 .emon-tierbar{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px;background:var(--md-sys-color-surface-variant)}
@@ -901,6 +901,16 @@ h1{font-size:36px}
 .ai-queue__release{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px}
 .ai-queue__release .source-note{flex:1 1 200px}
 .ai-queue__force{background:var(--md-sys-color-error-container);color:var(--md-sys-color-on-error-container)}
+/* Compact GPU queue bar on Chat & Ask (design review 2026-11-27): one line under the loaded model. */
+.ai-queue-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px;padding:10px 14px;border-radius:12px;background:var(--md-sys-color-surface-container);color:var(--md-sys-color-on-surface-variant);font-size:14px}
+.ai-queue-bar svg{flex:none}
+.ai-queue-bar__who{font-size:15px;color:var(--md-sys-color-on-surface);font-weight:600}
+.ai-queue-bar__state,.ai-queue-bar__wait{color:var(--md-sys-color-on-surface-variant)}
+.ai-queue-bar__wait{margin-left:auto}
+.ai-queue-bar.has-holder{background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container)}
+.ai-queue-bar.has-holder .ai-queue-bar__who{color:var(--md-sys-color-on-secondary-container)}
+.ai-queue-bar.has-holder .ai-queue-bar__state,.ai-queue-bar.has-holder .ai-queue-bar__wait{color:var(--md-sys-color-on-secondary-container)}
+@media (max-width:560px){.ai-queue-bar__wait{margin-left:0;flex:1 0 100%}}
 /* Gaming-mode pause banner (SPEC 2026-11-19 Part 2): manual pause is an intentional amber tone, the
    auto-detected game pause is neutral - neither is an error state. */
 .ai-pause-banner{display:flex;gap:12px;align-items:flex-start;margin-top:12px;padding:12px 16px;border-radius:12px;background:var(--md-sys-color-surface-container);color:var(--md-sys-color-on-surface-variant)}

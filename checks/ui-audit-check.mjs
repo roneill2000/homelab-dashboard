@@ -64,7 +64,7 @@ try{
   expect(r.disabled).not.toBe(r.tonal);
   await p.close()});
 
- await test('ai: llama-server offline is a server state (no "PC unavailable", no wake button, group not "off")',async()=>{
+ await test('ai: llama-server offline is a server state (another engine serving: no warning, no wake button, group not "off")',async()=>{
   const setup=async p=>p.route('**/api/storage*',async r=>{const res=await r.fetch();const d=await res.json();
    const now=Date.now()/1000,ok={online:true,last_success_at:now,last_attempt_at:now,error:null};
    d.ai={...(d.ai||{}),
@@ -74,9 +74,10 @@ try{
    await r.fulfill({response:res,json:d})});
   const p=await open(1440,900,'#/ai',setup);
   const card=p.locator('.ai-task--chat');
-  await expect(card.locator('.ai-offline')).toContainText('llama-server offline',{timeout:8000});
+  await expect(card.locator('.ai-offline')).toHaveCount(0,{timeout:8000});   // Spec A item 1: drop the llama-server offline warning when another engine is serving
   await expect(card).not.toContainText('Gaming PC unavailable');
-  await expect(card.locator('.pc-power')).toHaveCount(0);   // no wake/sleep button while the PC is reachable
+  // Design review 2026-11-27: the PC control shows whenever the PC is known (an explicit offline reading), even with llama-server down
+  await expect(card.locator('.pc-power')).toHaveCount(1);
   // Ask model menu: the Gaming PC group is not marked off (the PC is on; only llama-server is down).
   await p.getByRole('combobox',{name:'Which model answers'}).first().click();
   await expect(p.getByRole('listbox')).toBeVisible();

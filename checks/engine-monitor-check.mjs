@@ -48,6 +48,7 @@ try {
     mon = states[name];
     await page.goto(base);
     await page.getByRole('button', {name: 'Local AI', exact: true}).click();
+    await page.locator('.page-tabs[aria-label="Local AI sections"]').getByRole('tab', {name: 'Monitor', exact: true}).click();
     await page.waitForSelector('.emon-grid', {timeout: 20000});
     const cards = page.locator('.emon-card');
     const problems = [];
@@ -130,7 +131,7 @@ try {
     if (name !== 'asleep' && name !== 'nohist') {
       const main = s.main;
       const tabs = (await main.locator('.emon-tabs button').allInnerTexts()).join(' · ');
-      const wantTabs = name === 'multi-slot' ? 'Slots · Context · Requests · Queue (0)' : 'Context · Requests · Queue (0)';
+      const wantTabs = name === 'multi-slot' ? 'Slots · Context · Requests · Engine queue' : 'Context · Requests · Engine queue';
       must(tabs === wantTabs, `${name}: main card tabs read "${tabs}", expected "${wantTabs}"`);
       const ctx = await s.txt('.emon-ctx');
       // Basalt's Context pane: the window in its own number shape (81.0K / 131K), a meter, the 0-half-full scale,
@@ -155,7 +156,7 @@ try {
       else must(req.includes('Running'), `${name}: a one-slot engine must list the request it is working on: ${req.split(' | ').slice(1, 3).join(' | ')}`);
       must(req.includes('cache reused 2,053,368 (97.7%)'), `${name}: totals under Requests must show the cache reuse: ${req.split(' | ').pop()}`);
       must((await main.locator('.table-scroll').count()) > 0 && (await main.locator('.emon-tbl th').first().evaluate(el => getComputedStyle(el).whiteSpace)) === 'nowrap', `${name}: the request table must scroll sideways in its own box, never squash or wrap its columns`);
-      await s.tab('Queue (0)');
+      await s.tab('Engine queue');
       must((await main.innerText()).includes('Nothing is waiting for the GPU.'), `${name}: empty queue pane`);
       if (name === 'multi-slot') {
         await s.tab('Slots');
@@ -176,33 +177,33 @@ try {
     } catch (e) { problems.push(name + ': the check threw: ' + String((e && e.message) || e).split('\n')[0]); }
     problems.push(...s.problems);
   }
-  // The panel sits at the top of Local AI on every tab, above the Ask box, the GPU history and the chat log.
-  // The panel heads Local AI on the tabs that read it. History keeps its own full-width table, and the server is
-  // not asked to poll the engine while that tab is open (it is the only tab that does not fetch /api/ai/monitor).
-  for (const [tab, label] of [['live', 'Live & Ask'], ['gpus', 'GPUs'], ['history', 'History']]) {
+  // Design review 2026-11-27: the Engine monitor lives on its own Monitor tab only. The other Local AI tabs must
+  // not mount it (it filled phone screen 1 and duplicated the RTX 5070 Ti), and only Monitor polls /api/ai/monitor.
+  for (const [tab, label] of [['chat', 'Chat & Ask'], ['monitor', 'Monitor'], ['gpus', 'GPUs'], ['history', 'History']]) {
     await page.goto(base);
     await page.getByRole('button', {name: 'Local AI', exact: true}).click();
     await page.locator('.page-tabs[aria-label="Local AI sections"]').getByRole('tab', {name: label, exact: true}).click();
     await page.waitForSelector('#root section', {timeout: 20000});
     await page.waitForTimeout(900);
     const order = await page.evaluate(() => [...document.querySelectorAll('#root section')].map(s => (s.className || '').split(' ')[0]).slice(0, 4));
-    if (tab === 'history') {
-      if (order[0] !== 'ai-history' || order.includes('emon')) problems.push(`tab ${tab}: sections read ${order.join(', ')}; History shows its own table and no engine polling`);
+    if (tab === 'monitor') {
+      const grid = await page.locator('.emon-grid').count();
+      if (order[0] !== 'emon' || !grid) problems.push(`tab ${tab}: sections read ${order.join(', ')} (grid ${grid}); the Monitor tab must show the Engine monitor`);
       continue;
     }
-    if (order[0] !== 'emon' || order.length < 2) problems.push(`tab ${tab}: sections read ${order.join(', ')}; the Engine monitor must be first, above that tab's own content`);
+    if (order.includes('emon')) problems.push(`tab ${tab}: sections read ${order.join(', ')}; the Engine monitor must not mount outside Monitor`);
   }
   // History -> GPUs must show the last reading at once, not pop the panel in above the cards when the next reply
   // lands (Ryan's phone recording, 21 Nov 2026). The next reply is held back 3 s here so only the kept copy can show.
   {
     const tabs = page.locator('.page-tabs[aria-label="Local AI sections"]');
-    await tabs.getByRole('tab', {name: 'Live & Ask', exact: true}).click();
+    await tabs.getByRole('tab', {name: 'Monitor', exact: true}).click();
     await page.waitForSelector('.emon-grid', {timeout: 20000});
     await tabs.getByRole('tab', {name: 'History', exact: true}).click();
     await page.waitForTimeout(300);
     await page.unroute('**/api/ai/monitor*');
     await page.route('**/api/ai/monitor*', async r => { await new Promise(res => setTimeout(res, 3000)); await r.fulfill({contentType: 'application/json', body: JSON.stringify(mon)}).catch(() => {}); });
-    await tabs.getByRole('tab', {name: 'GPUs', exact: true}).click();
+    await tabs.getByRole('tab', {name: 'Monitor', exact: true}).click();
     await page.waitForTimeout(150);
     const first = await page.evaluate(() => (document.querySelector('#root section')?.className || '').split(' ')[0]);
     const grid = await page.locator('.emon-grid').count();
@@ -214,13 +215,16 @@ try {
   // A phone: one column, nothing wider than its column, and the request table still scrollable.
   await page.setViewportSize({width: 412, height: 800});
   mon = states.basalt;   // the phone check reads the normal payload
-  await page.goto(base);
-  await page.getByRole('button', {name: 'Local AI', exact: true}).click();
-  await page.waitForSelector('.emon-grid', {timeout: 20000});
+  const phoneMonitor = async () => {
+    await page.goto(base);
+    await page.getByRole('button', {name: 'Local AI', exact: true}).click();
+    await page.locator('.page-tabs[aria-label="Local AI sections"]').getByRole('tab', {name: 'Monitor', exact: true}).click();
+    await page.waitForSelector('.emon-grid', {timeout: 20000});
+  };
+  await phoneMonitor();
   // Phones start compact (speeds only) so the Ask box stays near the top; the button opens the rest.
   await page.evaluate(() => { try { localStorage.removeItem('emon-more'); } catch {} });
-  await page.reload(); await page.getByRole('button', {name: 'Local AI', exact: true}).click();
-  await page.waitForSelector('.emon-grid', {timeout: 20000});
+  await page.reload(); await phoneMonitor();
   if (await page.locator('.emon-card--main').isVisible()) problems.push('phone: detail cards show before Show engine detail');
   if (!(await page.locator('.emon-card--speed').isVisible())) problems.push('phone: the speed card is hidden in compact mode');
   await page.getByRole('button', {name: 'Show engine detail'}).click();
@@ -236,7 +240,8 @@ try {
   if (!(await page.locator('.emon-card--main .table-scroll').evaluate(el => el.scrollWidth > el.clientWidth + 2))) problems.push('phone: the request table is not scrollable');
   await page.getByRole('button', {name: 'Show less'}).click();   // back to compact for later runs
   await page.setViewportSize({width: 1280, height: 900});
-  if (page.url().includes('view=ai') && (await page.locator('.emon-grid').count()) !== 1) problems.push('wide: the monitor grid disappeared');
+  await page.waitForTimeout(300);
+  if ((await page.locator('.emon-grid').count()) !== 1) problems.push('wide: the monitor grid disappeared');
 } finally {
   await browser.close();
 }

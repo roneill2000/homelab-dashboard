@@ -46,7 +46,7 @@ try{
 
  await page.goto(base);
  await page.getByRole('button',{name:'Local AI',exact:true}).click();
- await page.getByRole('tab',{name:'GPUs',exact:true}).click();
+ await page.getByRole('tab',{name:'Monitor',exact:true}).click();   // the Engine monitor lives on its own tab (design review 27 Nov)
  const card=page.locator('.emon-card--gpu');
  await expect(card).toBeVisible();await expect(card).toContainText('RTX 5070 Ti');
 
