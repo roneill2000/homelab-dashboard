@@ -774,6 +774,27 @@ class TestNexterm(unittest.TestCase):
             patch_nexterm("checks = {}\n")
 
 
+class TestFrigate(unittest.TestCase):
+    FRIGATE_FIXTURE = (
+        "def poll_network_and_matrix():\n"
+        "    port_targets = {'guacamole': ('192.168.0.6', 8080), 'router': ('192.168.0.1', 80)}\n"
+        "    checks = {}\n"
+        "    return checks\n"
+    )
+
+    def test_probe_added_once(self):
+        from backend_patch import patch_frigate
+        out = patch_frigate(self.FRIGATE_FIXTURE)
+        self.assertIn("'frigate': ('192.168.0.4', 8971)", out)
+        self.assertIn("'guacamole': ('192.168.0.6', 8080)", out)
+        self.assertEqual(out, patch_frigate(out))  # idempotent
+
+    def test_unknown_shape_raises(self):
+        from backend_patch import patch_frigate
+        with self.assertRaises(ValueError):
+            patch_frigate("checks = {}\n")
+
+
 class TestWireGuardLxc117(unittest.TestCase):
     def test_probe_follows_lxc_117(self):
         from backend_patch import patch_wireguard_lxc117

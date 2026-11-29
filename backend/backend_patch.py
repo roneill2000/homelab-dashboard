@@ -770,6 +770,31 @@ def patch_nexterm(source):
     return ''.join(lines)
 
 
+def patch_frigate(source):
+    """Add Frigate (Unraid .4:8971, https://frigate.lan, deployed 28 Nov 2026) to the TCP monitor so its
+    tile shows Online/Unreachable. .4 already has the Unraid host row, so no new matrix row is needed.
+    Idempotent."""
+    tree = ast.parse(source)
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'poll_network_and_matrix'), None)
+    if fn is None:
+        raise ValueError('poll_network_and_matrix not found')
+    target = None
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id == 'port_targets':
+                target = node
+                break
+    if target is None:
+        raise ValueError('port_targets not found')
+    keys = [getattr(k, 'value', None) for k in target.value.keys]
+    if 'frigate' not in keys:
+        target.value.keys.append(ast.Constant('frigate'))
+        target.value.values.append(expression("('192.168.0.4', 8971)"))
+    lines = source.splitlines(keepends=True)
+    lines[fn.lineno-1:fn.end_lineno] = [ast.unparse(ast.fix_missing_locations(fn))+'\n']
+    return ''.join(lines)
+
+
 def patch_speedtest_latest_completed(source):
     """Show the newest *completed* Speedtest Tracker result; one failed run (e.g. Ookla NoServersException) used to blank the card."""
     import re
