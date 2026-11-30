@@ -1116,6 +1116,10 @@ def _dashboard_widget_summary(now=None):
     updated = t.get('updated_at')
     fresh = isinstance(updated, (int, float)) and now - updated < 45
     media, ai_t, services = obj(t.get('media')), obj(t.get('ai')), obj(t.get('services'))
+    # Services Ryan stops on purpose (30 Nov 2026): Minecraft's Java server sits between sessions, so a closed
+    # port is its normal state, not a failure. They count as neither up nor down and raise no problem.
+    expected_stopped = {'minecraft'}
+
     direct = {'openwebui': ai_t.get('webui'), 'pve': t.get('pve'), 'unraid': t.get('unraid'), 'scrutiny': t.get('scrutiny'),
               'syslog': t.get('syslog'), 'netalertx': t.get('netalertx'), 'sabnzbd': media.get('sabnzbd'),
               'sonarr': media.get('sonarr'), 'readarr': media.get('readarr'), 'prowlarr': media.get('prowlarr'),
@@ -1125,6 +1129,8 @@ def _dashboard_widget_summary(now=None):
         value = source.get('online') if isinstance(source, dict) and source.get('online') is not None else services.get(sid)
         if value is None:
             return None
+        if sid in expected_stopped and value is False:
+            return 'stopped'
         if not fresh:
             return 'stale'
         if isinstance(source, dict) and isinstance(source.get('last_success_at'), (int, float)) and now - source['last_success_at'] > 45:
@@ -1133,7 +1139,7 @@ def _dashboard_widget_summary(now=None):
             return 'stale'
         return value
     states = [state(i) for i in ids] if updated else []
-    known = [s for s in states if s is not None]
+    known = [s for s in states if s is not None and s != 'stopped']  # stopped on purpose is neither up nor down
     up, down = sum(1 for s in known if s is True), sum(1 for s in known if s is False)
     # Gaming PC: router state (does not touch the model, so idle sleep still works) and one cached GPU read.
     pc = {'state': 'unknown', 'model': None, 'gpu': None}
@@ -1510,6 +1516,41 @@ def patch_widget_basalt_flash(source):
         if WIDGET_BASALT_INK_ONLY not in source:
             return source
         source = source.replace(WIDGET_BASALT_INK_ONLY, WIDGET_BASALT_ENGINES, 1)
+    out = source + '\n' + marker + '\n'
+    compile(out, '<dashboard>', 'exec')
+    return out
+
+
+WIDGET_STOPPED_CONSTANT = ("    # Services Ryan stops on purpose (30 Nov 2026): Minecraft's Java server sits between sessions, so a closed\n"
+    "    # port is its normal state, not a failure. They count as neither up nor down and raise no problem.\n"
+    "    expected_stopped = {'minecraft'}\n\n")
+WIDGET_STOPPED_BRANCH = "        if sid in expected_stopped and value is False:\n            return 'stopped'\n"
+WIDGET_STOPPED_KNOWN = "    known = [s for s in states if s is not None]\n"
+WIDGET_STOPPED_KNOWN_FIXED = "    known = [s for s in states if s is not None and s != 'stopped']  # stopped on purpose is neither up nor down\n"
+WIDGET_STOPPED_ANCHOR = "        if value is None:\n            return None\n"
+
+
+def patch_widget_minecraft_stopped(source):
+    """Keep stopped-on-purpose services out of /api/widget's counts (spec 2 follow-up, 30 Nov 2026).
+    Idempotent: a file that already carries the stopped handling only gets the marker, a file with the old plain
+    known line is upgraded in place, and a file with a mangled summary raises. The fresh-install path gets the full
+    text from WIDGET_HELPERS, so an already-marked file is never rewritten."""
+    marker = '# HOMELAB_WIDGET_MINECRAFT_STOPPED_V1'
+    if marker in source:
+        return source
+    if 'expected_stopped' in source:
+        # Fresh file: the stopped handling is already inline in the helpers. Only the marker is missing.
+        out = source + '\n' + marker + '\n'
+        compile(out, '<dashboard>', 'exec')
+        return out
+    anchor_def_state = '    def state(sid):\n'
+    if source.count(anchor_def_state) != 1:
+        raise ValueError('widget summary shape changed; stopped-on-purpose list not added')
+    if source.count(WIDGET_STOPPED_ANCHOR) != 1 or source.count(WIDGET_STOPPED_KNOWN) != 1:
+        raise ValueError('widget summary shape changed; stopped-on-purpose list not added')
+    source = source.replace(anchor_def_state, WIDGET_STOPPED_CONSTANT + anchor_def_state, 1)
+    source = source.replace(WIDGET_STOPPED_ANCHOR, WIDGET_STOPPED_ANCHOR + WIDGET_STOPPED_BRANCH, 1)
+    source = source.replace(WIDGET_STOPPED_KNOWN, WIDGET_STOPPED_KNOWN_FIXED, 1)
     out = source + '\n' + marker + '\n'
     compile(out, '<dashboard>', 'exec')
     return out

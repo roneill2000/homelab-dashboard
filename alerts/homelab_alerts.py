@@ -24,7 +24,7 @@ from pathlib import Path
 HOME = 'http://192.168.0.2'
 WATCHDOG = Path('/usr/local/bin/homelab-health-watchdog.sh')
 STATE = Path('/var/lib/homelab-alerts/state.json')
-INTENTIONALLY_STOPPED = {'Transcoding-GPU-Benchmark'}
+INTENTIONALLY_STOPPED = {'Transcoding-GPU-Benchmark', 'itzg-minecraft-server'}  # Minecraft: Ryan keeps it stopped between sessions (30 Nov 2026)
 CONSECUTIVE = 2
 SNAPSHOTS = Path('/var/lib/homelab-cloud-backup/snapshots.json')
 SOURCES = {'photos': ('Photos', 36), 'proxmox': ('Proxmox', 36), 'unraid': ('Unraid', 30), 'configs': ('Configs', 36)}  # tag: (label, stale after h)

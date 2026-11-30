@@ -17,7 +17,7 @@ from backend_patch import (patch_widget_more, patch_widget_basalt, patch_widget_
                            patch_compression, patch_fonts, patch_hardening, patch_widget, patch_ai_live, patch_ai_queue,
                            patch_inline_safe, patch_jellyfin_auth, patch_speedtest_latest_completed, patch_speedtest_time,
                            patch_gzip_json, patch_storage_sections, patch_audit_fixes, patch_ai_monitor,
-                           patch_widget_basalt_flash, WIDGET_BASALT_ENGINES, WIDGET_BASALT_INK_ONLY)
+                           patch_widget_basalt_flash, WIDGET_BASALT_ENGINES, WIDGET_BASALT_INK_ONLY, patch_widget_minecraft_stopped)
 
 FIXTURE = '''
 import time
@@ -466,8 +466,8 @@ class WidgetTests(unittest.TestCase):
         sm = types.ModuleType('storage_monitor')
         sm.snapshot = lambda w: {'activity': {'recovery': {'backup': {'latest': {'status': backup}}}}}
         ns = {'BaseHTTPRequestHandler': object}
-        src = patch_widget_more(patch_widget_basalt_flash(patch_widget_basalt(
-            patch_widget_dns(patch_widget(self.SRC)))))   # the same chain deploy.py runs
+        src = patch_widget_more(patch_widget_minecraft_stopped(patch_widget_basalt_flash(patch_widget_basalt(
+            patch_widget_dns(patch_widget(self.SRC))))))   # the same chain deploy.py runs
         exec(compile(src, 'widget', 'exec'), ns)
         ns['TELEMETRY'].update(telemetry)
         up = types.ModuleType('update_proxy'); up.status = (lambda: updates) if updates is not None else (lambda: (_ for _ in ()).throw(RuntimeError('ssh')))
@@ -1521,6 +1521,107 @@ class FlashWidgetPatchTests(unittest.TestCase):
         with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), \
              patch('builtins.open', mock_open(read_data='["router"]')):
             return ns['_dashboard_widget_summary'](now=1000)['pc']
+
+
+
+
+class WidgetStoppedTests(unittest.TestCase):
+    """Minecraft (30 Nov 2026): a service stopped on purpose is neither up nor down, and not in the widget's known
+    count, nor in the down-service problem. Fresh file, live file (old shape, upgraded in place), a second run, and
+    the upgraded widget executed with fake sources: nothing here writes to or contacts a host."""
+
+    def chain(self):
+        """A file patched by today's chain: the same calls deploy.py runs, in the same order."""
+        return patch_widget_more(patch_widget_minecraft_stopped(patch_widget_basalt_flash(patch_widget_basalt(
+            patch_widget_dns(patch_widget(WidgetTests.SRC))))))
+
+    def live(self):
+        """A pre-Minecraft live server: the original helpers, no stopped handling, a plain known line. Undoing
+        exactly what patch_widget_minecraft_stopped adds to a fresh file."""
+        src = self.chain()
+        constant = ("    # Services Ryan stops on purpose (30 Nov 2026): Minecraft's Java server sits between sessions, so a closed\n"
+                    "    # port is its normal state, not a failure. They count as neither up nor down and raise no problem.\n"
+                    "    expected_stopped = {'minecraft'}\n\n")
+        branch = "        if sid in expected_stopped and value is False:\n            return 'stopped'\n"
+        known_fixed = "    known = [s for s in states if s is not None and s != 'stopped']  # stopped on purpose is neither up nor down\n"
+        known_orig = "    known = [s for s in states if s is not None]\n"
+        self.assertEqual(src.count(constant), 1)
+        self.assertEqual(src.count(branch), 1)
+        self.assertEqual(src.count(known_fixed), 1)
+        live = src.replace(constant, '', 1).replace(branch, '', 1).replace(known_fixed, known_orig, 1)
+        live = live.replace('\n# HOMELAB_WIDGET_MINECRAFT_STOPPED_V1\n', '\n')
+        self.assertNotIn('expected_stopped', live)
+        self.assertNotIn('HOMELAB_WIDGET_MINECRAFT_STOPPED_V1', live)
+        return live
+
+    def telemetry(self):
+        return {'updated_at': 990,
+                'services': {'router': True, 'kuma': False, 'minecraft': False, 'last_success_at': 990},
+                'pve': {'online': True, 'last_success_at': 990}, 'pihole': {'status': 'protected'},
+                'media': {'sabnzbd': {'online': True, 'speed': '0.00 KB/s', 'queue': 0, 'last_success_at': 990}},
+                'scrutiny': {'online': True, 'drives': [{'healthy': True}], 'last_success_at': 990},
+                'syslog': {'online': True, 'errors_24h': 0, 'last_success_at': 990}}
+
+    def widget(self, source, telemetry, now=1000):
+        import json, sys, types
+        from unittest.mock import mock_open
+        ai = types.ModuleType('ai_monitor')
+        ai.snapshot = lambda: {'desktop': {'online': False}, 'kv': {'online': False},
+                               'ink': {'online': False}, 'flash': {'online': False}}
+        ai._pc_gpu = {'latest': None}
+        ai.pc_gpu_poll = lambda t: None
+        sm = types.ModuleType('storage_monitor')
+        sm.snapshot = lambda w: {'activity': {'recovery': {'backup': {'latest': {'status': 'OK'}}}}}
+        ns = {'BaseHTTPRequestHandler': object}
+        exec(compile(source, 'widget-stopped', 'exec'), ns)
+        ns['TELEMETRY'].update(telemetry)
+        up = types.ModuleType('update_proxy'); up.status = lambda: None
+        with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), \
+             patch('builtins.open', mock_open(read_data=json.dumps(['router', 'kuma', 'minecraft']))):
+            return ns['_dashboard_widget_summary'](now=now)
+
+    def test_the_fresh_file_carries_the_stopped_handling(self):
+        src = self.chain()
+        self.assertIn("expected_stopped = {'minecraft'}", src)
+        self.assertIn("if sid in expected_stopped and value is False:", src)
+        self.assertIn("s != 'stopped'", src)
+        self.assertIn('# HOMELAB_WIDGET_MINECRAFT_STOPPED_V1', src)
+        self.assertEqual(patch_widget_minecraft_stopped(src), src)   # second run changes nothing
+
+    def test_a_live_file_with_the_old_plain_known_line_is_upgraded(self):
+        src = self.live()
+        out = patch_widget_minecraft_stopped(src)
+        self.assertIn("expected_stopped = {'minecraft'}", out)
+        self.assertIn("if sid in expected_stopped and value is False:", out)
+        self.assertIn("s != 'stopped'", out)
+        self.assertIn('# HOMELAB_WIDGET_MINECRAFT_STOPPED_V1', out)
+        self.assertNotIn("known = [s for s in states if s is not None]\n", out)
+        compile(out, '<dashboard>', 'exec')
+        self.assertEqual(patch_widget_minecraft_stopped(out), out)   # second run changes nothing
+
+    def test_a_mangled_summary_raises_instead_of_silently_passing(self):
+        src = self.live().replace("    def state(sid):\n", "    def state_renamed(sid):\n", 1)
+        with self.assertRaises(ValueError):
+            patch_widget_minecraft_stopped(src)
+
+    def test_stopped_minecraft_is_neither_up_nor_down_and_counts_no_problem(self):
+        # Fresh file: Minecraft off (its normal state), kuma off for real, router up.
+        s = self.widget(self.chain(), self.telemetry())
+        self.assertEqual((s['services_up'], s['services_known']), (1, 2))   # minecraft dropped from both counts
+        self.assertIn('1 service down', s['problems'])                        # kuma counted, minecraft not
+        self.assertEqual(s['status'], 'attention')
+        # The same through the upgraded live file: the live server must behave identically.
+        s = self.widget(patch_widget_minecraft_stopped(self.live()), self.telemetry())
+        self.assertEqual((s['services_up'], s['services_known']), (1, 2))
+        self.assertIn('1 service down', s['problems'])
+
+    def test_a_really_down_service_still_counts_as_down(self):
+        # Control: the only thing special about minecraft is the list, not the state. A second down service is
+        # exactly how a kuma failure must be reported.
+        t = self.telemetry(); t['services'] = {**t['services'], 'minecraft': True}
+        s = self.widget(self.chain(), t)
+        self.assertEqual((s['services_up'], s['services_known']), (2, 3))
+        self.assertEqual(s['problems'], ['1 service down'])
 
 
 if __name__ == '__main__':
