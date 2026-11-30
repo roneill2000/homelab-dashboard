@@ -89,7 +89,7 @@ class BrokerTests(unittest.TestCase):
             self.assertEqual(r.read1(64), b'data: one\n\n')  # arrives before the upstream finishes
             FakePC.release.set()
             self.assertEqual(r.read(), b'data: two\n\n')
-        ensure.assert_called_once_with('llama', hold=True)
+        ensure.assert_called_once_with('llama', hold=True, model='m')
         self.assertEqual(FakePC.seen[0][3], body)
 
     def test_failed_switch_is_503_and_never_reaches_the_pc(self):
@@ -169,7 +169,7 @@ class BrokerTests(unittest.TestCase):
                 c = http.client.HTTPConnection('127.0.0.1', basalt.server_address[1], timeout=10)
                 c.request('POST', '/load', body=b'{}', headers={'Content-Type': 'application/json'})
                 r = c.getresponse(); FakePC.release.set(); r.read()
-            ensure.assert_called_once_with('basalt', hold=False)  # a page Load holds no stream
+            ensure.assert_called_once_with('basalt', hold=False, model=None)  # a page Load holds no stream
             remember.assert_not_called()  # a load is not a request in the history
         finally:
             basalt.shutdown(); basalt.server_close()
@@ -200,7 +200,7 @@ class BrokerTests(unittest.TestCase):
                 self.assertEqual(r.status, 200)
                 FakePC.release.set()
                 self.assertEqual(r.read(), b'data: one\n\ndata: two\n\n')
-            ensure.assert_called_once_with('kvllama', hold=True)
+            ensure.assert_called_once_with('kvllama', hold=True, model='qwen3.8-27b')
             self.assertEqual(FakePC.seen[0][2], 'Bearer client-key')
             sent = json.loads(FakePC.seen[0][3])
             self.assertEqual(sent['model'], 'qwen3.8-27b')
@@ -216,7 +216,7 @@ class EnsureTests(unittest.TestCase):
         d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
         p = patch.object(g.ai_monitor, 'GPU_LOCK', __import__('pathlib').Path(d.name) / 'gpu.lock'); p.start(); self.addCleanup(p.stop)
 
-    def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False):
+    def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False, model=None):
         """loaded: which Basalt engines are loaded, e.g. {'basalt': True}; returns the calls made, in order."""
         calls = []
         state = {'basalt': False, 'inkbasalt': False, **loaded}
@@ -224,12 +224,21 @@ class EnsureTests(unittest.TestCase):
              patch.object(g, 'llama_busy', return_value=llama_busy), \
              patch.object(g, 'kvllama_busy', return_value=kvllama_busy), \
              patch.object(g, 'game_running', return_value=game), \
-             patch.object(g.ai_monitor, 'basalt_post', side_effect=lambda p, port=8090: calls.append(f'{p}:{port}')), \
+             patch.object(g.ai_monitor, 'basalt_post', side_effect=lambda p, port=8090, body=None: calls.append(f'{p}:{port}' + (f' {body["model"]}' if body else ''))), \
              patch.object(g.ai_monitor, 'unload_llama', side_effect=lambda: calls.append('unload-llama')), \
              patch.object(g.ai_monitor, 'unload_kvllama', side_effect=lambda: calls.append('unload-kvllama')), \
              patch.object(g.ai_monitor, 'wait_basalt', return_value=wait):
-            g.ensure(engine)
+            g.ensure(engine, model=model)
         return calls
+
+    def test_cold_flash_start_names_the_requested_model(self):
+        smart = 'qwen3.8-flash-smart-basalt'
+        self.assertEqual(g.route(smart, {}), 'basalt')
+        self.assertEqual(self.run_ensure('basalt', {'inkbasalt': True}, False, model=smart),
+                         ['/unload:8093', '/v1/load:8090 ' + smart])
+        self.assertEqual(self.run_ensure('basalt', {'basalt': True}, False, model=smart), [])  # Basalt swaps it itself
+        self.assertEqual(self.run_ensure('basalt', {}, False, model='flash-next-x'), ['/load:8090'])
+        self.assertEqual(self.run_ensure('inkbasalt', {}, False, model=smart), ['/load:8093'])
 
     def test_llama_request_unloads_basalt_only_when_loaded(self):
         self.assertEqual(self.run_ensure('llama', {'basalt': True}, False), ['/unload:8090'])
@@ -360,23 +369,23 @@ class UnifiedPortTests(unittest.TestCase):
     def test_basalt_request_switches_to_basalt(self):
         with patch.object(g, 'ensure') as ensure:
             self.assertEqual(self.post(NAMES['basalt'])[0], 200)
-        ensure.assert_called_once_with('basalt', hold=True)
+        ensure.assert_called_once_with('basalt', hold=True, model='qwen3.8-flash-basalt')
 
     def test_basalt_request_switches_to_basalt_without_the_llama_token(self):
         with patch.object(g, 'ensure') as ensure:
             self.assertEqual(self.post(NAMES['basalt'])[0], 200)
-        ensure.assert_called_once_with('basalt', hold=True)
+        ensure.assert_called_once_with('basalt', hold=True, model='qwen3.8-flash-basalt')
         self.assertIsNone(FakePC.seen[0][2])
 
     def test_llama_request_gets_the_brokers_token_not_the_clients(self):
         with patch.object(g, 'ensure') as ensure, patch.object(g, 'llama_ids', return_value=['gemma-4-26b-a4b']):
             self.assertEqual(self.post('gemma-4-26b-a4b', auth='Bearer whatever')[0], 200)
-        ensure.assert_called_once_with('llama', hold=True)
+        ensure.assert_called_once_with('llama', hold=True, model='gemma-4-26b-a4b')
         self.assertEqual(FakePC.seen[0][2], 'Bearer secret')
         FakePC.seen = []
         with patch.object(g, 'ensure') as ensure:
             self.assertEqual(self.post('qwen3.8-27b', auth='Bearer whatever')[0], 200)
-        ensure.assert_called_once_with('kvllama', hold=True)
+        ensure.assert_called_once_with('kvllama', hold=True, model='qwen3.8-27b')
         self.assertEqual(FakePC.seen[0][2], 'Bearer secret')
 
     def test_kvllama_long_rewrites_model_and_applies_never_off_thinking(self):
@@ -386,7 +395,7 @@ class UnifiedPortTests(unittest.TestCase):
                       body=json.dumps({'model': 'qwen3.8-27b-long', 'reasoning_effort': 'off'}).encode(),
                       headers={'Content-Type': 'application/json'})
             self.assertEqual(c.getresponse().status, 200)
-            ensure.assert_called_once_with('kvllama', hold=True)
+            ensure.assert_called_once_with('kvllama', hold=True, model='qwen3.8-27b')
             sent = json.loads(FakePC.seen[-1][3])
             self.assertEqual(sent['model'], 'qwen3.8-27b')
             self.assertEqual(sent['reasoning_effort'], 'medium')
@@ -469,7 +478,7 @@ class UnifiedPortTests(unittest.TestCase):
             c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
             c.request('GET', '/v1/models')
             ids = [m['id'] for m in json.loads(c.getresponse().read())['data']]
-        self.assertEqual(ids, ['qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['basalt'], NAMES['inkbasalt']])
+        self.assertEqual(ids, ['qwen3.8-27b', 'gemma-4-26b-a4b', *g.FLASH_MODELS, NAMES['inkbasalt']])
 
     def test_models_merges_kvllama_dedupes_drops_long_and_survives_8092_down(self):
         def fake_fetch(url, token=None):
@@ -480,7 +489,7 @@ class UnifiedPortTests(unittest.TestCase):
                              {'id': 'gemma-4-26b-a4b', 'status': {'value': 'unloaded'}}]}
         with patch.object(g.ai_monitor, 'fetch', side_effect=fake_fetch):
             data = g.all_models()['data']
-        self.assertEqual([m['id'] for m in data], ['qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['basalt'], NAMES['inkbasalt']])
+        self.assertEqual([m['id'] for m in data], ['qwen3.8-27b', 'gemma-4-26b-a4b', *g.FLASH_MODELS, NAMES['inkbasalt']])
         self.assertEqual(data[0]['status'], {'value': 'loaded'})  # kvllama wins on duplicate id
 
         def fake_fetch_kv_down(url, token=None):
@@ -489,7 +498,7 @@ class UnifiedPortTests(unittest.TestCase):
             return {'data': [{'id': 'gemma-4-26b-a4b'}, {'id': 'qwen3.8-27b-long'}]}
         with patch.object(g.ai_monitor, 'fetch', side_effect=fake_fetch_kv_down):
             ids = [m['id'] for m in g.all_models()['data']]
-        self.assertEqual(ids, ['gemma-4-26b-a4b', NAMES['basalt'], NAMES['inkbasalt']])
+        self.assertEqual(ids, ['gemma-4-26b-a4b', *g.FLASH_MODELS, NAMES['inkbasalt']])
 
     def test_llama_model_status_passes_through_for_the_approver(self):
         listed = {'data': [{'id': 'qwen3.8-27b', 'status': {'value': 'loaded'}}]}

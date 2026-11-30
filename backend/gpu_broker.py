@@ -35,6 +35,10 @@ PORTS = {8080: 'llama', 8092: 'kvllama'}
 # 'inkbasalt' (25 Nov 2026, Ryan): Inkling 2 Mini on Basalt 0.5.7 (:8093, task Basalt-Inkling, 128k fp8 KV, lazy);
 # replaced NInfer-all ('inkllama', llama.cpp-API router on the same port). /mnt/share/ai/basalt-inkling-20261125/.
 BASALT = {'basalt': 8090, 'inkbasalt': 8093}
+# :8090 serves two models since 30 Nov 2026 (Ryan): Flash and Flash Smart (UD-IQ4_XS, slower but closer to the full
+# model). Basalt's own router keeps one loaded and swaps by the request's `model`; a cold start must name the model
+# (/v1/load), because a bare /load takes the last one used and the request would then swap again.
+FLASH_MODELS = ('qwen3.8-flash-basalt', 'qwen3.8-flash-smart-basalt')
 # The llama.cpp-API routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
 LLAMA = {'llama': 8080, 'kvllama': 8092}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
@@ -533,7 +537,7 @@ def release(engine):
         _inflight_cv.notify_all()
 
 
-def ensure(engine, hold=False):
+def ensure(engine, hold=False, model=None):
     """Give the GPU to `engine` ('llama', 'kvllama', 'basalt' or 'inkbasalt'); serialised so concurrent requests cannot
     interleave a switch. Waits for other engines' streaming replies to finish, unloads every other engine, then loads a
     Basalt server if needed. With hold=True the caller is counted as streaming on `engine` (call release() when done),
@@ -543,15 +547,16 @@ def ensure(engine, hold=False):
         if not drain(engine):
             log(f'{engine} request: other engine still streaming after {DRAIN_TIMEOUT} s, switching anyway')
         with ai_monitor.gpu_switch():
-            did = _switch(engine)
+            did = _switch(engine, model)
         if hold:
             with _inflight_cv:
                 _inflight[engine] += 1
     return '+'.join(did) or None
 
 
-def _switch(engine):
-    """Unload every other engine, then load a Basalt server if needed (callers hold the switch locks)."""
+def _switch(engine, model=None):
+    """Unload every other engine, then load a Basalt server if needed (callers hold the switch locks). `model` picks
+    which of the :8090 models a cold start loads."""
     did = []
     for other, port in BASALT.items():
         if other != engine and basalt_loaded(other):
@@ -577,7 +582,10 @@ def _switch(engine):
             raise GamePaused()
         log(f'{engine} request: loading it')
         did.append('load-' + engine)
-        ai_monitor.basalt_post('/load', port=BASALT[engine])
+        if engine == 'basalt' and model in FLASH_MODELS:
+            ai_monitor.basalt_post('/v1/load', port=BASALT[engine], body={'model': model})
+        else:
+            ai_monitor.basalt_post('/load', port=BASALT[engine])
         if not ai_monitor.wait_basalt(True, port=BASALT[engine]):
             raise RuntimeError(f'{engine} did not load')
     return did
@@ -828,9 +836,11 @@ def all_models():
             seen.add(m['id'])
             data.append(m)
     for engine, name in basalt_names().items():
-        if name and name not in seen:
-            seen.add(name)
-            data.append({'id': name, 'object': 'model', 'owned_by': engine, 'created': 0})
+        # /health names only the loaded (or first) model, so :8090's pair is always listed together.
+        for name in FLASH_MODELS if name in FLASH_MODELS else (name,):
+            if name and name not in seen:
+                seen.add(name)
+                data.append({'id': name, 'object': 'model', 'owned_by': engine, 'created': 0})
     return {'object': 'list', 'data': data}
 
 
@@ -1003,7 +1013,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if woke is None:
                 maybe_cancel_sleep()  # the PC is up; a sleep countdown must not cut this request's work
             try:
-                row['swap'] = ensure(engine, hold=generate)
+                row['swap'] = ensure(engine, hold=generate, model=row['model'])
                 held = generate
             except ManualPaused:
                 if generate:

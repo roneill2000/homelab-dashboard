@@ -528,9 +528,9 @@ def game_paused_cached(max_age=15.0):
     return _game_cached['value']
 
 
-def basalt_post(path, port=8090):
+def basalt_post(path, port=8090, body=None):
     base = f'http://192.168.0.12:{port}'
-    req = urllib.request.Request(base + path, data=b'{}', method='POST', headers={'Content-Type': 'application/json'})
+    req = urllib.request.Request(base + path, data=json.dumps(body or {}).encode(), method='POST', headers={'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=SWITCH_TIMEOUT) as response:
         return response.status
 

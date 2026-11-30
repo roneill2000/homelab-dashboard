@@ -133,7 +133,7 @@ class BrokerPauseTests(unittest.TestCase):
         self.patches = [patch.object(g, 'QUEUE_ENABLED', False),
                         patch.object(g.pc_net, 'pc_awake', return_value=True),
                         patch.object(g.pc_net, 'sleep_pc', return_value={'ok': True}),
-                        patch.object(g, 'ensure', lambda engine, hold=False: self.rows.append(('ensure', engine))),
+                        patch.object(g, 'ensure', lambda engine, hold=False, model=None: self.rows.append(('ensure', engine))),
                         patch.object(g, 'release', lambda engine: None),
                         patch.object(g.ai_history, 'record', lambda row: self.rows.append(dict(row)))]
         for p in self.patches:
