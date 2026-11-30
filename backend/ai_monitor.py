@@ -33,11 +33,13 @@ _stuck = None        # {'key': (model, task id), 'decoded': n, 'since': t} while
 _watchdog = {}       # last watchdog action, reported in the snapshot
 # Gaming PC GPU readings (pc/gpu_metrics.py on the PC, NVML, cached 2 s there). Read only while someone is watching.
 PC_GPU_URL = 'http://192.168.0.12:9835/gpu'
-# Basalt (Flash :8090, Inkling :8093) on the gaming PC. /health is cheap and does not count as model activity.
+# Basalt (Flash Smart :8090, Inkling :8093) on the gaming PC. /health is cheap and does not count as model activity.
 # KV-streaming llama-server router on the gaming PC (qwen3.8-27b; same HTTP API and token as :8080).
 KV_BASE = 'http://192.168.0.12:8092'
 KV_URL = KV_BASE + '/v1'
 INK_PORT = 8093  # Inkling 2 Mini on Basalt 0.5.7 (25 Nov 2026; was the NInfer-all router). Basalt-style /health.
+FLASH_PORT = 8090  # Flash Smart on Basalt 0.5.7 (:8090, task Basalt-Flash), Basalt-style /health. IQ3 Flash
+# (qwen3.8-flash-basalt) is retired there since 30 Nov 2026, so /health can still name it until the config changes.
 _kv_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
 _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
@@ -188,13 +190,13 @@ def apply_kv_speed(result):
 
 
 def apply_basalt_speed(result, now):
-    """While the Local AI page is open and llama-server is idle, report the loaded Inkling server's live speed."""
+    """While the Local AI page is open and llama-server is idle, report the loaded Basalt server's live speed."""
     desk = result.get('desktop')
     with _lock:
         watching = now < _live_until
     if not watching or not desk or not desk.get('online') or desk.get('is_active'):
         return
-    for key, port, engine in (('ink', INK_PORT, 'inkbasalt'),):
+    for key, port, engine in (('flash', FLASH_PORT, 'basalt'), ('ink', INK_PORT, 'inkbasalt')):
         st = result.get(key) or {}
         if not (st.get('online') and st.get('loaded')):
             continue
@@ -354,6 +356,11 @@ def ink():
     return basalt(INK_PORT)
 
 
+def flash():
+    """Flash Smart's Basalt server (:8090), the same shape as ink(): model, loaded, context_tokens, images."""
+    return basalt(FLASH_PORT)
+
+
 def collect(now=None, min_interval=1.0):
     global _last_poll
     now = now or time.time()
@@ -366,10 +373,13 @@ def collect(now=None, min_interval=1.0):
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         # 'kv': the KV-streaming llama-server router (qwen3.8-27b, :8092)
         # 'ink': Basalt serving Inkling 2 Mini (:8093, Basalt-style /health)
+        # 'flash': Basalt serving Flash Smart (:8090, the same shape). Without it a loaded Flash is invisible in the
+        # model list, the widget and the awake signal (spec flash-smart-dashboard, B1).
         futures = {k: pool.submit(fn) for k, fn in [
             ('webui', webui),
             ('desktop', desktop),
             ('kv', kv),
+            ('flash', flash),
             ('ink', ink),
         ]}
         for key, future in futures.items():
@@ -431,7 +441,7 @@ def pc_awake_detail(now=None):
         at = sample.get('observed_at')
         if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= now - at <= 30:
             return True, 'gpu-exporter', int(at)
-    for key in ('desktop', 'kv', 'ink'):
+    for key in ('desktop', 'kv', 'flash', 'ink'):
         src = latest.get(key) or {}
         if src.get('online') is True:
             at = src.get('last_success_at') or src.get('observed_at') or now
@@ -624,7 +634,7 @@ MONITOR_REQUESTS = 12      # Basalt's own /metrics request list is 12 rows
 MONITOR_LOG_LINES = 120    # the log window kept for the panel
 MONITOR_REQUEST_HOURS = 24 # the request list and best rates of an engine with no monitor API of its own
 # engine id -> key in _latest, in the order the panel prefers when more than one could be described
-MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('inkbasalt', 'ink'))
+MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('basalt', 'flash'), ('inkbasalt', 'ink'))
 _monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}
 # The engine's own Prometheus page (Basalt's monitor_port, 8081 in the sample): the expert totals and the time to
 # first byte, the two numbers the engine keeps as counters and histograms instead of a JSON block. Read at most
@@ -942,7 +952,7 @@ def broker_queue():
 
 def monitor_engine(prior):
     """Which engine the panel describes: the one holding a model on the GPU. llama-server first (it answers the
-    dashboard's own chats), then the KV router, then the Basalt Inkling server. (None, None) when nothing is loaded."""
+    dashboard's own chats), then the KV router, then the Basalt servers. (None, None) when nothing is loaded."""
     for key, latest_key in MONITOR_ENGINES:
         st = prior.get(latest_key) or {}
         if not st.get('online'):
@@ -1009,13 +1019,13 @@ def engine_monitor(key, st, requests, queue):
         state, label = 'loading', 'Loading'
     elif active and not recent:
         state, label = 'generating', 'Generating'
-    elif key in ('inkbasalt',) and st.get('loaded') is not True and not models:
+    elif key in ('basalt', 'inkbasalt') and st.get('loaded') is not True and not models:
         state, label = 'unloaded', 'No model'
     else:
         state, label = 'idle', 'Idle'
     window = (loaded or {}).get('context_tokens') or monitor_num(st.get('context_tokens'))
     return {'engine': key, 'host': {'llama': '192.168.0.12:8080', 'kvllama': '192.168.0.12:8092',
-                                    'inkbasalt': '192.168.0.12:8093'}[key],
+                                    'basalt': '192.168.0.12:8090', 'inkbasalt': '192.168.0.12:8093'}[key],
             'model': model, 'state': state, 'label': label, 'phase': None, 'load_percent': None, 'queued': 0,
             'gpu': {}, 'system': {}, 'experts': None,
             'speed': engine_speed(requests, st.get('active_speed'), state == 'generating'),
@@ -1054,7 +1064,7 @@ def monitor_collect(now=None):
         if now >= _live_until or now - _monitor['at'] < MONITOR_INTERVAL:
             return
         prior = copy.deepcopy(_latest)
-    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'ink'))
+    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'flash', 'ink'))
     metrics, slots, base = None, [], BASALT_BASE
     if reachable:
         # /health first (cheap, and it does not count as model activity. Only when Basalt

@@ -17,7 +17,7 @@ import energy_monitor
 import storage_monitor
 
 NOW = 1_793_000_000
-ENGINE_KEYS = ('desktop', 'kv', 'ink')
+ENGINE_KEYS = ('desktop', 'kv', 'flash', 'ink')   # every source pc_awake_detail reads (30 Nov 2026: + flash)
 
 
 def patched(latest=None, gpu_latest=None):
@@ -32,6 +32,16 @@ class PcAwakeTests(unittest.TestCase):
             self.assertTrue(a.pc_awake(NOW))
             online, via, observed_at = a.pc_awake_detail(NOW)
             self.assertEqual(via, 'ink')
+            self.assertEqual(observed_at, NOW)
+
+    def test_flash_online_alone_means_awake(self):
+        # A loaded Flash Smart on :8090 is enough: llama-server asleep and no Inkling must not hide it
+        # (SPEC-flash-smart-dashboard-20261130, B1).
+        with patched({'desktop': {'online': False}, 'kv': {'online': False}, 'ink': {'online': False},
+                      'flash': {'online': True, 'last_success_at': NOW}}):
+            self.assertTrue(a.pc_awake(NOW))
+            online, via, observed_at = a.pc_awake_detail(NOW)
+            self.assertEqual(via, 'flash')
             self.assertEqual(observed_at, NOW)
 
     def test_fresh_gpu_exporter_alone_means_awake(self):

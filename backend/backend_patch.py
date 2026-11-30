@@ -1144,9 +1144,11 @@ def _dashboard_widget_summary(now=None):
             pc['state'] = 'off'
         else:
             kvd = obj(ai_monitor.snapshot().get('kv'))
+            flashd = obj(ai_monitor.snapshot().get('flash'))   # Flash Smart on Basalt (:8090), added 30 Nov 2026
             inkd = obj(ai_monitor.snapshot().get('ink'))
             models = [m for m in (desk.get('models') or [])
                       + ((kvd.get('models') or []) if fresh_src(kvd) else [])
+                      + ((flashd.get('models') or []) if fresh_src(flashd) else [])
                       + ((inkd.get('models') or []) if fresh_src(inkd) else []) if isinstance(m, dict)]
             loaded = next((m.get('id') for m in models if m.get('state') == 'loaded'), None)
             loading = next((m.get('id') for m in models if m.get('state') == 'loading'), None)
@@ -1460,13 +1462,13 @@ def patch_widget_dns(source):
     return source
 
 
-WIDGET_BASALT = r"""    # The Basalt servers (Flash :8090, Inkling :8093) are the other GPU engines: llama-server's model list never
-    # shows them, so with no llama model loaded a loaded Inkling server (fresh /health read from ai_monitor) is the
+WIDGET_BASALT = r"""    # The Basalt servers (Flash Smart :8090, Inkling :8093) are the other GPU engines: llama-server's model list never
+    # shows them, so with no llama model loaded a loaded Basalt server (fresh /health read from ai_monitor) is the
     # PC's model. Engines are one-at-a-time.
     try:
         import ai_monitor as _aim
         _ais = _aim.snapshot()
-        for _ek in ('ink',):
+        for _ek in ('flash', 'ink'):
             _st = obj(_ais.get(_ek))
             if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:
                 pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)
@@ -1487,6 +1489,30 @@ def patch_widget_basalt(source):
     source = source.replace(anchor, WIDGET_BASALT + anchor) + '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source
+
+
+# The engine loop as patch_widget_basalt wrote it before Flash Smart (:8090) was collected: a live server carries this
+# text, and its HOMELAB_WIDGET_BASALT_V1 marker makes that patch return early, so editing WIDGET_BASALT alone would
+# never reach it. patch_widget_basalt_flash upgrades it in place.
+WIDGET_BASALT_INK_ONLY = "        for _ek in ('ink',):\n"
+WIDGET_BASALT_ENGINES = "        for _ek in ('flash', 'ink'):\n"
+
+
+def patch_widget_basalt_flash(source):
+    """Recognise a loaded Flash Smart (:8090) in /api/widget's PC state and model (spec flash-smart-dashboard, B2).
+    Idempotent in three ways, because deploy re-patches the live source: a file that already carries the new engine
+    tuple is only marked, a file with the old ('ink',) tuple is upgraded in place, and a file with no Basalt block at
+    all (patch_widget_basalt never ran on it) is left alone instead of raising."""
+    marker = '# HOMELAB_WIDGET_BASALT_FLASH_V1'
+    if marker in source:
+        return source
+    if WIDGET_BASALT_ENGINES not in source:
+        if WIDGET_BASALT_INK_ONLY not in source:
+            return source
+        source = source.replace(WIDGET_BASALT_INK_ONLY, WIDGET_BASALT_ENGINES, 1)
+    out = source + '\n' + marker + '\n'
+    compile(out, '<dashboard>', 'exec')
+    return out
 
 
 WIDGET_MORE = r"""    # Widget v2 (Android 1.10): storage, network and DNS, now playing and pending updates. Each block is null when its
@@ -1892,7 +1918,7 @@ def patch_audit_fixes(source):
     1) Thread-safe 16-entry _DASHBOARD_GZIP cache + skip double-gzipping font/woff2 and image/*;
     2) Guard malformed IPv6 Host headers ('Host: [abc') in _dashboard_host_ok;
     3) Reject malformed JSON on POST /api/action/pihole-toggle with 400 instead of defaulting to {};
-    4) Use cached recovery projection in /api/widget and recognize the loaded Inkling 2 Mini server ('ink').
+    4) Use cached recovery projection in /api/widget and recognize the loaded Basalt servers ('flash', 'ink').
 
     Anchor rule (fix 20 Nov 2026): each replacement only runs when its old anchor is there. A fix already in
     place is recognized by its own text or by a known newer form (for example the gzip rule now ships as
@@ -1978,12 +2004,15 @@ def patch_audit_fixes(source):
     )
     new_widget_basalt = (
         "        _ais = _aim.snapshot()\n"
-        "        for _ek in ('ink',):\n"
+        "        for _ek in ('flash', 'ink'):\n"
         "            _st = obj(_ais.get(_ek))\n"
         "            if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:\n"
         "                pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)\n"
         "                break\n"
     )
+    # The ink-only form is a completed fix: patch_widget_basalt_flash turns it into the flash+ink form earlier in the
+    # chain, and a source patched before that patch exists may still carry it. Neither is drift.
+    ink_only_widget_basalt = new_widget_basalt.replace(WIDGET_BASALT_ENGINES.strip() + '\n', WIDGET_BASALT_INK_ONLY)
     # (name, old anchor, new text, texts proving the fix is already in place, text proving the feature exists)
     audit_fixes = (
         ('gzip cache', old_gzip, new_gzip, (new_gzip, '_DASHBOARD_GZIP_LOCK'), '_DASHBOARD_GZIP = {}'),
@@ -1994,7 +2023,8 @@ def patch_audit_fixes(source):
          (new_pihole, 'req_data = None'), '/api/action/pihole-toggle'),
         ('widget cached recovery', old_widget_snap, new_widget_snap,
          (new_widget_snap, "sections='recovery'"), 'storage_monitor.snapshot('),
-        ('Basalt Inkling state', old_widget_basalt, new_widget_basalt, (new_widget_basalt,), '_aim.snapshot()'),
+        ('Basalt engine state', old_widget_basalt, new_widget_basalt,
+         (new_widget_basalt, ink_only_widget_basalt), '_aim.snapshot()'),
     )
     for name, old, new, already, feature in audit_fixes:
         if any(text in source for text in already):

@@ -183,5 +183,57 @@ class EngineMonitorTests(unittest.TestCase):
   self.assertEqual((other['gpu']['utilization_pct'], other['gpu']['temperature_c']), (70.0, 50.0))
 
 
+class FlashEngineTests(unittest.TestCase):
+ """The 'flash' source (Basalt :8090) in the Engine monitor and the awake signal
+ (SPEC-flash-smart-dashboard-20261130, B1). Fakes only: no request leaves this test."""
+ def monitor(self, latest, metrics_fail=True):
+  """Run one monitor_collect() over the given sources and return the payload."""
+  with patch.object(a, 'fetch', dead if metrics_fail else served), \
+       patch.object(a, 'basalt', return_value={'loaded': True, 'model': 'qwen3.8-flash-smart-basalt'}), \
+       patch.object(a, '_latest', latest), patch.object(a, '_live_until', 1000.0 + 30), \
+       patch.object(a, '_monitor', {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}), \
+       patch.object(a, '_pc_gpu', {'latest': None, 'history': [], 'error': None, 'last_try': 0}), \
+       patch.object(ai_history, 'recent', lambda **kw: []), patch.object(a, 'broker_queue', lambda: None):
+   a.monitor_collect(1000.0)
+   return a.monitor_snapshot()
+
+ def test_a_loaded_flash_is_the_engine_the_panel_describes(self):
+  """With :8090 holding the model and no /metrics answer, the panel used to say 'No engine loaded': only llama, the
+  KV router and Inkling were known sources. Now the Flash row is described, with its own host."""
+  latest = {'desktop': {'online': True, 'models': [{'state': 'unloaded'}]}, 'kv': {'online': False},
+            'ink': {'online': False},
+            'flash': {'online': True, 'loaded': True, 'model': 'qwen3.8-flash-smart-basalt',
+                      'context_tokens': 131072, 'is_active': True, 'is_recent': False, 'active_speed': 36.0}}
+  payload = self.monitor(latest)
+  self.assertEqual((payload['engine'], payload['host'], payload['model']),
+                   ('basalt', '192.168.0.12:8090', 'qwen3.8-flash-smart-basalt'))
+  self.assertEqual((payload['state'], payload['label']), ('generating', 'Generating'))
+  # the rule is unchanged: with no request recorded the bar still says 'No request recorded yet' (used None),
+  # for Inkling exactly as before
+  self.assertEqual(payload['context'], {'used': None, 'max': 131072, 'pct': None})
+  self.assertEqual(a.engine_context([], 131072), {'used': None, 'max': 131072, 'pct': None})
+  self.assertEqual(payload['speed']['decode'], 36.0)                          # the live rate the collector measured
+
+ def test_an_unloaded_flash_says_no_model(self):
+  latest = {'desktop': {'online': True, 'models': [{'state': 'unloaded'}]}, 'kv': {'online': False},
+            'ink': {'online': False},
+            'flash': {'online': True, 'loaded': False, 'model': 'qwen3.8-flash-smart-basalt'}}
+  payload = self.monitor(latest)
+  self.assertEqual(payload['engine'], None)          # nothing loaded anywhere: still 'No engine loaded'
+  self.assertEqual(payload['label'], 'No engine loaded')
+  # and described as an engine, its own state rule must say so rather than 'Idle'
+  payload = a.engine_monitor('basalt', latest['flash'], [], None)
+  self.assertEqual((payload['engine'], payload['host'], payload['state'], payload['label']),
+                   ('basalt', '192.168.0.12:8090', 'unloaded', 'No model'))
+
+ def test_a_stale_flash_is_not_reported_as_an_engine(self):
+  # online False (source not fresh): monitor_engine skips it, so the panel falls back to what really holds the GPU.
+  latest = {'desktop': {'online': True, 'models': [{'state': 'loaded', 'id': 'gemma-4-26b-a4b'}]},
+            'kv': {'online': False}, 'ink': {'online': False},
+            'flash': {'online': False, 'loaded': True, 'model': 'qwen3.8-flash-smart-basalt'}}
+  payload = self.monitor(latest)
+  self.assertEqual((payload['engine'], payload['host']), ('llama', '192.168.0.12:8080'))
+
+
 if __name__ == '__main__':
  unittest.main()

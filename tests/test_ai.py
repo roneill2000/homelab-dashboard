@@ -19,18 +19,18 @@ class AITests(unittest.TestCase):
  def test_duplicate_ids_are_not_counted_twice(self):
   self.assertEqual(len(a.models({'data':[{'id':'a'},{'id':'a'}]})),1)
  def test_failure_keeps_last_inventory_but_marks_unavailable(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={'version':'test'}),patch.object(a,'desktop',return_value={'models':[{'id':'a','state':'loaded'}]}):
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={'version':'test'}),patch.object(a,'desktop',return_value={'models':[{'id':'a','state':'loaded'}]}):
    a.collect(1000);self.assertTrue(a.snapshot()['desktop']['online'])
    with patch.object(a,'desktop',side_effect=TimeoutError):a.collect(1031)
    result=a.snapshot()['desktop'];self.assertFalse(result['online']);self.assertEqual(result['last_success_at'],1000);self.assertEqual(result['models'][0]['id'],'a')
    self.assertTrue(a.snapshot()['webui']['online'])
    a.collect(1062);self.assertTrue(a.snapshot()['desktop']['online']);self.assertIsNone(a.snapshot()['desktop']['error']);self.assertEqual(a.snapshot()['desktop']['last_success_at'],1062)
  def test_cold_start_while_pc_is_offline(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={'version':'test'}),patch.object(a,'desktop',side_effect=TimeoutError):
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={'version':'test'}),patch.object(a,'desktop',side_effect=TimeoutError):
    a.collect(1000)
    result=a.snapshot();self.assertTrue(result['webui']['online']);self.assertFalse(result['desktop']['online']);self.assertNotIn('models',result['desktop']);self.assertNotIn('last_success_at',result['desktop'])
  def test_poll_is_cached_and_snapshot_cannot_mutate_state(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={}) as web,patch.object(a,'desktop',return_value={'models':[{'id':'a'}]}) as desk:
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':True}),patch.object(a,'webui',return_value={}) as web,patch.object(a,'desktop',return_value={'models':[{'id':'a'}]}) as desk:
    a.collect(1000,min_interval=30);a.collect(1010,min_interval=30);self.assertEqual(desk.call_count,1)
    result=a.snapshot();result['desktop']['models'][0]['id']='changed'
    self.assertEqual(a.snapshot()['desktop']['models'][0]['id'],'a')
@@ -43,8 +43,64 @@ class AITests(unittest.TestCase):
   with patch.object(a,'fetch',return_value={'status':'ok'}):
    with self.assertRaises(ValueError):a.basalt()
  def test_basalt_offline_does_not_affect_desktop(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}),patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'ink',side_effect=TimeoutError):
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}),patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',side_effect=TimeoutError):
    a.collect(1000);r=a.snapshot();self.assertFalse(r['ink']['online']);self.assertTrue(r['desktop']['online'])
+
+class FlashTests(unittest.TestCase):
+ # 30 Nov 2026: Flash Smart runs on Basalt (:8090) and is polled like the Inkling server
+ # (SPEC-flash-smart-dashboard-20261130, B1). Every read below is a fake.
+ def test_flash_polls_basalt_health_on_8090(self):
+  seen=[]
+  def fetch(url,token=None,timeout=None):
+   seen.append(url)
+   return {'status':'ok','max_context':131072,'model':'qwen3.8-flash-smart-basalt','images':False,'loaded':True,'service':'basalt'}
+  with patch.object(a,'fetch',side_effect=fetch):
+   r=a.flash()
+  self.assertEqual(seen,['http://192.168.0.12:8090/health'])
+  self.assertEqual(r,dict(model='qwen3.8-flash-smart-basalt',loaded=True,context_tokens=131072,images=False))
+  self.assertEqual(a.FLASH_PORT,8090)
+ def test_collect_polls_flash_so_a_loaded_flash_is_visible(self):
+  # Before B1 the collector never read :8090, so a loaded Flash was invisible in the model list, the widget and the
+  # awake signal. It is now its own source, online and parsed, while a source that is down stays down.
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
+       patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'kv',side_effect=TimeoutError), \
+       patch.object(a,'ink',side_effect=TimeoutError), \
+       patch.object(a,'flash',return_value={'model':'qwen3.8-flash-smart-basalt','loaded':True,'context_tokens':131072}):
+   a.collect(1000)
+   r=a.snapshot()
+  self.assertEqual((r['flash']['online'],r['flash']['loaded'],r['flash']['model'],r['flash']['last_success_at']),
+                   (True,True,'qwen3.8-flash-smart-basalt',1000))
+  self.assertIs(r['ink']['online'],False);self.assertIs(r['kv']['online'],False)
+ def test_flash_failure_keeps_the_last_reading(self):
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
+       patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'kv',side_effect=TimeoutError), \
+       patch.object(a,'ink',side_effect=TimeoutError), \
+       patch.object(a,'flash',return_value={'model':'qwen3.8-flash-smart-basalt','loaded':True}):
+   a.collect(1000)
+   with patch.object(a,'_last_poll',0),patch.object(a,'flash',side_effect=TimeoutError):a.collect(1031)
+   r=a.snapshot()['flash']
+  self.assertFalse(r['online']);self.assertEqual(r['last_success_at'],1000);self.assertEqual(r['model'],'qwen3.8-flash-smart-basalt')
+  self.assertEqual(r['error'],'Source unavailable')
+ def test_loaded_flash_speed_goes_to_desktop(self):
+  result={'desktop':{'online':True,'is_active':False},
+          'flash':{'online':True,'loaded':True,'model':'qwen3.8-flash-smart-basalt'}}
+  with patch.object(a,'_live_until',10**12),patch.object(a,'basalt_live',side_effect=lambda port,now:(36.0,False) if port==8090 else None):
+   a.apply_basalt_speed(result,1000)
+  d=result['desktop']
+  self.assertEqual((d['active_engine'],d['active_speed'],d['active_model']),('basalt',36.0,'qwen3.8-flash-smart-basalt'))
+ def test_flash_alone_is_enough_to_call_the_pc_awake(self):
+  # The awake signal: llama-server asleep and no Inkling must not hide a loaded Flash (B1).
+  latest={'desktop':{'online':False},'kv':{'online':False},'ink':{'online':False},
+          'flash':{'online':True,'last_success_at':1500}}
+  with patch.object(a,'_latest',latest),patch.object(a,'_pc_gpu',{'latest':None,'history':[],'error':None,'last_try':0}):
+   self.assertEqual(a.pc_awake_detail(1510),(True,'flash',1500))
+   self.assertTrue(a.pc_awake(1510))
+  with patch.object(a,'_latest',{**latest,'flash':{'online':False}}),patch.object(a,'_pc_gpu',{'latest':None,'history':[],'error':None,'last_try':0}):
+   self.assertEqual(a.pc_awake_detail(1510),(False,None,None))
+ def test_flash_is_a_monitor_engine(self):
+  self.assertIn(('basalt','flash'),a.MONITOR_ENGINES)
+  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','flash','ink'])
+
 
 if __name__=='__main__':unittest.main()
 
@@ -168,14 +224,14 @@ class KvTests(unittest.TestCase):
   self.assertEqual(r3['watchdog']['action'],'unloaded')
  def test_collect_reports_kv_key_independently_of_desktop(self):
   with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={'version':'test'}), \
-       patch.object(a,'desktop',return_value={'models':[],'online':True}),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
+       patch.object(a,'desktop',return_value={'models':[],'online':True}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
        patch.object(a,'kv',return_value={'models':[{'id':'qwen3.8-27b','state':'loaded'}],'active_speed':31.5,'is_active':True,'is_recent':False,'active_model':'qwen3.8-27b','live':True,'watchdog':None}):
    a.collect(1000)
    snap=a.snapshot()
   self.assertTrue(snap['kv']['online']);self.assertEqual(snap['kv']['active_model'],'qwen3.8-27b');self.assertEqual(snap['kv']['active_speed'],31.5)
   self.assertTrue(snap['desktop']['online']);self.assertEqual(snap['desktop']['models'],[])
   with patch.object(a,'_latest',snap),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
-       patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
+       patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
        patch.object(a,'kv',side_effect=TimeoutError):
    a.collect(1031)
    snap2=a.snapshot()
