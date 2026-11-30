@@ -367,14 +367,15 @@ class UnifiedPortTests(unittest.TestCase):
         self.assertEqual(g.route('flash-next-coder-14b', NAMES), 'basalt')
 
     def test_basalt_request_switches_to_basalt(self):
+        # NAMES['basalt'] is the retired IQ3 name; the switch is asked for the Flash id Basalt actually serves.
         with patch.object(g, 'ensure') as ensure:
             self.assertEqual(self.post(NAMES['basalt'])[0], 200)
-        ensure.assert_called_once_with('basalt', hold=True, model='qwen3.8-flash-basalt')
+        ensure.assert_called_once_with('basalt', hold=True, model=g.FLASH_MODEL)
 
     def test_basalt_request_switches_to_basalt_without_the_llama_token(self):
         with patch.object(g, 'ensure') as ensure:
             self.assertEqual(self.post(NAMES['basalt'])[0], 200)
-        ensure.assert_called_once_with('basalt', hold=True, model='qwen3.8-flash-basalt')
+        ensure.assert_called_once_with('basalt', hold=True, model=g.FLASH_MODEL)
         self.assertIsNone(FakePC.seen[0][2])
 
     def test_llama_request_gets_the_brokers_token_not_the_clients(self):
@@ -478,7 +479,7 @@ class UnifiedPortTests(unittest.TestCase):
             c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
             c.request('GET', '/v1/models')
             ids = [m['id'] for m in json.loads(c.getresponse().read())['data']]
-        self.assertEqual(ids, ['qwen3.8-27b', 'gemma-4-26b-a4b', *g.FLASH_MODELS, NAMES['inkbasalt']])
+        self.assertEqual(ids, ['qwen3.8-27b', 'gemma-4-26b-a4b', g.FLASH_MODEL, NAMES['inkbasalt']])
 
     def test_models_merges_kvllama_dedupes_drops_long_and_survives_8092_down(self):
         def fake_fetch(url, token=None):
@@ -489,7 +490,7 @@ class UnifiedPortTests(unittest.TestCase):
                              {'id': 'gemma-4-26b-a4b', 'status': {'value': 'unloaded'}}]}
         with patch.object(g.ai_monitor, 'fetch', side_effect=fake_fetch):
             data = g.all_models()['data']
-        self.assertEqual([m['id'] for m in data], ['qwen3.8-27b', 'gemma-4-26b-a4b', *g.FLASH_MODELS, NAMES['inkbasalt']])
+        self.assertEqual([m['id'] for m in data], ['qwen3.8-27b', 'gemma-4-26b-a4b', g.FLASH_MODEL, NAMES['inkbasalt']])
         self.assertEqual(data[0]['status'], {'value': 'loaded'})  # kvllama wins on duplicate id
 
         def fake_fetch_kv_down(url, token=None):
@@ -498,7 +499,82 @@ class UnifiedPortTests(unittest.TestCase):
             return {'data': [{'id': 'gemma-4-26b-a4b'}, {'id': 'qwen3.8-27b-long'}]}
         with patch.object(g.ai_monitor, 'fetch', side_effect=fake_fetch_kv_down):
             ids = [m['id'] for m in g.all_models()['data']]
-        self.assertEqual(ids, ['gemma-4-26b-a4b', *g.FLASH_MODELS, NAMES['inkbasalt']])
+        self.assertEqual(ids, ['gemma-4-26b-a4b', g.FLASH_MODEL, NAMES['inkbasalt']])
+
+    # ---- Part A (SPEC-flash-smart-dashboard-20261130): Flash Smart is the only Flash model on :8090 ----
+
+    def post_raw(self, payload):
+        """POST bytes as they are, so a byte-for-byte test sees the broker's own output."""
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        c.request('POST', '/v1/chat/completions', body=payload, headers={'Content-Type': 'application/json'})
+        r = c.getresponse()
+        return r.status, r.read()
+
+    def test_a1_models_lists_flash_smart_and_never_the_retired_iq3_id(self):
+        # NAMES['basalt'] is what :8090 /health reports: the retired IQ3 name, which stays in the Basalt config until
+        # Claude removes it. The list must name Flash Smart, once, and never that name.
+        with patch.object(g.ai_monitor, 'fetch', return_value={'data': []}):
+            ids = [m['id'] for m in g.all_models()['data']]
+        self.assertIn(g.FLASH_MODEL, ids)
+        self.assertNotIn(g.FLASH_MODEL_RETIRED, ids)
+        self.assertEqual(ids.count(g.FLASH_MODEL), 1)
+        self.assertEqual([m['owned_by'] for m in g.all_models()['data'] if m['id'] == g.FLASH_MODEL], ['basalt'])
+
+    def test_a1_models_lists_one_flash_smart_row_when_health_already_reports_it(self):
+        names = {'basalt': g.FLASH_MODEL, 'inkbasalt': NAMES['inkbasalt']}
+        with patch.object(g, 'basalt_names', return_value=names), \
+             patch.object(g.ai_monitor, 'fetch', return_value={'data': []}):
+            ids = [m['id'] for m in g.all_models()['data']]
+        self.assertEqual(ids.count(g.FLASH_MODEL), 1)
+        self.assertNotIn(g.FLASH_MODEL_RETIRED, ids)
+
+    def test_a2_every_basalt_name_is_rewritten_to_flash_smart(self):
+        # The retired id, any flash-next name, any other basalt name: Basalt answers 404 to a name it does not serve.
+        for model in ('qwen3.8-flash-basalt', 'flash-next-8b', 'flash-next-coder-14b', 'some-basalt-build',
+                      g.FLASH_MODEL):
+            with patch.object(g, 'ensure'):
+                status, _ = self.post_raw(json.dumps({'model': model, 'messages': []}).encode())
+            self.assertEqual(status, 200, model)
+            self.assertEqual(json.loads(FakePC.seen[-1][3])['model'], g.FLASH_MODEL, model)
+
+    def test_a2_flash_smart_body_passes_byte_for_byte(self):
+        raw = b'{"messages":[],"model":"qwen3.8-flash-smart-basalt","temperature":0.7}'
+        self.assertIs(g.rewrite_flash_model(raw), raw)      # same bytes, not a re-dump
+        with patch.object(g, 'ensure'):
+            self.assertEqual(self.post_raw(raw)[0], 200)
+        self.assertEqual(FakePC.seen[-1][3], raw)           # ...and unchanged on the wire to the PC
+
+    def test_a2_rewrite_changes_only_the_model_name(self):
+        sent = json.loads(g.rewrite_flash_model(b'{"model":"qwen3.8-flash-basalt","messages":[{"role":"user",'
+                                                b'"content":"hi"}],"reasoning_effort":"medium","stream":true,'
+                                                b'"max_tokens":64}'))
+        self.assertEqual(sent, {'model': g.FLASH_MODEL, 'messages': [{'role': 'user', 'content': 'hi'}],
+                                'reasoning_effort': 'medium', 'stream': True, 'max_tokens': 64})
+        self.assertEqual(g.rewrite_flash_model(b'not json'), b'not json')      # a body that is not JSON goes as it came
+        self.assertEqual(g.rewrite_flash_model(b''), b'')
+        self.assertEqual(g.rewrite_flash_model(b'{"messages":[]}'), b'{"messages":[]}')  # no model: nothing to name
+
+    def test_a2_rewrite_lands_before_the_history_row_and_the_switch(self):
+        rows = []
+        with patch.object(g, 'ensure', side_effect=RuntimeError('no swap')), \
+             patch.object(g, 'remember', side_effect=lambda r: rows.append(r)):
+            status, _ = self.post_raw(json.dumps({'model': 'qwen3.8-flash-basalt', 'messages': []}).encode())
+        self.assertEqual(status, 503)
+        self.assertEqual([(r['model'], r['engine']) for r in rows], [(g.FLASH_MODEL, 'basalt')])
+        self.assertEqual(FakePC.seen, [])   # the swap failed, so the PC saw nothing: the row alone proves the new name
+
+    def test_a3_names_routed_to_other_engines_keep_their_model(self):
+        for model in ('qwen3.8-27b', 'qwen3.8-27b-heretic', 'gemma-4-26b-a4b', 'inkling-2-mini'):
+            with patch.object(g, 'ensure'):
+                self.assertEqual(self.post_raw(json.dumps({'model': model}).encode())[0], 200, model)
+            self.assertEqual(json.loads(FakePC.seen[-1][3])['model'], model, model)
+
+    def test_a3_a_cold_basalt_start_loads_flash_smart_by_name(self):
+        # ensure() hands row['model'] to _switch(), which names it on /v1/load, so the rewritten name is what a cold
+        # start loads (run_ensure in EnsureTests checks the /v1/load call itself).
+        with patch.object(g, 'ensure', return_value=None) as ensure:
+            self.assertEqual(self.post('qwen3.8-flash-basalt')[0], 200)
+        self.assertEqual(ensure.call_args.kwargs['model'], g.FLASH_MODEL)
 
     def test_llama_model_status_passes_through_for_the_approver(self):
         listed = {'data': [{'id': 'qwen3.8-27b', 'status': {'value': 'loaded'}}]}

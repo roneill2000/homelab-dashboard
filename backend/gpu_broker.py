@@ -35,10 +35,12 @@ PORTS = {8080: 'llama', 8092: 'kvllama'}
 # 'inkbasalt' (25 Nov 2026, Ryan): Inkling 2 Mini on Basalt 0.5.7 (:8093, task Basalt-Inkling, 128k fp8 KV, lazy);
 # replaced NInfer-all ('inkllama', llama.cpp-API router on the same port). /mnt/share/ai/basalt-inkling-20261125/.
 BASALT = {'basalt': 8090, 'inkbasalt': 8093}
-# :8090 serves two models since 30 Nov 2026 (Ryan): Flash and Flash Smart (UD-IQ4_XS, slower but closer to the full
-# model). Basalt's own router keeps one loaded and swaps by the request's `model`; a cold start must name the model
-# (/v1/load), because a bare /load takes the last one used and the request would then swap again.
-FLASH_MODELS = ('qwen3.8-flash-basalt', 'qwen3.8-flash-smart-basalt')
+# :8090 serves Flash Smart (UD-IQ4_XS, Basalt 0.5.7) only, since Ryan retired IQ3 Flash on 30 Nov 2026. Basalt answers
+# 404 to a name it does not serve, so every basalt-routed request is rewritten to this id (rewrite_flash_model) and it
+# is the only name /v1/models lists for :8090. A cold start names it on /v1/load, because a bare /load takes the last
+# model used. The retired id stays named here: old history rows carry it, and Claude removes it from the Basalt config.
+FLASH_MODEL = 'qwen3.8-flash-smart-basalt'
+FLASH_MODEL_RETIRED = 'qwen3.8-flash-basalt'   # IQ3 Flash, retired 30 Nov 2026: never served, never listed
 # The llama.cpp-API routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
 LLAMA = {'llama': 8080, 'kvllama': 8092}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
@@ -582,7 +584,8 @@ def _switch(engine, model=None):
             raise GamePaused()
         log(f'{engine} request: loading it')
         did.append('load-' + engine)
-        if engine == 'basalt' and model in FLASH_MODELS:
+        if engine == 'basalt' and model == FLASH_MODEL:
+            # Cold start: name the model, because a bare /load takes the last one this server used.
             ai_monitor.basalt_post('/v1/load', port=BASALT[engine], body={'model': model})
         else:
             ai_monitor.basalt_post('/load', port=BASALT[engine])
@@ -712,6 +715,22 @@ def basalt_body(body):
     return json.dumps(data).encode() if changed else body
 
 
+def rewrite_flash_model(body):
+    """Rewrite a basalt-routed body's `model` to FLASH_MODEL (Flash Smart): Basalt answers 404 to a name it does not
+    serve, so the retired IQ3 id, any 'flash-next' name and any other name routed to :8090 must go before the request
+    gets there. Only `model` changes; a body already naming Flash Smart is returned byte for byte."""
+    if not body:
+        return body
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body
+    if isinstance(data, dict) and isinstance(data.get('model'), str) and data['model'] != FLASH_MODEL:
+        data['model'] = FLASH_MODEL
+        return json.dumps(data).encode()
+    return body
+
+
 def rewrite_kv_model(body):
     """Rewrite legacy 'qwen3.8-27b-long' to 'qwen3.8-27b' for kvllama (:8092 only serves 'qwen3.8-27b')."""
     if not body:
@@ -836,9 +855,11 @@ def all_models():
             seen.add(m['id'])
             data.append(m)
     for engine, name in basalt_names().items():
-        # /health names only the loaded (or first) model, so :8090's pair is always listed together.
-        for name in FLASH_MODELS if name in FLASH_MODELS else (name,):
-            if name and name not in seen:
+        # /health names only the loaded (or first) model, and it can still report the retired IQ3 id until the Basalt
+        # config changes. :8090 therefore always lists the Flash id it serves now, and never the retired one.
+        if engine == 'basalt' and name:
+            name = FLASH_MODEL
+        if name and name not in seen:
                 seen.add(name)
                 data.append({'id': name, 'object': 'model', 'owned_by': engine, 'created': 0})
     return {'object': 'list', 'data': data}
@@ -947,6 +968,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                       'so this turn was stopped. Send a new message to go on.')
             if run >= LOOP_NUDGE_AT:
                 log(f'loop guard: {ai_history.model_of(body)} repeated one tool step {run} times; note added')
+        # Basalt only serves one Flash name: rewrite before the history row is made and before any engine swap, so
+        # the row and the /v1/load both name the model that actually runs (spec flash-smart-dashboard, A2).
+        if generate and engine == 'basalt':
+            body = rewrite_flash_model(body)
         if generate and engine == 'kvllama':
             body = rewrite_kv_model(body)
         # Inkling (Basalt) takes every effort level natively (none/minimal/low/medium/high/xhigh/max) and still thinks
