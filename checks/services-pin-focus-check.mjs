@@ -12,14 +12,22 @@ for(const [name,vp,extra] of [['desktop',{width:1440,height:900},{}],['phone',{w
   const p=await b.newPage({viewport:vp,...extra});
   await p.goto(base+'#/services',{waitUntil:'domcontentloaded'});
   await p.waitForTimeout(3500);
-  // Make the repro deterministic: filter the directory down to one service (the last card's own name), so that
-  // card is the only member of its group - the exact B6 situation (FileBrowser / Pi Pocket in the audit).
-  const name=await p.evaluate(()=>{const all=document.querySelectorAll('.service-groups .service-card');return all.length?all[all.length-1].querySelector('h3')?.textContent?.trim():null});
-  if(!name)throw new Error('no service card found');
-  await p.fill('.inline-search input',name);
-  await p.waitForTimeout(400);
-  const ok1=await p.evaluate(()=>{const c=document.querySelector('.service-groups .service-card');const b=c?.querySelector('.pin-button');if(!b||c.closest('.service-list')?.querySelectorAll('.service-card').length!==1)throw new Error('filter repro failed');b.focus();return true});
-  if(!ok1)throw new Error('could not set up singleton repro');
+  // Make the repro deterministic: filter the directory down to one service, so that card is the only member of its
+  // group - the exact B6 situation (FileBrowser / Pi Pocket in the audit). The name must come from the h3's own text
+  // nodes: a service that is down carries its icon and status badge inside the same h3 ("MinecraftUnreachable"), and
+  // searching for that string matches nothing (30 Nov 2026: a deliberately stopped Minecraft broke this setup). Cards
+  // are tried from the end until one isolates cleanly, so the repro does not depend on the live states.
+  const cards=await p.evaluate(()=>[...document.querySelectorAll('.service-groups .service-card')].map(c=>({
+    name:[...(c.querySelector('h3')?.childNodes||[])].filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim()})).filter(c=>c.name));
+  if(!cards.length)throw new Error('no service card found');
+  let name=null,ok1=false;
+  for(const cand of [...cards].reverse()){
+    await p.fill('.inline-search input',cand.name);
+    await p.waitForTimeout(400);
+    ok1=await p.evaluate(()=>{const c=document.querySelector('.service-groups .service-card');const b=c?.querySelector('.pin-button');if(!b||c.closest('.service-list')?.querySelectorAll('.service-card').length!==1)return false;b.focus();return true});
+    if(ok1){name=cand.name;break}
+  }
+  if(!ok1)throw new Error(`filter repro failed: none of ${cards.length} cards isolated with the search box`);
   const probes=['pin singleton','unpin from Pinned'];
   for(const label of probes){
    const info=await p.evaluate(()=>{
