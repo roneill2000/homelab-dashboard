@@ -318,7 +318,7 @@ class BasaltAlertTests(unittest.TestCase):
         self.assertFalse(self.check(basalt_ok=lambda: True)['basalt-down'][0])
 
     def test_down_once_is_no_alert_down_twice_is_the_alert(self):
-        cur = {'basalt-down': (True, 'Basalt Flash is not running', 'd', 3)}
+        cur = {'basalt-down': (True, 'Flash Smart is not running', 'd', 3)}
         s1, st = a.transitions({}, cur); self.assertEqual(s1, [])
         s2, st = a.transitions(st, cur); self.assertEqual([x[1] for x in s2], ['down'])
         self.assertEqual(a.transitions(st, cur)[0], [])

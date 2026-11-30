@@ -47,6 +47,8 @@ class BasaltWeekTests(unittest.TestCase):
             row('qwen3.8-flash-basalt', ts=64800, ok=0, status=502),
             row('qwen3.8-flash-basalt', ts=61200, gen_n=8190),                      # at the cap
             row('qwen3.8-flash-basalt', ts=57600, gen_n=8189),                      # one below: not at the cap
+            # Flash Smart, the model that replaced IQ3 on 30 Nov 2026 (spec 2, part D)
+            row('qwen3.8-flash-smart-basalt', ts=86000, gen_tps=36.0, prompt_tps=370.0),
             # Qwen 27B: the same model under two engines both count; one old row falls outside the window
             row('qwen3.8-27b', ts=46800, gen_tps=50.0, prompt_tps=120.0),
             row('qwen3.8-27b', ts=43200, gen_tps=45.0, prompt_tps=240.0),
@@ -66,6 +68,11 @@ class BasaltWeekTests(unittest.TestCase):
             b27 = week['qwen3.8-27b']
             self.assertEqual(b27['requests'], 2, 'both engines of qwen3.8-27b count; the 9-day-old row does not')
             self.assertEqual(b27['decode_med'], 47.5)
+            smart = week['qwen3.8-flash-smart-basalt']   # the current Flash model gets its own line
+            self.assertEqual((smart['requests'], smart['decode_med']), (1, 36.0))
+            labels = {r['model']: r['label'] for r in b.summarize(db, days=7, now=NOW)}
+            self.assertEqual(labels['qwen3.8-flash-smart-basalt'], 'Flash Smart')
+            self.assertIn('retired', labels['qwen3.8-flash-basalt'], 'the old id stays, labelled retired')
             db.close()
 
     def test_empty_model_is_all_dashes_and_no_errors(self):

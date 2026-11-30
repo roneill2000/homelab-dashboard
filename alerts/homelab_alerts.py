@@ -608,18 +608,19 @@ def ai_engine_checks(awake=pc_awake, llama_ok=None, game=paused_for_game, kv_ok=
         if playing is not None:
             out['kvllama-down'] = (not playing, 'The 27B model server is not running',
                                    'The gaming PC is awake, no game is running, and the KV-streaming llama-server (:8092: 27B, Heretic, Cold Fusion) does not answer. On the PC: Start-Service llm-router-kv.', 3)
-    # Basalt Flash (:8090, the trial engine, 20 Nov 2026). Game-watch unloads it during games, like llama-server, so a game
-    # is a pause, not a failure. Only expected while the Basalt-Flash task exists or :8090 answered on an earlier check.
+    # Flash Smart (:8090, the only Flash model since 30 Nov 2026; the IQ3 build it replaced is retired). Game-watch
+    # unloads it during games, like llama-server, so a game is a pause, not a failure. Only expected while the
+    # Basalt-Flash task exists (the task keeps its name) or :8090 answered on an earlier check.
     up = basalt_ok() if basalt_ok else http_ok(f'http://{PC}:8090/health')
     if up:
-        out['basalt-down'] = (False, 'Basalt Flash is not running', '', 3)
+        out['basalt-down'] = (False, 'Flash Smart is not running', '', 3)
     else:
         task = basalt_task() if basalt_task else basalt_task_exists()
         if task is True or basalt_seen_up:  # task exists, or :8090 answered on an earlier check
             playing = game()
             if playing is not None:
-                out['basalt-down'] = (not playing, 'Basalt Flash is not running',
-                                      'The gaming PC is awake, no game is running, and Basalt Flash (:8090) does not answer. On the PC: Start-ScheduledTask Basalt-Flash.', 3)
+                out['basalt-down'] = (not playing, 'Flash Smart is not running',
+                                      'The gaming PC is awake, no game is running, and Flash Smart (:8090) does not answer. On the PC: Start-ScheduledTask Basalt-Flash.', 3)
     return out
 
 

@@ -21,7 +21,8 @@ import ai_history  # the database path (DB), the column list (COLS) and median()
 
 # Model alias -> label, exactly as the clients name them in the request body. qwen3.8-27b runs under two
 # engines (kvllama and llama); both rows count.
-MODELS = (('qwen3.8-flash-basalt', 'Basalt Flash'),
+MODELS = (('qwen3.8-flash-smart-basalt', 'Flash Smart'),
+          ('qwen3.8-flash-basalt', 'Flash IQ3 (retired 30 Nov 2026)'),
           ('qwen3.8-27b', 'Qwen 27B'))
 CAP_N = 8190  # output tokens at the 8192 cap (gen_n = predicted_n from the engine's timings/usage)
 
