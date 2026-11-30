@@ -19,7 +19,7 @@ async function makePage({ pcOnline }) {
     try {
       const res = await r.fetch(); const j = await res.json();
       const pc = { online: pcOnline, last_success_at: now };
-      j.ai = { ...(j.ai || {}), pc, desktop: { online: pcOnline, last_success_at: now, error: null }, kv: { online: pcOnline, last_success_at: now, error: null }, ink: { online: pcOnline, last_success_at: now, error: null } };
+      j.ai = { ...(j.ai || {}), pc, desktop: { online: pcOnline, last_success_at: now, error: null }, kv: { online: pcOnline, last_success_at: now, error: null }, ink: { online: pcOnline, last_success_at: now, error: null }, flash: { online: pcOnline, last_success_at: now, error: null } };
       return r.fulfill({ response: res, json: j });
     } catch { return r.continue(); }
   });

@@ -74,6 +74,22 @@ class AiHistoryTests(unittest.TestCase):
             h.record(dict(ts=later, engine='llama', ok=1), connect, later)  # retention prunes the old rows
             self.assertEqual(connect().execute('SELECT COUNT(*) FROM ai_requests').fetchone()[0], 1)
 
+    def test_engine_models_lists_every_served_id(self):
+        # Spec 2 (part C2): one engine (basalt) serves two models, so the 7-day summary keeps every id it served.
+        # The page tells a row apart by id, and the week card uses the list for its "includes Flash IQ3" note.
+        with tempfile.TemporaryDirectory() as folder:
+            connect = lambda: sqlite3.connect(Path(folder) / 'm.db')
+            h.initialize(connect)
+            now = 1_800_000_000
+            for ts, model in ((now - 60, 'qwen3.8-flash-smart-basalt'), (now - 30, 'qwen3.8-flash-basalt'),
+                              (now - 20, 'qwen3.8-flash-smart-basalt')):
+                h.record(dict(ts=ts, engine='basalt', model=model, ok=1, status=200, prompt_n=900, prompt_tps=300.0,
+                               gen_n=200, gen_tps=36.0), connect, now)
+            h.record(dict(ts=now - 10, engine='basalt', ok=1, status=502), connect, now)  # a row with no model
+            st = h.snapshot(connect, now)['engines']['basalt']
+            self.assertEqual(sorted(st['models']), ['qwen3.8-flash-basalt', 'qwen3.8-flash-smart-basalt'])
+            self.assertNotIn('', st['models'])
+
     def test_snapshot_trims_daily_history_since_and_item_fields(self):
         # Spec 1, Part D: the page shows neither the daily series nor history_since, and each request row
         # carries only the fields AiHistoryPanel renders. The DB keeps every column; only the payload shrinks.

@@ -70,6 +70,7 @@ try{
    d.ai={...(d.ai||{}),
     desktop:{online:false,last_attempt_at:now,error:'llm-router down',models:[]},
     ink:{...ok,loaded:false,model:'inkling-2-mini'},
+    flash:{...ok,loaded:true,model:'qwen3.8-flash-smart-basalt',context_tokens:131072},
     webui:{...ok}};
    await r.fulfill({response:res,json:d})});
   const p=await open(1440,900,'#/ai',setup);

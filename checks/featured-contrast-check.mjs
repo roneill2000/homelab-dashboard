@@ -10,6 +10,7 @@ async function storageMock(route){
   ai:{manual_paused:false,game_paused:false,webui:{version:'0.13.3',online:true,last_success_at:now},
    desktop:{online:true,last_success_at:now,models:[{id:'qwen3.8-27b',state:'loaded',context_tokens:262144}]},
    kv:{online:false,last_success_at:now,error:'mock'},ink:{online:true,last_success_at:now,loaded:true,model:'inkling-2-mini',context_tokens:65536},
+   flash:{online:true,last_success_at:now,loaded:true,model:'qwen3.8-flash-smart-basalt',context_tokens:131072},
    pc:{online:true,via:'mock',observed_at:now}},
   network:{dns:{enabled:true,ads_percentage:2.2,blocked_queries:42,total_queries:1900}},
   gpu:null,pc_gpu:null,activity:{recovery:{ok:true,age_hours:2}},energy:null,ai_history:[],disks:[]};

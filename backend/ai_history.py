@@ -146,7 +146,9 @@ def snapshot(connect=connect, now=None):
         ok = [r for r in rs if r['ok']]
         swaps = [r['swap_s'] for r in rs if r['swap']]
         drafts = [r for r in ok if r['draft_n']]
-        engines[e] = dict(requests=len(rs), failed=len(rs) - len(ok), gen_tps=median(r['gen_tps'] for r in ok),
+        # `models` is the distinct model ids behind the engine this week. The basalt engine served the retired
+        # IQ3 id before 30 Nov 2026 and Flash Smart after it, and the card has to say which it mixed (spec C3).
+        engines[e] = dict(requests=len(rs), failed=len(rs) - len(ok), models=sorted({r['model'] for r in rs if r['model']}), gen_tps=median(r['gen_tps'] for r in ok),
                           prompt_tps=median(r['prompt_tps'] for r in ok if (r['prompt_n'] or 0) >= MIN_PROMPT),
                           ttfb_s=median(r['ttfb_s'] for r in ok), swaps=len(swaps), swap_s=median(swaps),
                           draft_pct=round(100 * sum(r['draft_ok'] or 0 for r in drafts) / sum(r['draft_n'] for r in drafts), 1) if drafts else None)

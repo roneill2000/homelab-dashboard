@@ -17,7 +17,7 @@ function useStored(key,initial){const [v,set]=useState(()=>{try{return JSON.pars
 const catalog=catalogRows.map(([id,name,desc,url,group,icon,accent,ipOverride])=>({id,name,desc,url,group,icon,accent,color:`var(--md-custom-${accent})`,ip:ipOverride||(url?new URL(url).host:null)}));
 function sourceFresh(s){return s?.online===true&&(!('last_success_at' in s)||(valid(s.last_success_at)&&Date.now()/1000-s.last_success_at<45))&&!s.error}
 // One honest answer to "is the PC on": the device-level signal wins when it says the PC is up (GPU-exporter only), any fresh engine also counts, so a stale pc flag never hides an reachable PC.
-function pcOnlineOf(ai){const fresh=k=>sourceFresh(ai?.[k]);const anyEngine=fresh('desktop')||fresh('kv')||fresh('ink');return(ai?.pc?.online===true)||anyEngine}
+function pcOnlineOf(ai){const fresh=k=>sourceFresh(ai?.[k]);const anyEngine=fresh('desktop')||fresh('kv')||fresh('ink')||fresh('flash');return(ai?.pc?.online===true)||anyEngine}
 // Speedtest Tracker returns local time (APP_TIMEZONE America/New_York) as 'YYYY-MM-DD HH:MM:SS', parsed as browser-local. Older than 12 h gets flagged.
 function testedLabel(value){if(!value)return '';const t=Date.parse(String(value).replace(' ','T'));if(!Number.isFinite(t))return '';const h=(Date.now()-t)/3600000;const when=h<1?`${Math.max(1,Math.round(h*60))} min ago`:h<48?`${Math.round(h)} h ago`:`${Math.round(h/24)} days ago`;return ` · tested ${when}${h>12?' (old)':''}`}
 // Services on the gaming PC: when the PC itself is off or asleep they read 'PC asleep', not down.
@@ -255,9 +255,14 @@ const gpuLabels={compute_pct:'Compute',render_pct:'Render',video_pct:'Video',cop
 const gpuColors=['var(--md-chart-1)','var(--md-chart-3)','var(--md-chart-5)','var(--md-chart-4)','var(--md-chart-2)'];
 // Web search from the service search view: the homelab SearXNG behind Caddy (LXC 102 :8888, 8 Nov 2026).
 const webSearchUrl=q=>`https://search.lan/search?q=${encodeURIComponent(q.trim())}`;
+// Flash Smart (:8090) replaced IQ3 Flash (qwen3.8-flash-basalt) on 30 Nov 2026; the broker answers any Flash
+// name with the one id it loads, and history keeps the old id. FLASH_IDS also keeps Flash out of the
+// llama-server offline fallback list, which is built from modelProfiles (spec flash-smart-dashboard C2).
+const FLASH_SMART='qwen3.8-flash-smart-basalt',FLASH_IQ3='qwen3.8-flash-basalt',FLASH_IDS=[FLASH_SMART,FLASH_IQ3];
 const modelProfiles={
  'gemma-4-26b-a4b':{role:'Chat · reads images',speed:215}, // 7 Nov 2026: QAT UD-Q4_K_XL, 1 slot: 210-222 tok/s short answers (was Q3_K_XL 168.3, 22 Oct)
  'qwen3.8-27b':{role:'Coding · pi default, 256k + MTP',speed:80}, // 18 Nov 2026: Unsloth UD3.1 IQ4_XS on the KV-streaming llama.cpp fork (:8092), 262,144 ctx q8/q4 + MTP3: short ~80 tok/s, 124k prompt read ~930 / write ~47 tok/s, 250k write ~20 (was UD-Q3_K_XL 64k on :8080; the 100k Long entry is gone)
+ 'qwen3.8-flash-smart-basalt':{role:'Smart · slower, most accurate Flash, 128k',speed:36}, // 30 Nov 2026: UD-IQ4_XS on Basalt 0.5.7 (:8090), 131,072 ctx, MTP2: ~51 tok/s short, ~35 tok/s at 12k, ~370 tok/s prompt read.
  'inkling-2-mini':{role:'Basalt main · looped MoE, 256k + DSpark',speed:245}, // 27 Nov 2026: max-context 262144 (reading ~10% slower than 128k, short/code same). 26 Nov 2026: Inkling 2 Mini NVFP4 on an own build of Basalt main 5fe1928d (:8093; #724 expert-copy loans), 128k fp8 KV + DSpark: ~178 short / ~245 code, ~178 at 101k tok/s (0.5.7 was ~144 / ~154 / ~102)
  'qwen3.8-27b-heretic':{role:'Uncensored · Heretic ara-v1, 256k + MTP',speed:81}, // 18 Nov 2026: symmetrisch heretic-ara-v1 (stock 27B abliterated, 8/100 refusals, KL 0.083), own IQ4_XS with Unsloth UD3.1's per-tensor layout + grafted Unsloth MTP head, on :8092: short 81, 124k write ~40 tok/s
 };
@@ -323,13 +328,16 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
  // KV-streaming llama-server (:8092, 18 Nov 2026) serves the 27B; Basalt (:8093, 25 Nov 2026, a /health API) serves Inkling 2 Mini.
  const kvs=ai?.kv||{},kvLive=sourceFresh(kvs),kvItems=(kvs.models||[]).map(m=>({...m,engine:'kvllama'}));
  const inks=ai?.ink||{},inkLive=sourceFresh(inks),inkItems=ai?.ink?[{id:inks.model||'inkling-2-mini',engine:'inkbasalt',state:inkLive?(inks.loaded?'loaded':'unloaded'):'unknown',context_tokens:inks.context_tokens??null}]:[];
- const llamaItems=(pc.models||(live?[]:Object.keys(modelProfiles).map(id=>({id,state:'unknown',context_tokens:null})))).filter(m=>!kvItems.some(k=>k.id===m.id)&&!inkItems.some(k=>k.id===m.id));
- const items=[...llamaItems,...kvItems,...inkItems];
- const fresh=m=>m.engine==='kvllama'?kvLive:m.engine==='inkbasalt'?inkLive:live,canChat=m=>fresh(m)&&webLive&&m.state!=='failed';
+ // Flash Smart (:8090, 30 Nov 2026): Basalt's second server, one model, the same /health shape as Inkling. A
+ // missing source gives no row; a stale one keeps its row and the Unavailable badge (spec C1).
+ const flas=ai?.flash||{},flLive=sourceFresh(flas),flItems=ai?.flash?[{id:flas.model||FLASH_SMART,engine:'basalt',state:flLive?(flas.loaded?'loaded':'unloaded'):'unknown',context_tokens:flas.context_tokens??null}]:[];
+ const llamaItems=(pc.models||(live?[]:Object.keys(modelProfiles).filter(id=>!FLASH_IDS.includes(id)).map(id=>({id,state:'unknown',context_tokens:null})))).filter(m=>!kvItems.some(k=>k.id===m.id)&&!inkItems.some(k=>k.id===m.id)&&!flItems.some(k=>k.id===m.id));
+ const items=[...llamaItems,...kvItems,...inkItems,...flItems];
+ const fresh=m=>m.engine==='kvllama'?kvLive:m.engine==='inkbasalt'?inkLive:m.engine==='basalt'?flLive:live,canChat=m=>fresh(m)&&webLive&&m.state!=='failed';
  // "PC unavailable" must not be driven by llama-server alone: the KV router and the Basalt servers are separate
  // servers on the same PC that can be up while llama-server is down (game-watch, the llm-router stopped).
  // Reachable = any engine answers fresh.
- const anyEngine=live||kvLive||inkLive;
+ const anyEngine=live||kvLive||inkLive||flLive;
  const pcOnline=pcOnlineOf(ai);
  const pcOffSignal=ai?.pc===undefined?(pc.online===false):(ai.pc?.online===false);
  const pcStatus=pcOffSignal?'Gaming PC unavailable':'llama-server offline';
@@ -368,7 +376,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
   {!pcOnline&&items.length>0&&<details className="ai-history"><summary><Icon name="schedule" size={20}/>Recorded benchmarks · {items.length} {items.length===1?'model':'models'} <span className="ai-history__hint">from the last time the PC was online</span><Icon name="down" size={20} className="ai-history__chevron"/></summary><div className="ai-model-list">{items.map(modelRow)}</div></details>}
   {!items.length&&<div className="m3-card panel ai-empty">{live?'No models reported.':'Waiting for model status.'}</div>}
   {!queue&&queueErr&&<p className="source-note warning" role="status">GPU session queue: the probe could not be reached. It retries on its own.</p>}
-  <details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Connection details</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Model status: 192.168.0.12:8080 · llama.cpp · {live?'Online':'Unavailable'}; 192.168.0.12:8092 · llama.cpp KV streaming (27B) · {kvLive?'Online':'Unavailable'}; 192.168.0.12:8093 · Basalt (Inkling 2 Mini) · {inkLive?'Online':'Unavailable'}. Chats go through the GPU broker (192.168.0.2), which gives the GPU to whichever engine is asked for. {pc.last_success_at?`Last read ${new Date(pc.last_success_at*1000).toLocaleTimeString()}.`:''} Context values show server settings. Live speeds are a rolling 5-second average during generation; recorded speeds are earlier benchmarks. Quick ask runs Nemotron Bolt E4B on the Unraid A310 (loads in ~10 s), separately from the Gaming PC.</p><SourceNote source={pc}/></div></details>
+  <details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Connection details</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Model status: 192.168.0.12:8080 · llama.cpp · {live?'Online':'Unavailable'}; 192.168.0.12:8092 · llama.cpp KV streaming (27B) · {kvLive?'Online':'Unavailable'}; 192.168.0.12:8093 · Basalt (Inkling 2 Mini) · {inkLive?'Online':'Unavailable'}; 192.168.0.12:8090 · Basalt (Flash Smart) · {flLive?'Online':'Unavailable'}. Chats go through the GPU broker (192.168.0.2), which gives the GPU to whichever engine is asked for. {pc.last_success_at?`Last read ${new Date(pc.last_success_at*1000).toLocaleTimeString()}.`:''} Context values show server settings. Live speeds are a rolling 5-second average during generation; recorded speeds are earlier benchmarks. Quick ask runs Nemotron Bolt E4B on the Unraid A310 (loads in ~10 s), separately from the Gaming PC.</p><SourceNote source={pc}/></div></details>
  </section>
 }
 
@@ -383,7 +391,7 @@ const clockReasonText=v=>{if(!valid(v))return null;const n=Math.trunc(Number(v))
  const known=gpuClockReasons.reduce((mask,[bit])=>mask|bit,0),other=n&~known;
  return words.join(' · ')+(other?` · 0x${other.toString(16)}`:'')};
 // Request history (30 Oct 2026): one row per generation request through the GPU broker, speeds from the engines' own timings.
-const engineName={llama:'llama-server',kvllama:'llama-server · KV streaming',inkbasalt:'Basalt · Inkling',basalt:'Basalt Flash'},swapName={'unload-inkbasalt':'Unloaded Inkling','load-inkbasalt':'Loaded Inkling','unload-basalt':'Unloaded Basalt Flash','load-basalt':'Loaded Basalt Flash','unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded llama + 27B','unload-llama':'Unloaded llama','game':'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
+const engineName={llama:'llama-server',kvllama:'llama-server · KV streaming',inkbasalt:'Basalt · Inkling',basalt:'Flash Smart'},swapName={'unload-inkbasalt':'Unloaded Inkling','load-inkbasalt':'Loaded Inkling','unload-basalt':'Unloaded Flash Smart','load-basalt':'Loaded Flash Smart','unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded llama + 27B','unload-llama':'Unloaded llama','game':'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
 // Sideways-scrolling table (18 Nov 2026): fades an edge only while there is more to scroll that way. Measured, so it
 // works on any card colour (the old CSS cover gradients assumed one background and showed as bands on the others).
 function TableScroll({children}){
@@ -404,7 +412,7 @@ const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60
 // sessions (same model, no gap over 10 min; built by ai_history.sessions_of), each a disclosure with its requests.
 // Combined swaps the table does not name ('unload-kvllama+load-basalt') read part by part.
 const swapLabel=w=>swapName[w]||String(w).split('+').map(p=>swapName[p]||p.replace(/^(un)?load-/,(x,u)=>u?'Unloaded ':'Loaded ').replace(/Loaded (\S+)$/,(x,e)=>'Loaded '+(ENGINE_INFO[e]?.[0]||e)).replace(/Unloaded (\S+)$/,(x,e)=>'Unloaded '+(ENGINE_INFO[e]?.[0]||e))).join(' · ');
-const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Basalt Flash','Qwen3.8 Flash · Basalt'],llama:['Gemma 4 26B','llama-server']};
+const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Flash Smart','UD-IQ4_XS · MTP2 · 131k · since 30 Nov'],llama:['Gemma 4 26B','llama-server']};
 Object.assign(ENGINE_INFO,{strata:['Qwen3.8 Flash (Strata)','retired 27 Nov'],coder:['Qwen3.8 Coder (Strata)','retired 27 Nov'],inkllama:['Inkling 2 Mini (NInfer)','retired 25 Nov']});  // history keeps 90 days of retired engines
 const ENGINE_ORDER=['kvllama','inkbasalt','llama','basalt'];
 const clock=(ts,sec)=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',...(sec?{second:'2-digit'}:{})});
@@ -427,7 +435,7 @@ function AiHistoryPanel({history:h}){
   <div className="ai-eng-grid">{engines.map(([e,x])=>{const [title,sub]=ENGINE_INFO[e]||[engineName[e]||e,''];
    return <article className="m3-card panel ai-eng" key={e}><header><h4>{title}</h4>{sub&&<span>{sub}</span>}</header>
     <div className="ai-eng__stats"><div><strong>{valid(x.gen_tps)?num(x.gen_tps):'—'}</strong><span>tok/s writing</span></div><div><strong>{valid(x.prompt_tps)?num(x.prompt_tps):'—'}</strong><span>tok/s reading</span></div></div>
-    <p className="ai-eng__meta">{num(x.requests)} {x.requests===1?'request':'requests'}{x.failed?<> · <span className="error">{x.failed} failed</span></>:null}{valid(x.draft_pct)?` · ${num(x.draft_pct)}% drafts accepted`:''}{x.swaps?` · ${x.swaps} ${x.swaps===1?'swap':'swaps'} (${secs(x.swap_s)})`:''}</p></article>})}</div>
+    <p className="ai-eng__meta">{num(x.requests)} {x.requests===1?'request':'requests'}{x.failed?<> · <span className="error">{x.failed} failed</span></>:null}{valid(x.draft_pct)?` · ${num(x.draft_pct)}% drafts accepted`:''}{x.swaps?` · ${x.swaps} ${x.swaps===1?'swap':'swaps'} (${secs(x.swap_s)})`:''}{(x.models||[]).includes(FLASH_IQ3)?' · includes Flash IQ3 before 30 Nov':''}</p></article>})}</div>
   {sessions.length>0&&<><h3 className="ai-history__sub">Recent sessions</h3>
   <p className="ai-history__hint">Requests to the same model with no gap over 10 minutes. Prompt counts only new tokens, since a follow-up reuses the cached conversation, so read speed shows for reads of {num(minPrompt)}+ tokens.</p>
   <div className="ai-sess-list">{sessions.slice(0,shown).map(g=>{const name=PC_MODEL_NAMES[g.model]||g.model||engineName[g.engine]||g.engine;
@@ -1778,7 +1786,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
   if(view==='services')return known.length?`${displayed.length} ${displayed.length===1?'service':'services'} · ${online} of ${known.length} monitored online`:'Waiting for readings';
   if(view==='storage'){const drives=data.scrutiny?.drives||[],bad=drives.filter(d=>d.healthy===false);return[`${disks.length||4} pools`,drives.length?`${drives.length} drives`:null,sourceFresh(data.scrutiny)?(bad.length?`${bad.length} SMART ${bad.length===1?'warning':'warnings'}`:'all SMART OK'):'SMART unknown'].filter(Boolean).join(' · ')}
   if(view==='media'){const m=data.media||{};return[sourceFresh(m.jellyfin)?`${num(m.jellyfin.active_streams)} streaming`:null,sourceFresh(m.sabnzbd)?`${num(m.sabnzbd.queue)} in the SABnzbd queue`:null,sourceFresh(m.readarr)&&Number(m.readarr.queue)?`${num(m.readarr.queue)} books waiting`:null].filter(Boolean).join(' · ')||'Waiting for readings'}
-  if(view==='ai'){const a=storage?.ai||{},live=sourceFresh(a.desktop),kv=sourceFresh(a.kv),ink=sourceFresh(a.ink);if(!live&&!kv&&!ink)return'Waiting for engine status';const loaded=[live&&(a.desktop?.models||[]).some(m=>m.state==='loaded'),kv&&(a.kv?.models||[]).some(m=>m.state==='loaded'),ink&&a.ink?.loaded].filter(Boolean).length;return loaded?`${loaded} model${loaded>1?'s':''} loaded`:'No model loaded'}
+  if(view==='ai'){const a=storage?.ai||{},live=sourceFresh(a.desktop),kv=sourceFresh(a.kv),ink=sourceFresh(a.ink),fl=sourceFresh(a.flash);if(!live&&!kv&&!ink&&!fl)return'Waiting for engine status';const loaded=[live&&(a.desktop?.models||[]).some(m=>m.state==='loaded'),kv&&(a.kv?.models||[]).some(m=>m.state==='loaded'),ink&&a.ink?.loaded,fl&&a.flash?.loaded].filter(Boolean).length;return loaded?`${loaded} model${loaded>1?'s':''} loaded`:'No model loaded'}
   if(view==='network')return[valid(speed.dl)&&valid(speed.ul)?`${num(speed.dl/1e3,2)} Gbps down · ${num(speed.ul)} Mbps up`:null,dnsFresh?`DNS ${dnsLabel.toLowerCase()}`:null].filter(Boolean).join(' · ')||'Waiting for readings';
   if(view==='fleet'){if(tab==='updates'){const n=typeof upd?.pending==='number'?upd.pending:null;return n==null?'Waiting for update status':n?`${n} update${n>1?'s':''} available`:'Up to date'}return hostList.length?`${hostList.filter(h=>h.online===true).length} running · ${hostList.filter(h=>h.online===false).length} stopped · ${hostList.length} guests`:'Waiting for host data'}
   if(view==='ops'){const cb=fleet?.cloud_backup;let age=null;if(cb?.last_success){const s=Date.now()/1e3-cb.last_success;age=`Backup ${fmtRelative(s)||'—'}`}return[age,sourceFresh(sys)?`${num(sys.errors_24h)} errors · ${num(sys.warnings_24h)} warnings (24 h)`:null].filter(Boolean).join(' · ')||'Waiting for status'}

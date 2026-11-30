@@ -56,10 +56,10 @@ try{
   const p=await open(1440,900,'#/ai');
   await p.addInitScript(()=>{try{localStorage.setItem('qwenTarget','a310')}catch{}});
   const now=Math.floor(Date.now()/1000);
-  await p.route('**/api/qwen',r=>r.request().method()==='GET'?r.fulfill({json:{status:'complete',model:'Basalt Flash · gaming PC',id:'f',prompt:'q',answer:'An answer.',performance:{tokens_per_second:40,input_tokens:10,output_tokens:20,generation_seconds:1},total_seconds:3,context_at:now,context_note:'Readings captured',evidence:{observed_at:now,sources:{},not_selected:[],budget_omissions:[]},updated_at:now}}):r.abort());
+  await p.route('**/api/qwen',r=>r.request().method()==='GET'?r.fulfill({json:{status:'complete',model:'Flash Smart · gaming PC',id:'f',prompt:'q',answer:'An answer.',performance:{tokens_per_second:40,input_tokens:10,output_tokens:20,generation_seconds:1},total_seconds:3,context_at:now,context_note:'Readings captured',evidence:{observed_at:now,sources:{},not_selected:[],budget_omissions:[]},updated_at:now}}):r.abort());
   await p.reload();await p.waitForTimeout(1500);
   await expect(p.locator('.qwen-model')).toHaveText('Nemotron Bolt E4B · Unraid');
-  await expect(p.locator('.qwen-panel')).toContainText('Basalt Flash · gaming PC');await p.close()});
+  await expect(p.locator('.qwen-panel')).toContainText('Flash Smart · gaming PC');await p.close()});
 
  await test('badges: the warning tone is amber, not the neutral grey',async()=>{
   const p=await open(1440,900);
