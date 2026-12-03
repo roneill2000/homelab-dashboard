@@ -260,7 +260,7 @@ const webSearchUrl=q=>`https://search.lan/search?q=${encodeURIComponent(q.trim()
 // llama-server offline fallback list, which is built from modelProfiles (spec flash-smart-dashboard C2).
 const FLASH_SMART='qwen3.8-flash-smart-basalt',FLASH_IQ3='qwen3.8-flash-basalt',FLASH_IDS=[FLASH_SMART,FLASH_IQ3];
 const modelProfiles={
- 'gemma-4-26b-a4b':{role:'Chat · reads images',speed:215}, // 7 Nov 2026: QAT UD-Q4_K_XL, 1 slot: 210-222 tok/s short answers (was Q3_K_XL 168.3, 22 Oct)
+ 'gemma-4-26b-a4b':{role:'Chat · reads images · 131k',speed:215}, // 2 Dec 2026: NInfer-all, QAT Q4_0 + MTP2, 131k rk8v4, experts in host RAM: short/prose ~200-225, code ~260, 40k log 214 tok/s (llama.cpp 49k was 210-222 short); /mnt/share/ai/gemma-bakeoff-20261202
  'qwen3.8-27b':{role:'Coding · pi default, 256k + MTP',speed:80}, // 18 Nov 2026: Unsloth UD3.1 IQ4_XS on the KV-streaming llama.cpp fork (:8092), 262,144 ctx q8/q4 + MTP3: short ~80 tok/s, 124k prompt read ~930 / write ~47 tok/s, 250k write ~20 (was UD-Q3_K_XL 64k on :8080; the 100k Long entry is gone)
  'qwen3.8-flash-smart-basalt':{role:'Smart · slower, most accurate Flash, 128k',speed:36}, // 30 Nov 2026: UD-IQ4_XS on Basalt 0.5.7 (:8090), 131,072 ctx, MTP2: ~51 tok/s short, ~35 tok/s at 12k, ~370 tok/s prompt read.
  'inkling-2-mini':{role:'Basalt main · looped MoE, 256k + DSpark',speed:245}, // 27 Nov 2026: max-context 262144 (reading ~10% slower than 128k, short/code same). 26 Nov 2026: Inkling 2 Mini NVFP4 on an own build of Basalt main 5fe1928d (:8093; #724 expert-copy loans), 128k fp8 KV + DSpark: ~178 short / ~245 code, ~178 at 101k tok/s (0.5.7 was ~144 / ~154 / ~102)
@@ -391,7 +391,7 @@ const clockReasonText=v=>{if(!valid(v))return null;const n=Math.trunc(Number(v))
  const known=gpuClockReasons.reduce((mask,[bit])=>mask|bit,0),other=n&~known;
  return words.join(' · ')+(other?` · 0x${other.toString(16)}`:'')};
 // Request history (30 Oct 2026): one row per generation request through the GPU broker, speeds from the engines' own timings.
-const engineName={llama:'llama-server',kvllama:'llama-server · KV streaming',inkbasalt:'Basalt · Inkling',basalt:'Flash Smart'},swapName={'unload-inkbasalt':'Unloaded Inkling','load-inkbasalt':'Loaded Inkling','unload-basalt':'Unloaded Flash Smart','load-basalt':'Loaded Flash Smart','unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded llama + 27B','unload-llama':'Unloaded llama','game':'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
+const engineName={llama:'NInfer · Gemma',kvllama:'llama-server · KV streaming',inkbasalt:'Basalt · Inkling',basalt:'Flash Smart'},swapName={'unload-inkbasalt':'Unloaded Inkling','load-inkbasalt':'Loaded Inkling','unload-basalt':'Unloaded Flash Smart','load-basalt':'Loaded Flash Smart','unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded Gemma + 27B','unload-llama':'Unloaded Gemma','game':'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
 // Sideways-scrolling table (18 Nov 2026): fades an edge only while there is more to scroll that way. Measured, so it
 // works on any card colour (the old CSS cover gradients assumed one background and showed as bands on the others).
 function TableScroll({children}){
@@ -412,7 +412,7 @@ const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60
 // sessions (same model, no gap over 10 min; built by ai_history.sessions_of), each a disclosure with its requests.
 // Combined swaps the table does not name ('unload-kvllama+load-basalt') read part by part.
 const swapLabel=w=>swapName[w]||String(w).split('+').map(p=>swapName[p]||p.replace(/^(un)?load-/,(x,u)=>u?'Unloaded ':'Loaded ').replace(/Loaded (\S+)$/,(x,e)=>'Loaded '+(ENGINE_INFO[e]?.[0]||e)).replace(/Unloaded (\S+)$/,(x,e)=>'Unloaded '+(ENGINE_INFO[e]?.[0]||e))).join(' · ');
-const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Flash Smart','UD-IQ4_XS · MTP2 · 131k · since 30 Nov'],llama:['Gemma 4 26B','llama-server']};
+const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Flash Smart','UD-IQ4_XS · MTP2 · 131k · since 30 Nov'],llama:['Gemma 4 26B','NInfer · QAT Q4_0 · MTP2 · 131k · since 2 Dec']};
 Object.assign(ENGINE_INFO,{strata:['Qwen3.8 Flash (Strata)','retired 27 Nov'],coder:['Qwen3.8 Coder (Strata)','retired 27 Nov'],inkllama:['Inkling 2 Mini (NInfer)','retired 25 Nov']});  // history keeps 90 days of retired engines
 const ENGINE_ORDER=['kvllama','inkbasalt','llama','basalt'];
 const clock=(ts,sec)=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',...(sec?{second:'2-digit'}:{})});
@@ -784,7 +784,7 @@ function QwenEvidence({evidence}){
  return <details className="qwen-evidence"><summary>Show evidence</summary><p className="source-note">Exact observations supplied to the model. Freshness is measured at capture time; general knowledge is not sourced here.</p>{valid(evidence.observed_at)&&<p className="source-note">Captured {new Date(evidence.observed_at*1000).toLocaleString()}</p>}{Object.entries(evidence.sources).map(([key,value])=><details className="evidence-source" key={key}><summary>{evidenceNames[key]||key}</summary><pre>{JSON.stringify(value,null,2)}</pre></details>)}{evidence.recorded_configuration&&<details className="evidence-source"><summary>Recorded configuration · {evidence.recorded_configuration.as_of}</summary><pre>{JSON.stringify(evidence.recorded_configuration,null,2)}</pre></details>}{evidence.budget_omissions?.length>0&&<p className="source-note warning">Trimmed to fit: {evidence.budget_omissions.join(', ')}</p>}{evidence.not_selected?.length>0&&<p className="source-note">Not selected for this question: {labels(evidence.not_selected)}</p>}</details>
 }
 const PC_MODEL_NAMES=modelNames;
-const ASK_HINTS={'qwen3.8-27b':'coding, long documents, 256k','qwen3.8-27b-heretic':'uncensored, close to stock','gemma-4-26b-a4b':'all-round, reads images'};
+const ASK_HINTS={'qwen3.8-27b':'coding, long documents, 256k','qwen3.8-27b-heretic':'uncensored, close to stock','gemma-4-26b-a4b':'all-round, reads images, 131k'};
 // Ask box menu (Ryan, 13 Nov 2026: trim it): the stock 27B; other models still answer if asked by id.
 const ASK_PC_MODELS=['qwen3.8-27b'],ASK_TARGETS=['a310','auto',...ASK_PC_MODELS.map(id=>'pc:'+id)];
 const askLabel=id=>(PC_MODEL_NAMES[id]||id)+(ASK_HINTS[id]?' · '+ASK_HINTS[id]:'');
