@@ -1,7 +1,10 @@
 """Update runner and proxy regressions; nothing here touches a real host."""
 import io
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -342,6 +345,76 @@ class C200Tests(unittest.TestCase):
                  patch.object(u, 'cloud_backup_status', return_value={}):
                 out = u.health()
             self.assertEqual(out['c200'], dict(name='c200', ip='192.168.0.5', online=False, error='Probe failed'))
+
+
+class C200SmartCacheTests(unittest.TestCase):
+    """The cache rule inside C200_SH: a drive fault must replace the cached reading, and only a standby or an
+    unreadable device may keep it. Runs the probe's real shell string under sh against a stub smartctl."""
+
+    PASSED = ('SMART overall-health self-assessment test result: PASSED\n'
+              '  5 Reallocated_Sector_Ct   0x0033   100   100   005    Pre-fail  Always       -       0\n'
+              '  9 Power_On_Hours          0x0012   095   095   000    Old_age   Always       -       1111\n')
+    FAILING = PASSED.replace('PASSED', 'FAILED!').replace('1111', '4242')
+    STANDBY = 'Device is in STANDBY mode, exit(2)\n'
+
+    def probe(self, exit_code, output, cached=None):
+        """Run C200_SH with a stub smartctl that exits `exit_code` and prints `output`. `cached` seeds the
+        hour-old reading the probe would otherwise refresh. Returns parse_c200's view of the probe's output."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub = root / 'smartctl'
+            stub.write_text("#!/bin/sh\ncat <<'STUBEND'\n" + output + "\nSTUBEND\nexit " + str(exit_code) + "\n")
+            stub.chmod(0o755)
+            script = u.C200_SH.replace('/tmp/c200-smart-', str(root / 'c200-smart-'))
+            self.assertIn(str(root / 'c200-smart-'), script)   # the probe really writes into the temp dir
+            if cached is not None:
+                cache = root / 'c200-smart-sda.txt'
+                cache.write_text(cached)
+                old = int(time.time()) - 7200                  # past the hour the probe caches a reading for
+                os.utime(cache, (old, old))
+            done = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=60,
+                                  env=dict(os.environ, PATH=f'{root}{os.pathsep}{os.environ["PATH"]}'))
+            return u.parse_c200(done.stdout)
+
+    def test_a_failing_drive_replaces_the_cached_passed_reading(self):
+        # Exit bit 3 (8, DISK FAILING) is a real fault. Throwing the new output away here left a drive that had
+        # started failing reporting the hour-old PASSED for up to an hour.
+        parsed = self.probe(8, self.FAILING, cached=self.PASSED)
+        self.assertFalse(parsed['drives']['sda']['smart_ok'])
+        self.assertEqual(parsed['drives']['sda']['verdict'], 'failing')
+        self.assertEqual(parsed['drives']['sda']['hours'], 4242)   # the new reading, not the cached 1111
+
+    def test_other_fault_bits_are_promoted_too(self):
+        for code in (4, 32, 64, 128, 12):
+            with self.subTest(rc=code):
+                parsed = self.probe(code, self.FAILING, cached=self.PASSED)
+                self.assertFalse(parsed['drives']['sda']['smart_ok'])
+                self.assertEqual(parsed['drives']['sda']['verdict'], 'failing')
+
+    def test_a_clean_read_is_cached_and_reported(self):
+        parsed = self.probe(0, self.PASSED)
+        self.assertTrue(parsed['drives']['sda']['smart_ok'])
+        self.assertEqual(parsed['drives']['sda']['hours'], 1111)
+        self.assertEqual(parsed['drives']['sda']['verdict'], 'healthy')
+
+    def test_standby_keeps_the_last_reading_and_invents_nothing(self):
+        kept = self.probe(2, self.STANDBY, cached=self.PASSED)
+        self.assertTrue(kept['drives']['sda']['smart_ok'])       # bit 2: no reading, so the cache survives
+        self.assertEqual(kept['drives']['sda']['hours'], 1111)
+        cold = self.probe(2, self.STANDBY)
+        self.assertIsNone(cold['drives']['sda']['smart_ok'])     # and a cold cache stays Unknown, never PASSED
+        self.assertEqual(cold['drives']['sda']['verdict'], 'unknown')
+
+    def test_a_cli_error_is_not_a_drive_fault(self):
+        parsed = self.probe(1, 'smartctl: Unknown argument\n', cached=self.PASSED)
+        self.assertTrue(parsed['drives']['sda']['smart_ok'])
+        self.assertEqual(parsed['drives']['sda']['verdict'], 'healthy')
+
+    def test_a_fault_that_prints_no_health_line_keeps_the_cache_rather_than_guessing(self):
+        # Nothing to parse in the new output, so the last reading stands; the drive is not called failing.
+        parsed = self.probe(64, 'smartctl: Unable to read SMART Attributes Data Structure\n', cached=self.PASSED)
+        self.assertTrue(parsed['drives']['sda']['smart_ok'])
+        self.assertEqual(parsed['drives']['sda']['hours'], 1111)
 
 
 class SshGateTests(unittest.TestCase):

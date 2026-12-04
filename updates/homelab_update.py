@@ -181,8 +181,7 @@ for h in /sys/class/hwmon/hwmon*; do
   done
 done
 # Drive health (4 Dec 2026, SPEC-c200-health-20261204). smartctl runs at most once an hour: its raw output is
-# cached on the box in /tmp and reused while it is younger than 3600 s. `-n standby` never wakes a spun-down disk,
-# and a standby or failed read keeps the cached file instead of replacing it, so the last known values survive.
+# cached on the box in /tmp and reused while it is younger than 3600 s. `-n standby` never wakes a spun-down disk.
 # Then the Btrfs mirror: per-device error counters, the device list, whether the mount is degraded, the last scrub.
 # The SMART section is last on purpose: this box has no `timeout` applet, so a hung read is bounded only by the
 # caller's 12 s (which costs the health fields, and the temperatures too, since a timeout keeps no output).
@@ -192,7 +191,17 @@ for d in sda sdb; do
   m=$(date -r "$f" +%s 2>/dev/null)
   if [ -z "$m" ] || [ $((now - m)) -ge 3600 ]; then
     smartctl -n standby -H -A /dev/$d > "$f.new" 2>&1
-    if [ "$?" -eq 0 ]; then mv -f "$f.new" "$f"; else rm -f "$f.new"; fi
+    rc=$?
+    # smartctl's exit status is a bitmask. Bits 1 (CLI/unknown) and 2 (device could not be opened, which is also
+    # what `-n standby` gives a spun-down disk) mean there is no reading at all, so the last good cache survives.
+    # Every other bit is a fault - 8 = DISK FAILING, 4 = a failed read, 32/64 = the log or attribute table is
+    # unreadable, 128 = internal - so a stale PASSED cache must never hide it: promote the new output whenever it
+    # carries a health line, whatever the exit code (a failing drive still prints its verdict).
+    if [ $((rc & 3)) -eq 0 ] && grep -qE 'self-assessment test result|SMART Health Status' "$f.new"; then
+      mv -f "$f.new" "$f"
+    else
+      rm -f "$f.new"
+    fi
   fi
   [ -f "$f" ] && grep -E 'self-assessment test result|SMART Health Status|^ *(5|9|197|198) ' "$f" | sed "s#^#S $d|#"
 done
