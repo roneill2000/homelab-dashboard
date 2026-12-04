@@ -93,6 +93,7 @@ class RouteTests(unittest.TestCase):
             gpu_broker._names['at'] = 0.0
             reporting[8090]['model'] = 'Flash-Next 8B Q4'
             self.assertEqual(gpu_broker.route('flash-next-coder-14b'), 'basalt')
+            self.assertEqual(gpu_broker.route('qwen4-35b-a3b'), 'qwen4llama')
         # Leave the cached-names global as the module initializes it: no leak into other tests.
         gpu_broker._names.update({'at': 0.0, 'basalt': '', 'inkbasalt': ''})
 

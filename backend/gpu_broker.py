@@ -41,11 +41,13 @@ BASALT = {'basalt': 8090, 'inkbasalt': 8093}
 # model used. The retired id stays named here: old history rows carry it, and Claude removes it from the Basalt config.
 FLASH_MODEL = 'qwen3.8-flash-smart-basalt'
 FLASH_MODEL_RETIRED = 'qwen3.8-flash-basalt'   # IQ3 Flash, retired 30 Nov 2026: never served, never listed
-# The llama.cpp-API routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time.
-LLAMA = {'llama': 8080, 'kvllama': 8092}
+# The llama.cpp-API routers (main :8080, KV-streaming :8092, mainline Qwen4 :8094). Only one engine holds the GPU at a time.
+LLAMA = {'llama': 8080, 'kvllama': 8092, 'qwen4llama': 8094}
 # Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
 # 'qwen3.8-27b-long' name is an alias of 'qwen3.8-27b' (rewrite_kv_model).
 KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-heretic'}  # Cold Fusion retired 18 Nov 2026 (file kept on H:)
+# Models the mainline llama.cpp router serves (4 Dec 2026: Qwen4-35B-A3B UD-Q4_K_XL at 262,144 context + Q8_0 engram).
+QWEN4_MODELS = {'qwen4-35b-a3b'}
 # Inkling 2 Mini's id (Basalt alias since 25 Nov 2026; effort medium by default in H:\Basalt\basalt-inkling-live.json).
 # Routed to Basalt by name even while that server is not answering (like 'basalt').
 INK_MODELS = {'inkling-2-mini'}
@@ -57,7 +59,7 @@ _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'basalt': 0, 'inkbasalt': 0}
+_inflight = {'llama': 0, 'kvllama': 0, 'qwen4llama': 0, 'basalt': 0, 'inkbasalt': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -366,6 +368,13 @@ def kvllama_busy():
         return False
 
 
+def qwen4llama_busy():
+    try:
+        return _llama_busy(f'http://{PC}:{LLAMA["qwen4llama"]}/v1/models', llama_token())
+    except Exception:
+        return False
+
+
 # Broker wake-on-request (12 Nov 2026): a sleeping gaming PC is woken by the first generation request itself, so
 # Ryan can leave it asleep overnight and still ask a model. Only generate/load requests wake; status reads never do.
 WAKE_TIMEOUT = 90  # the whole budget: PC coming up plus the requested engine answering its health URL
@@ -570,6 +579,7 @@ def _switch(engine, model=None):
     for other, busy_fn, unload_fn in (
         ('llama', lambda: llama_busy(), lambda: ai_monitor.unload_llama()),
         ('kvllama', lambda: kvllama_busy(), lambda: ai_monitor.unload_kvllama()),
+        ('qwen4llama', lambda: qwen4llama_busy(), lambda: ai_monitor.unload_qwen4llama()),
     ):
         if other != engine and busy_fn():
             log(f'{engine} request: unloading {other}-server models')
@@ -622,6 +632,8 @@ def route(model, names=None):
         return 'basalt'
     if m in KV_MODELS:
         return 'kvllama'
+    if m in QWEN4_MODELS:
+        return 'qwen4llama'
     if m in INK_MODELS:
         return 'inkbasalt'
     return 'llama'
@@ -848,9 +860,11 @@ def _llama_models(port, label):
 
 
 def all_models():
-    """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the Basalt servers' models."""
+    """OpenAI /v1/models for every engine: kvllama (:8092), qwen4llama (:8094), llama (:8080), plus Basalt."""
     data, seen = [], set()
-    for m in _llama_models(LLAMA['kvllama'], 'kvllama-server') + _llama_models(LLAMA['llama'], 'llama-server'):
+    for m in (_llama_models(LLAMA['kvllama'], 'kvllama-server')
+              + _llama_models(LLAMA['qwen4llama'], 'qwen4llama-server')
+              + _llama_models(LLAMA['llama'], 'llama-server')):
         if m['id'] not in seen:
             seen.add(m['id'])
             data.append(m)

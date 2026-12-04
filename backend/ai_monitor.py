@@ -37,6 +37,9 @@ PC_GPU_URL = 'http://192.168.0.12:9835/gpu'
 # KV-streaming llama-server router on the gaming PC (qwen3.8-27b; same HTTP API and token as :8080).
 KV_BASE = 'http://192.168.0.12:8092'
 KV_URL = KV_BASE + '/v1'
+# Mainline llama.cpp b12977 router on the gaming PC (qwen4-35b-a3b; same HTTP API and token as :8080/:8092).
+QWEN4_BASE = 'http://192.168.0.12:8094'
+QWEN4_URL = QWEN4_BASE + '/v1'
 INK_PORT = 8093  # Inkling 2 Mini on Basalt 0.5.7 (25 Nov 2026; was the NInfer-all router). Basalt-style /health.
 FLASH_PORT = 8090  # Flash Smart on Basalt 0.5.7 (:8090, task Basalt-Flash), Basalt-style /health. IQ3 Flash
 # (qwen3.8-flash-basalt) is retired there since 30 Nov 2026, so /health can still name it until the config changes.
@@ -575,14 +578,19 @@ def unload_kvllama():
     _unload_router(KV_URL, config['token'])
 
 
+def unload_qwen4llama():
+    config = json.loads(CONFIG.read_text())
+    _unload_router(QWEN4_URL, config['token'])
+
+
 def unload_all_engines():
     """Free the GPU across all engines (the dashboard's Pause action). Under the shared switch lock, so it
     cannot interleave with a broker swap. Each engine is best-effort: an unreachable server (PC asleep, a game
     already stopped it) holds no VRAM and is reported, not an error. Returns {'llama': ..., 'kvllama': ...,
-    'basalt': ..., 'inkbasalt': ...} with per-engine results."""
+    'qwen4llama': ..., 'basalt': ..., 'inkbasalt': ...} with per-engine results."""
     results = {}
     with gpu_switch():
-        for name, fn in (('llama', unload_llama), ('kvllama', unload_kvllama)):
+        for name, fn in (('llama', unload_llama), ('kvllama', unload_kvllama), ('qwen4llama', unload_qwen4llama)):
             try:
                 fn()
                 results[name] = 'unloaded'

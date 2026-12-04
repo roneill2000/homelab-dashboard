@@ -625,7 +625,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done.wait(1.5))   # still waiting: the basalt reply is streaming
         g.release('basalt')
         self.assertTrue(done.wait(5))
-        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'basalt': 0, 'inkbasalt': 0})
+        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'qwen4llama': 0, 'basalt': 0, 'inkbasalt': 0})
         g.release('llama')
         g.ensure('kvllama', hold=True)
         done2 = threading.Event()
@@ -634,7 +634,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done2.wait(0.3))
         g.release('kvllama')
         self.assertTrue(done2.wait(5))
-        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'basalt': 0, 'inkbasalt': 1})
+        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'qwen4llama': 0, 'basalt': 0, 'inkbasalt': 1})
 
     def test_same_engine_requests_do_not_wait(self):
         g.ensure('basalt', hold=True)
