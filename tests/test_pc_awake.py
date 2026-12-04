@@ -17,7 +17,7 @@ import energy_monitor
 import storage_monitor
 
 NOW = 1_793_000_000
-ENGINE_KEYS = ('desktop', 'kv', 'flash', 'ink')   # every source pc_awake_detail reads (30 Nov 2026: + flash)
+ENGINE_KEYS = ('desktop', 'kv', 'qwen4', 'flash', 'ink')   # every source pc_awake_detail reads (4 Dec 2026: + qwen4)
 
 
 def patched(latest=None, gpu_latest=None):

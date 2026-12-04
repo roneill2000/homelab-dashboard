@@ -99,7 +99,7 @@ class FlashTests(unittest.TestCase):
    self.assertEqual(a.pc_awake_detail(1510),(False,None,None))
  def test_flash_is_a_monitor_engine(self):
   self.assertIn(('basalt','flash'),a.MONITOR_ENGINES)
-  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','flash','ink'])
+  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','qwen4','flash','ink'])
 
 
 if __name__=='__main__':unittest.main()
@@ -225,6 +225,7 @@ class KvTests(unittest.TestCase):
  def test_collect_reports_kv_key_independently_of_desktop(self):
   with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={'version':'test'}), \
        patch.object(a,'desktop',return_value={'models':[],'online':True}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
+       patch.object(a,'qwen4',side_effect=TimeoutError), \
        patch.object(a,'kv',return_value={'models':[{'id':'qwen3.8-27b','state':'loaded'}],'active_speed':31.5,'is_active':True,'is_recent':False,'active_model':'qwen3.8-27b','live':True,'watchdog':None}):
    a.collect(1000)
    snap=a.snapshot()
@@ -232,6 +233,7 @@ class KvTests(unittest.TestCase):
   self.assertTrue(snap['desktop']['online']);self.assertEqual(snap['desktop']['models'],[])
   with patch.object(a,'_latest',snap),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
        patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
+       patch.object(a,'qwen4',side_effect=TimeoutError), \
        patch.object(a,'kv',side_effect=TimeoutError):
    a.collect(1031)
    snap2=a.snapshot()
@@ -242,6 +244,67 @@ class KvTests(unittest.TestCase):
   with patch.object(a,'CONFIG',cfg),patch.object(a,'fetch',return_value={'data':[{'id':'qwen3.8-27b','status':{'value':'loaded'}}]}),patch.object(a,'unload') as un:
    a.unload_kvllama()
   un.assert_called_once_with('http://192.168.0.12:8092','k','qwen3.8-27b')
+
+class Qwen4Tests(unittest.TestCase):
+ def setUp(self):
+  clean={'token_samples':[],'last_speed':None,'last_active_at':0,'last_active_model':None,'last_slot_check':0,'stuck':None,'watchdog':{}}
+  for name,val in (('_live_until',0),('_qwen4_state',clean)):
+   p=patch.object(a,name,val);p.start();self.addCleanup(p.stop)
+ def cfg(self):
+  from unittest.mock import MagicMock
+  c=MagicMock();c.read_text.return_value=json.dumps({'url':'http://192.168.0.12:8080/v1','token':'k'});return c
+ def test_qwen4_polls_8094_models_slots_speed_and_watchdog(self):
+  seen=[]
+  slots=[{'id':0,'is_processing':True,'id_task':1,'next_token':[{'n_decoded':100}]}]
+  def fetch(url,token=None):
+   seen.append((url,token))
+   if url.endswith('/models'):return {'data':[{'id':'qwen4-35b-a3b','status':{'value':'loaded'}}]}
+   return slots
+  with patch.object(a,'CONFIG',self.cfg()),patch.object(a,'fetch',side_effect=fetch),patch('time.time',return_value=10000):
+   a.request_live(30)
+   r1=a.qwen4()
+  self.assertEqual(seen,[('http://192.168.0.12:8094/v1/models','k'),('http://192.168.0.12:8094/slots?model=qwen4-35b-a3b&autoload=false','k')])
+  self.assertEqual(r1['models'][0]['id'],'qwen4-35b-a3b');self.assertTrue(r1['is_active']);self.assertEqual(r1['active_model'],'qwen4-35b-a3b')
+  slots=[{'id':0,'is_processing':True,'id_task':1,'next_token':[{'n_decoded':180}]}]
+  with patch.object(a,'CONFIG',self.cfg()),patch.object(a,'fetch',side_effect=fetch),patch('time.time',return_value=10002):
+   r2=a.qwen4()
+  self.assertEqual(r2['active_speed'],40.0)
+  with patch.object(a,'CONFIG',self.cfg()),patch.object(a,'fetch',side_effect=fetch),patch.object(a,'unload') as un,patch('time.time',return_value=10363):
+   r3=a.qwen4()
+  un.assert_called_once_with('http://192.168.0.12:8094','k','qwen4-35b-a3b')
+  self.assertEqual(r3['watchdog']['action'],'unloaded')
+ def test_qwen4_speed_feeds_desktop_after_kv(self):
+  res={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':False},'qwen4':{'online':True,'is_active':True,'active_speed':87.0,'is_recent':False,'active_model':'qwen4-35b-a3b'}}
+  a.apply_qwen4_speed(res)
+  self.assertEqual((res['desktop']['active_speed'],res['desktop']['active_model'],res['desktop']['active_engine']),(87.0,'qwen4-35b-a3b','qwen4llama'))
+  kvwin={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':True},'qwen4':{'online':True,'is_active':True,'active_speed':87.0}}
+  a.apply_qwen4_speed(kvwin);self.assertNotIn('active_speed',kvwin['desktop'])
+  idle={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':False},'qwen4':{'online':True,'is_active':False}}
+  a.apply_qwen4_speed(idle);self.assertNotIn('active_speed',idle['desktop'])
+ def test_collect_reports_qwen4_key_independently_of_desktop(self):
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
+       patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
+       patch.object(a,'kv',return_value={'models':[]}), \
+       patch.object(a,'qwen4',return_value={'models':[{'id':'qwen4-35b-a3b','state':'loaded'}],'active_speed':87.0,'is_active':False,'is_recent':False,'active_model':None,'live':True,'watchdog':None}):
+   a.collect(1000)
+   snap=a.snapshot()
+  self.assertTrue(snap['qwen4']['online']);self.assertEqual(snap['qwen4']['models'][0]['id'],'qwen4-35b-a3b')
+  with patch.object(a,'_latest',snap),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
+       patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
+       patch.object(a,'kv',side_effect=TimeoutError),patch.object(a,'qwen4',side_effect=TimeoutError):
+   a.collect(1031)
+   snap2=a.snapshot()
+  self.assertFalse(snap2['qwen4']['online']);self.assertEqual(snap2['qwen4']['models'][0]['id'],'qwen4-35b-a3b')
+ def test_qwen4llama_is_a_monitor_engine_on_8094(self):
+  self.assertIn(('qwen4llama','qwen4'),a.MONITOR_ENGINES)
+  latest={'desktop':{'online':True,'models':[{'id':'gemma','state':'unloaded'}]},'kv':{'online':True,'models':[{'id':'qwen3.8-27b','state':'unloaded'}]}, \
+          'qwen4':{'online':True,'models':[{'id':'qwen4-35b-a3b','state':'loaded'}]},'flash':{'online':False},'ink':{'online':False}}
+  key,st=a.monitor_engine(latest)
+  self.assertEqual(key,'qwen4llama');self.assertEqual(st['models'][0]['id'],'qwen4-35b-a3b')
+ def test_unload_qwen4llama_targets_8094(self):
+  with patch.object(a,'CONFIG',self.cfg()),patch.object(a,'fetch',return_value={'data':[{'id':'qwen4-35b-a3b','status':{'value':'loaded'}}]}),patch.object(a,'unload') as un:
+   a.unload_qwen4llama()
+  un.assert_called_once_with('http://192.168.0.12:8094','k','qwen4-35b-a3b')
 
 class InkTests(unittest.TestCase):
  # 25 Nov 2026: Inkling 2 Mini runs on Basalt (:8093), polled like a Basalt server.

@@ -14,7 +14,7 @@ export const catalogRows=[
 
 // Model display names, shared by the page (bundled) and the server (build.mjs writes this to
 // model-names.json, shipped for /api/widget, so the Android app shows the same names the page shows).
-export const modelNames={'qwen3.8-27b':'Qwen3.8 27B','qwen3.8-27b-heretic':'Heretic 27B','inkling-2-mini':'Inkling 2 Mini','gemma-4-26b-a4b':'Gemma 4 26B','qwen3.8-flash-smart-basalt':'Flash Smart','qwen3.8-flash-basalt':'Flash IQ3 (retired)'};
+export const modelNames={'qwen3.8-27b':'Qwen3.8 27B','qwen3.8-27b-heretic':'Heretic 27B','qwen4-35b-a3b':'Qwen4 35B','inkling-2-mini':'Inkling 2 Mini','gemma-4-26b-a4b':'Gemma 4 26B','qwen3.8-flash-smart-basalt':'Flash Smart','qwen3.8-flash-basalt':'Flash IQ3 (retired)'};
 
 // Services Ryan stops on purpose: a closed port is their normal state, so the tile reads "Stopped" instead of
 // "Unreachable" and the widget does not count them as an up or down service. Keep in step with expected_stopped

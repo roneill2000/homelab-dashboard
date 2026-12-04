@@ -45,6 +45,9 @@ FLASH_PORT = 8090  # Flash Smart on Basalt 0.5.7 (:8090, task Basalt-Flash), Bas
 # (qwen3.8-flash-basalt) is retired there since 30 Nov 2026, so /health can still name it until the config changes.
 _kv_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
+# Same polling state for the mainline Qwen4 router (:8094), added 4 Dec 2026 with qwen4-35b-a3b.
+_qwen4_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
+                'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
 _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
 # Hardware detail (20 Nov 2026): PCIe link in use and its maximum, SM/memory clocks, P-state 0-15 and the NVML
 # clocks-event bitmask. All integers; a key the exporter did not send simply stays out of the sample.
@@ -190,6 +193,18 @@ def apply_kv_speed(result):
         return
     desk.update(active_speed=kv_state.get('active_speed'), is_active=True, is_recent=kv_state.get('is_recent'),
                 active_model=kv_state.get('active_model'), active_engine='kvllama')
+
+
+def apply_qwen4_speed(result):
+    """qwen4-35b-a3b runs on the mainline llama.cpp router (:8094, 4 Dec 2026); its live speed feeds the same desktop
+    fields the Local AI page and the widget read. :8080 and the KV router generating win (one GPU, one lease)."""
+    desk, kv_state = result.get('desktop'), result.get('kv') or {}
+    st = result.get('qwen4') or {}
+    if not isinstance(desk, dict) or desk.get('is_active') or kv_state.get('is_active') \
+            or not st.get('online') or not st.get('is_active'):
+        return
+    desk.update(active_speed=st.get('active_speed'), is_active=True, is_recent=st.get('is_recent'),
+                active_model=st.get('active_model'), active_engine='qwen4llama')
 
 
 def apply_basalt_speed(result, now):
@@ -355,6 +370,12 @@ def kv():
     return _poll_llama(KV_URL, config['token'], _kv_state, poll_gpu=False)
 
 
+def qwen4():
+    """The mainline llama.cpp router (:8094) serving qwen4-35b-a3b: the same HTTP API and token as :8080/:8092."""
+    config = json.loads(CONFIG.read_text())
+    return _poll_llama(QWEN4_URL, config['token'], _qwen4_state, poll_gpu=False)
+
+
 def ink():
     return basalt(INK_PORT)
 
@@ -382,6 +403,7 @@ def collect(now=None, min_interval=1.0):
             ('webui', webui),
             ('desktop', desktop),
             ('kv', kv),
+            ('qwen4', qwen4),   # the mainline Qwen4 router (qwen4-35b-a3b, :8094, 4 Dec 2026)
             ('flash', flash),
             ('ink', ink),
         ]}
@@ -393,6 +415,7 @@ def collect(now=None, min_interval=1.0):
             except Exception:
                 result[key] = dict(old, online=False, last_attempt_at=int(now), error='Source unavailable')
     apply_kv_speed(result)
+    apply_qwen4_speed(result)
     apply_basalt_speed(result, now)
     with _lock:
         _latest.clear()
@@ -444,7 +467,7 @@ def pc_awake_detail(now=None):
         at = sample.get('observed_at')
         if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= now - at <= 30:
             return True, 'gpu-exporter', int(at)
-    for key in ('desktop', 'kv', 'flash', 'ink'):
+    for key in ('desktop', 'kv', 'qwen4', 'flash', 'ink'):
         src = latest.get(key) or {}
         if src.get('online') is True:
             at = src.get('last_success_at') or src.get('observed_at') or now
@@ -642,7 +665,7 @@ MONITOR_REQUESTS = 12      # Basalt's own /metrics request list is 12 rows
 MONITOR_LOG_LINES = 120    # the log window kept for the panel
 MONITOR_REQUEST_HOURS = 24 # the request list and best rates of an engine with no monitor API of its own
 # engine id -> key in _latest, in the order the panel prefers when more than one could be described
-MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('basalt', 'flash'), ('inkbasalt', 'ink'))
+MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('qwen4llama', 'qwen4'), ('basalt', 'flash'), ('inkbasalt', 'ink'))
 _monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}
 # The engine's own Prometheus page (Basalt's monitor_port, 8081 in the sample): the expert totals and the time to
 # first byte, the two numbers the engine keeps as counters and histograms instead of a JSON block. Read at most
@@ -965,7 +988,7 @@ def monitor_engine(prior):
         st = prior.get(latest_key) or {}
         if not st.get('online'):
             continue
-        if key in ('llama', 'kvllama'):
+        if key in ('llama', 'kvllama', 'qwen4llama'):
             if any(m.get('state') == 'loaded' for m in (st.get('models') or []) if isinstance(m, dict)):
                 return key, st
         elif st.get('loaded') is True:
@@ -1033,6 +1056,7 @@ def engine_monitor(key, st, requests, queue):
         state, label = 'idle', 'Idle'
     window = (loaded or {}).get('context_tokens') or monitor_num(st.get('context_tokens'))
     return {'engine': key, 'host': {'llama': '192.168.0.12:8080', 'kvllama': '192.168.0.12:8092',
+                                    'qwen4llama': '192.168.0.12:8094',
                                     'basalt': '192.168.0.12:8090', 'inkbasalt': '192.168.0.12:8093'}[key],
             'model': model, 'state': state, 'label': label, 'phase': None, 'load_percent': None, 'queued': 0,
             'gpu': {}, 'system': {}, 'experts': None,
@@ -1072,7 +1096,7 @@ def monitor_collect(now=None):
         if now >= _live_until or now - _monitor['at'] < MONITOR_INTERVAL:
             return
         prior = copy.deepcopy(_latest)
-    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'flash', 'ink'))
+    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'qwen4', 'flash', 'ink'))
     metrics, slots, base = None, [], BASALT_BASE
     if reachable:
         # /health first (cheap, and it does not count as model activity. Only when Basalt

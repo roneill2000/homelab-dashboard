@@ -6,6 +6,10 @@ const original=await api.json();
 // The preview has no /api/fleet (it 404s), so Recovery readiness renders its 'no data' note. Feed the live
 // fleet reading so the panel that names what stays off-site is on screen.
 const liveFleet=await(await context.request.get('http://192.168.0.2/api/fleet')).json();
+// The C200 probe (4 Dec 2026, df93f12) put fleet.c200 in the live reading, which appends two 'No SMART' drive rows
+// to Storage. The fixture is pinned here (like ip_matrix below) so the drive badges do not depend on whether that
+// probe is deployed on the dashboard host yet.
+delete liveFleet.c200;
 let data=structuredClone(original);const now=Math.floor(Date.now()/1000);
 const stamp=s=>Object.assign(s,{online:true,last_attempt_at:now,last_success_at:now,error:null});
 stamp(data.pve);stamp(data.unraid);stamp(data.scrutiny);stamp(data.pihole.primary);stamp(data.pihole.secondary);stamp(data.media.sabnzbd);
