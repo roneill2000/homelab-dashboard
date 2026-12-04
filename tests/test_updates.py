@@ -2,6 +2,7 @@
 import io
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -201,6 +202,39 @@ class C200Tests(unittest.TestCase):
     LIVE = ('U 26984.81\nL 0.00 0.00 0.05\nR 58068|1026240\nD 6\n'
             'H d0018300.thermal||temp1|71826\nH drivetemp|sda |temp1|51000\n'
             'H drivetemp|sdb |temp1|49000\nH nct7802||temp4|47000\n')
+    # The drive-health half of the same probe (SPEC-c200-health-20261204), also recorded live on 4 Dec 2026.
+    HEALTH = ('V ' + ';'.join(f'[/dev/{d}].{c}    0' for d in ('sda', 'sdb')
+                              for c in ('write_io_errs', 'read_io_errs', 'flush_io_errs', 'corruption_errs',
+                                        'generation_errs')) + '\n'
+              "W Label: 'data'  uuid: be71c5fb;\tTotal devices 2 FS bytes used 305.62GiB;"
+              '\tdevid    1 size 2.73TiB used 308.03GiB path /dev/sda;\tdevid    2 size 2.73TiB used 308.03GiB '
+              'path /dev/sdb;\nX ok\n'
+              'Y UUID:             be71c5fb;\tno stats available;Total to scrub:   611.23GiB;'
+              'Rate:             0.00B/s;Error summary:    no errors found;\n')
+
+    def noscrub(self):
+        """The health block without its scrub line, so a test can add one `btrfs scrub status` shape of its own."""
+        return self.HEALTH.split('Y ')[0]
+
+    @staticmethod
+    def scrub(start=None, status=None, errors='no errors found'):
+        """A `btrfs scrub status /mnt/data` line in the field layout btrfs-progs 6.11 prints."""
+        fields = ['UUID:             be71c5fb']
+        fields += [f'Scrub started:    {start}'] if start else []
+        fields += [f'Status:           {status}'] if status else []
+        fields += ['Duration:         0:35:32', 'Total to scrub:   611.23GiB', 'Rate:             1.29GiB/s',
+                   f'Error summary:    {errors}']
+        return 'Y ' + ';'.join(fields) + '\n'
+
+    @staticmethod
+    def smart(device, health='SMART overall-health self-assessment test result: PASSED', reallocated=0, hours=1000,
+              pending=0, uncorrectable=0):
+        """The lines C200_SH greps out of `smartctl -n standby -H -A`, in the table's real column layout."""
+        row = lambda i, name, raw: f'{i:>4} {name:<24} 0x0033   100   100   005    Pre-fail  Always       -       {raw}'
+        return ''.join(f'S {device}|{line}\n' for line in
+                       (health, row(5, 'Reallocated_Sector_Ct', reallocated), row(9, 'Power_On_Hours', hours),
+                        row(197, 'Current_Pending_Sector', pending), row(198, 'Offline_Uncorrectable', uncorrectable))
+                       if line)
 
     def test_parse_c200_reads_every_sensor(self):
         info = u.parse_c200(self.LIVE)
@@ -228,11 +262,77 @@ class C200Tests(unittest.TestCase):
     def test_parse_c200_drops_bogus_sensor_values(self):
         # A sensor in the wrong scale or not yet initialised must not become a reading (53000000 m°C = 53000 °C).
         info = u.parse_c200('H drivetemp|sda |temp1|53000000\nH drivetemp|sdb |temp1|-120000\nH nct7802||temp4|nope\n')
-        self.assertEqual(u.parse_c200(''), dict(uptime_s=None, load=None, ram_pct=None, disk_pct=None, sda_temp_c=None,
-                                                sdb_temp_c=None, max_hdd_temp_c=None, board_temp_c=None, soc_temp_c=None))
+        empty = u.parse_c200('')
+        self.assertEqual({k: empty[k] for k in ('uptime_s', 'load', 'ram_pct', 'disk_pct', 'sda_temp_c', 'sdb_temp_c',
+                                                'max_hdd_temp_c', 'board_temp_c', 'soc_temp_c')},
+                         dict(uptime_s=None, load=None, ram_pct=None, disk_pct=None, sda_temp_c=None, sdb_temp_c=None,
+                              max_hdd_temp_c=None, board_temp_c=None, soc_temp_c=None))
+        self.assertEqual(empty['drives']['sda']['verdict'], 'unknown')
+        self.assertEqual(empty['mirror'], dict(devices=None, missing=None, degraded=None))
+        self.assertEqual(empty['scrub'], dict(last_at=None, status=None, errors=None))
         self.assertIsNone(info['sda_temp_c'])
         self.assertIsNone(info['sdb_temp_c'])
         self.assertIsNone(info['board_temp_c'])
+
+    def test_parse_c200_reads_healthy_drives_mirror_and_no_scrub(self):
+        info = u.parse_c200(self.LIVE + self.smart('sda', reallocated=0, hours=39958) +
+                            self.smart('sdb', reallocated=0, hours=7207) + self.HEALTH)
+        self.assertEqual(info['drives']['sda'], dict(smart_ok=True, reallocated=0, pending=0, uncorrectable=0,
+                                                     hours=39958, btrfs_errors=0, verdict='healthy'))
+        self.assertEqual(info['drives']['sdb']['hours'], 7207)
+        self.assertEqual(info['mirror'], dict(devices=2, missing=False, degraded=False))
+        self.assertEqual(info['scrub'], dict(last_at=None, status=None, errors=0))   # btrfs: no stats available
+
+    def test_parse_c200_standby_reports_nothing_rather_than_zero(self):
+        # smartctl -n standby on a spun-down disk exits without a reading: the probe then has no S lines at all.
+        info = u.parse_c200(self.LIVE + self.HEALTH)
+        self.assertEqual(info['drives']['sda'], dict(smart_ok=None, reallocated=None, pending=None, uncorrectable=None,
+                                                     hours=None, btrfs_errors=0, verdict='unknown'))
+        self.assertEqual(info['drives']['sdb']['verdict'], 'unknown')
+
+    def test_parse_c200_reads_a_failed_drive_and_its_counters(self):
+        bad = self.smart('sda', health='SMART overall-health self-assessment test result: FAILED!', reallocated=2,
+                         pending=3, uncorrectable=1, hours=39958)
+        info = u.parse_c200(self.LIVE + bad + self.smart('sdb', hours=7207) + self.HEALTH)
+        self.assertEqual(info['drives']['sda'], dict(smart_ok=False, reallocated=2, pending=3, uncorrectable=1,
+                                                     hours=39958, btrfs_errors=0, verdict='failing'))
+        self.assertEqual(info['drives']['sdb']['verdict'], 'healthy')
+
+    def test_parse_c200_warns_on_counters_while_smart_still_passes(self):
+        info = u.parse_c200(self.LIVE + self.smart('sda', pending=1) + self.smart('sdb') + self.HEALTH)
+        self.assertEqual(info['drives']['sda']['verdict'], 'warning')
+        self.assertTrue(info['drives']['sda']['smart_ok'])
+        # A reallocated count at or below the baseline is not a warning; one above is.
+        self.assertEqual(u.c200_verdict(dict(smart_ok=True, reallocated=u.C200_REALLOC_BASELINE)), 'healthy')
+        self.assertEqual(u.c200_verdict(dict(smart_ok=True, reallocated=u.C200_REALLOC_BASELINE + 1)), 'warning')
+
+    def test_parse_c200_reads_a_missing_mirror_device_and_a_degraded_mount(self):
+        shown = self.HEALTH.replace('Total devices 2', 'Total devices 1').replace(
+            '\tdevid    2 size 2.73TiB used 308.03GiB path /dev/sdb;', '\tdevid    2 size 0B used 0B path missing;')
+        counters = self.HEALTH.split('\n')[0][2:].split(';')   # sda's five counters, then sdb's
+        stats = 'V ' + ';'.join(counters[:5]) + '\n'             # a missing half reports no counters at all
+        info = u.parse_c200(self.LIVE + self.smart('sda', hours=39958) + stats + shown.split('\n', 1)[1]
+                            .replace('X ok', 'X degraded'))
+        self.assertEqual(info['mirror'], dict(devices=1, missing=True, degraded=True))
+        self.assertEqual(info['drives']['sda']['btrfs_errors'], 0)
+        self.assertIsNone(info['drives']['sdb']['btrfs_errors'])   # no counters for it: unknown, not zero
+
+    def test_parse_c200_reads_a_finished_scrub_and_its_error_count(self):
+        # btrfs-progs 6.11 prints "Scrub started:    %s" from ctime(); the two spaces before a single-digit day are real.
+        done = self.scrub(start='Fri Dec  4 02:30:12 2026', status='finished',
+                          errors='read:2 write:0 flush:0 corruption:1 checksum:0 generation:0')
+        info = u.parse_c200(self.LIVE + self.smart('sda') + self.smart('sdb') + self.noscrub() + done)
+        self.assertEqual(info['scrub']['status'], 'finished')
+        self.assertEqual(info['scrub']['errors'], 3)   # the summary's numbers are the error counts
+        self.assertEqual(info['scrub']['last_at'],
+                         int(time.mktime(time.strptime('Fri Dec 4 02:30:12 2026', u.C200_SCRUB_TIME))))
+
+    def test_parse_c200_reads_a_scrub_in_progress(self):
+        running = self.scrub(start='Fri Dec  4 02:30:12 2026', status='in progress')
+        info = u.parse_c200(self.LIVE + self.smart('sda') + self.smart('sdb') + self.noscrub() + running)
+        self.assertEqual(info['scrub'], dict(last_at=int(time.mktime(time.strptime('Fri Dec 4 02:30:12 2026',
+                                                                                   u.C200_SCRUB_TIME))),
+                                             status='in progress', errors=0))
 
     def test_c200_probe_failure_is_offline_and_never_raises(self):
         for rc, probe in ((124, 'timed out after 12s'), (255, 'ssh: connect to host 192.168.0.5 port 22: No route to host'), (0, '')):

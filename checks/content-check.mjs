@@ -6,10 +6,6 @@ const original=await api.json();
 // The preview has no /api/fleet (it 404s), so Recovery readiness renders its 'no data' note. Feed the live
 // fleet reading so the panel that names what stays off-site is on screen.
 const liveFleet=await(await context.request.get('http://192.168.0.2/api/fleet')).json();
-// The C200 probe (4 Dec 2026, df93f12) put fleet.c200 in the live reading, which appends two 'No SMART' drive rows
-// to Storage. The fixture is pinned here (like ip_matrix below) so the drive badges do not depend on whether that
-// probe is deployed on the dashboard host yet.
-delete liveFleet.c200;
 let data=structuredClone(original);const now=Math.floor(Date.now()/1000);
 const stamp=s=>Object.assign(s,{online:true,last_attempt_at:now,last_success_at:now,error:null});
 stamp(data.pve);stamp(data.unraid);stamp(data.scrutiny);stamp(data.pihole.primary);stamp(data.pihole.secondary);stamp(data.media.sabnzbd);
@@ -45,7 +41,15 @@ await expect(p.locator('.activity-panel')).toContainText('MB/s');
 await expect(p.locator('.quick-launch__pill')).toHaveCount(3);
 await expect(p.locator('.service-list')).toHaveCount(0);
 await p.getByRole('button',{name:'Storage',exact:true}).click();
-for(const badge of await p.locator('.drive-row .badge').all())await expect(badge).toHaveText('Unknown');
+// Scrutiny is stale in this fixture, so every Scrutiny row reads Unknown. The C200 rows are asserted separately
+// (4 Dec 2026, SPEC-c200-health-20261204): their badge is the live probe's verdict, so only its shape is pinned.
+for(const row of await p.locator('.drive-row').all()){
+ if((await row.innerText()).includes('(C200)'))continue;
+ await expect(row.locator('.badge')).toHaveText('Unknown');
+}
+await expect(p.locator('.drive-row').filter({hasText:'(C200)'})).toHaveCount(2);
+for(const badge of await p.locator('.drive-row').filter({hasText:'(C200)'}).locator('.badge').all())
+ await expect(badge).toHaveText(/^(Healthy|Warning|Failing|Unknown)$/);
 // Network map (11 Nov 2026): 20 hosts in address order, .21 between .20 and .22, no retired names.
 await p.getByRole('button',{name:'Network & DNS',exact:true}).click();
 expect(await p.locator('.network-map a .ip-square').allTextContents()).toEqual(MAP.map(r=>r[0]));

@@ -139,6 +139,85 @@ def c200_checks(c200):
     full = number('disk_pct')
     if full is not None:
         out['c200-disk'] = (full >= 85, 'C200 storage filling', f'/mnt/data (Btrfs RAID1) is {full}% full.', 3)
+    out.update(c200_health_checks(c200))
+    return out
+
+
+# Drive health on the C200 (SPEC-c200-health-20261204). A dead mirror half or a quietly failing disk used to be
+# invisible: the box only spoke about temperatures, the SoC and fullness. The baseline below is what the probe
+# measured live on 4 Dec 2026 (sda 0, sdb 0 reallocated), so today "above the baseline" means "any".
+C200_REALLOC_BASELINE = 0
+C200_SCRUB_MAX_DAYS = 40   # the monthly scrub runs on the 1st; 40 days allows one missed month
+
+
+def c200_health_checks(c200):
+    """Mirror state, SMART counters, Btrfs error counters and the monthly scrub for the CTERA C200.
+
+    Every value comes from the fleet probe (updates/homelab_update.py parse_c200). What the probe could not read is
+    None and is never alerted on, so a probe gap cannot invent a drive failure. The SMART rule is the probe's own
+    c200_verdict: SMART FAILED, a pending or uncorrectable sector, or reallocated above the baseline."""
+    out = {}
+    drives = c200.get('drives') or {}
+    mirror = c200.get('mirror') or {}
+    devices, missing, degraded = mirror.get('devices'), mirror.get('missing'), mirror.get('degraded')
+    if devices is not None or missing is not None or degraded is not None:
+        why = [f'only {devices} device(s) in the filesystem'] if devices is not None and devices < 2 else []
+        if missing:
+            why.append('a device is missing')
+        if degraded:
+            why.append('mounted degraded')
+        out['c200-mirror'] = (bool(why), 'C200 mirror is degraded',
+                              ('Btrfs RAID1 on /mnt/data: ' + '; '.join(why) + '.') if why
+                              else f'Btrfs RAID1 on /mnt/data: {devices} devices, none missing, not degraded.', 5)
+    problems, summary = [], []
+    for name, drive in sorted(drives.items()):
+        counts = {label: drive.get(key) for key, label in (('reallocated', 'reallocated'), ('pending', 'pending'),
+                                                           ('uncorrectable', 'uncorrectable'),
+                                                           ('hours', 'power-on hours'))}
+        if drive.get('smart_ok') is None and all(value is None for value in counts.values()):
+            continue   # no SMART reading for this drive at all: nothing to judge, and no recovery to send
+        if drive.get('smart_ok') is False:
+            problems.append(f'{name} SMART FAILED')
+        for label in ('pending', 'uncorrectable'):
+            if (counts[label] or 0) > 0:
+                problems.append(f'{name} {counts[label]} {label} sector(s)')
+        if counts['reallocated'] is not None and counts['reallocated'] > C200_REALLOC_BASELINE:
+            problems.append(f'{name} {counts["reallocated"]} reallocated (baseline {C200_REALLOC_BASELINE})')
+        text = ['SMART ' + ('FAILED' if drive.get('smart_ok') is False else 'passed')] if drive.get('smart_ok') is not None else []
+        text += [f'{counts[label]} {label}' for label in ('reallocated', 'pending', 'uncorrectable', 'power-on hours')
+                 if counts[label] is not None]
+        if text:
+            summary.append(f'{name}: ' + ', '.join(text))
+    if problems or summary:
+        out['c200-smart'] = (bool(problems), 'C200 drive health',
+                             ('; '.join(problems) + '. ' if problems else '')
+                             + ('; '.join(summary) + '.' if summary else 'No SMART reading for either drive.'), 4)
+    counters = {name: drive.get('btrfs_errors') for name, drive in drives.items()
+                if isinstance(drive.get('btrfs_errors'), int)}
+    if counters:
+        bad = {name: value for name, value in counters.items() if value > 0}
+        out['c200-btrfs-errors'] = (bool(bad), 'C200 Btrfs errors',
+                                    ('; '.join(f'{name}: {value} error counter(s)' for name, value in sorted(bad.items())) + '.')
+                                    if bad else 'No Btrfs device error counters set on ' + ', '.join(sorted(counters)) + '.', 4)
+    scrub = c200.get('scrub') or {}
+    status, errors, last = scrub.get('status'), scrub.get('errors'), scrub.get('last_at')
+    if status is not None or errors is not None or last is not None:
+        why, age = [], None
+        if errors:
+            why.append(f'the last scrub reported {errors} error(s)')
+        if status == 'finished' and last:
+            age = (time.time() - last) / 86400
+            if age > C200_SCRUB_MAX_DAYS:
+                why.append(f'the last finished scrub was {int(age)} days ago')
+        if why:
+            detail = 'Btrfs scrub on /mnt/data: ' + ' and '.join(why) + '.'
+        elif age is not None:
+            detail = f'Btrfs scrub on /mnt/data: last one finished {int(age)} days ago, {errors or 0} errors.'
+        elif status:
+            detail = f'Btrfs scrub on /mnt/data: {status}, {errors or 0} errors.'
+        else:
+            detail = 'Btrfs scrub on /mnt/data: no scrub has run yet.'
+        out['c200-scrub'] = (bool(why), 'C200 monthly scrub', detail, 3)
     return out
 
 
@@ -826,7 +905,8 @@ def header_text(text):
 # overview services ai media network fleet storage infra updates. 'infra' redirects to Operations > Backups and
 # 'updates' to Hosts > Updates; Operations > Logs needs an app update (nightly alerts land on Backups until then).
 PAGES = (('cloud-', 'infra'), ('config-backup', 'infra'), ('restore-', 'infra'), ('smart-', 'storage'),
-         ('c200-hdd', 'storage'), ('c200-', 'fleet'),
+         ('c200-hdd', 'storage'), ('c200-smart', 'storage'), ('c200-mirror', 'storage'), ('c200-btrfs', 'storage'),
+         ('c200-scrub', 'storage'), ('c200-', 'fleet'),
          ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
          ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'))
 SNOOZE = ('http, Snooze 2 h, http://192.168.0.2/api/action/maintenance, method=POST, headers.X-Dashboard-Action=1, '

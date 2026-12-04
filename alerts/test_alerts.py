@@ -1,4 +1,4 @@
-import json, re, sys, tempfile, unittest
+import json, re, sys, tempfile, time, unittest
 from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
@@ -537,3 +537,97 @@ class C200AlertTests(unittest.TestCase):
     def test_the_alert_opens_the_page_that_shows_the_reading(self):
         self.assertEqual(a.page_for('c200-hdd-temp'), 'storage')
         self.assertEqual(a.page_for('c200-soc-temp'), 'fleet')
+        for key in ('c200-smart', 'c200-mirror', 'c200-btrfs-errors', 'c200-scrub'):
+            self.assertEqual(a.page_for(key), 'storage', key)
+
+
+class C200HealthAlertTests(unittest.TestCase):
+    """SPEC-c200-health-20261204 Part 2: a dead mirror half, a failing disk, Btrfs error counters, the monthly scrub."""
+
+    HEALTH_KEYS = {'c200-mirror', 'c200-smart', 'c200-btrfs-errors', 'c200-scrub'}
+
+    def probe(self, **over):
+        out = {'online': True, 'ip': '192.168.0.5', 'disk_pct': 11, 'sda_temp_c': 48.0, 'sdb_temp_c': 46.0,
+               'max_hdd_temp_c': 48.0, 'board_temp_c': 46.0, 'soc_temp_c': 70.4,
+               # What the probe measured live on 4 Dec 2026: both drives PASSED, 0 reallocated, mirror whole.
+               'drives': {'sda': dict(smart_ok=True, reallocated=0, pending=0, uncorrectable=0, hours=39958,
+                                      btrfs_errors=0, verdict='healthy'),
+                          'sdb': dict(smart_ok=True, reallocated=0, pending=0, uncorrectable=0, hours=7207,
+                                      btrfs_errors=0, verdict='healthy')},
+               'mirror': dict(devices=2, missing=False, degraded=False),
+               'scrub': dict(last_at=None, status=None, errors=0)}
+        out.update(over)
+        return out
+
+    def drive(self, name='sda', **over):
+        drives = {k: dict(v) for k, v in self.probe()['drives'].items()}
+        drives[name].update(over)
+        return self.probe(drives=drives)
+
+    def test_a_healthy_c200_reports_every_check_and_stays_quiet(self):
+        checks = a.c200_checks(self.probe())
+        self.assertTrue(self.HEALTH_KEYS <= set(checks), sorted(checks))
+        self.assertFalse(any(bad for bad, *_ in checks.values()), checks)
+        self.assertEqual({checks[k][3] for k in self.HEALTH_KEYS}, {5, 4, 3})
+
+    def test_a_missing_mirror_half_is_critical(self):
+        for over in (dict(mirror=dict(devices=1, missing=True, degraded=True)),
+                     dict(mirror=dict(devices=2, missing=True, degraded=False)),
+                     dict(mirror=dict(devices=2, missing=False, degraded=True)),
+                     dict(mirror=dict(devices=1, missing=False, degraded=False))):
+            with self.subTest(over=over):
+                mirror = a.c200_checks(self.probe(**over))['c200-mirror']
+                self.assertTrue(mirror[0])
+                self.assertEqual(mirror[3], 5)
+                self.assertIn('/mnt/data', mirror[2])
+
+    def test_smart_failure_pending_uncorrectable_and_reallocated_alert(self):
+        for over in (dict(smart_ok=False), dict(pending=1), dict(uncorrectable=1),
+                     dict(reallocated=a.C200_REALLOC_BASELINE + 1)):
+            with self.subTest(over=over):
+                smart = a.c200_checks(self.drive(**over))['c200-smart']
+                self.assertTrue(smart[0], over)
+                self.assertEqual(smart[3], 4)
+                self.assertIn('sda', smart[2])
+        quiet = a.c200_checks(self.drive(reallocated=a.C200_REALLOC_BASELINE))['c200-smart']
+        self.assertFalse(quiet[0])
+        self.assertIn('39958 power-on hours', quiet[2])   # the reading itself is in the notification
+
+    def test_btrfs_error_counters_alert_per_device(self):
+        self.assertTrue(a.c200_checks(self.drive('sdb', btrfs_errors=4))['c200-btrfs-errors'][0])
+        bad = a.c200_checks(self.drive('sdb', btrfs_errors=4))['c200-btrfs-errors']
+        self.assertEqual(bad[3], 4)
+        self.assertIn('sdb: 4', bad[2])
+        self.assertNotIn('sda', bad[2])
+        self.assertFalse(a.c200_checks(self.drive(btrfs_errors=0))['c200-btrfs-errors'][0])
+
+    def test_a_counter_the_probe_could_not_read_is_not_an_error(self):
+        # A partial device-stats list leaves btrfs_errors None: no key, so no alert and no false recovery.
+        checks = a.c200_checks(self.probe(drives={'sda': dict(smart_ok=True, reallocated=None, pending=None,
+                                                             uncorrectable=None, hours=None, btrfs_errors=None,
+                                                             verdict='unknown')}))
+        self.assertNotIn('c200-btrfs-errors', checks)
+        self.assertFalse(checks['c200-smart'][0])
+
+    def test_scrub_alerts_on_errors_and_on_a_scrub_older_than_40_days(self):
+        stale = a.c200_checks(self.probe(scrub=dict(last_at=time.time() - (a.C200_SCRUB_MAX_DAYS + 10) * 86400,
+                                                    status='finished', errors=0)))['c200-scrub']
+        self.assertTrue(stale[0])
+        self.assertEqual(stale[3], 3)
+        self.assertIn('days ago', stale[2])
+        errors = a.c200_checks(self.probe(scrub=dict(last_at=time.time() - 3 * 86400, status='finished', errors=3)))
+        self.assertTrue(errors['c200-scrub'][0])
+        self.assertIn('3 error', errors['c200-scrub'][2])
+
+    def test_a_recent_clean_scrub_a_running_scrub_and_no_scrub_at_all_are_quiet(self):
+        recent = self.probe(scrub=dict(last_at=time.time() - 10 * 86400, status='finished', errors=0))
+        self.assertFalse(a.c200_checks(recent)['c200-scrub'][0])
+        running = self.probe(scrub=dict(last_at=time.time(), status='in progress', errors=0))
+        self.assertFalse(a.c200_checks(running)['c200-scrub'][0])
+        self.assertFalse(a.c200_checks(self.probe())['c200-scrub'][0])   # no scrub has run yet (Part 2 is new)
+
+    def test_a_probe_without_the_health_fields_says_nothing_about_health(self):
+        # The probe deployed before this change reports temperatures only; it must not raise drive alerts.
+        temps = a.c200_checks({'online': True, 'ip': '192.168.0.5', 'disk_pct': 6, 'sda_temp_c': 53.0,
+                               'sdb_temp_c': 50.0, 'max_hdd_temp_c': 53.0, 'board_temp_c': 48.0, 'soc_temp_c': 71.8})
+        self.assertEqual(set(temps) & self.HEALTH_KEYS, set())

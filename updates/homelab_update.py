@@ -180,6 +180,26 @@ for h in /sys/class/hwmon/hwmon*; do
     echo "H $n|$b|$(basename "$f" _input)|$(cat "$f")"
   done
 done
+# Drive health (4 Dec 2026, SPEC-c200-health-20261204). smartctl runs at most once an hour: its raw output is
+# cached on the box in /tmp and reused while it is younger than 3600 s. `-n standby` never wakes a spun-down disk,
+# and a standby or failed read keeps the cached file instead of replacing it, so the last known values survive.
+# Then the Btrfs mirror: per-device error counters, the device list, whether the mount is degraded, the last scrub.
+# The SMART section is last on purpose: this box has no `timeout` applet, so a hung read is bounded only by the
+# caller's 12 s (which costs the health fields, and the temperatures too, since a timeout keeps no output).
+now=$(date +%s)
+for d in sda sdb; do
+  f=/tmp/c200-smart-$d.txt
+  m=$(date -r "$f" +%s 2>/dev/null)
+  if [ -z "$m" ] || [ $((now - m)) -ge 3600 ]; then
+    smartctl -n standby -H -A /dev/$d > "$f.new" 2>&1
+    if [ "$?" -eq 0 ]; then mv -f "$f.new" "$f"; else rm -f "$f.new"; fi
+  fi
+  [ -f "$f" ] && grep -E 'self-assessment test result|SMART Health Status|^ *(5|9|197|198) ' "$f" | sed "s#^#S $d|#"
+done
+echo "V $(btrfs device stats /mnt/data 2>&1 | tr '\n' ';')"
+echo "W $(btrfs filesystem show /mnt/data 2>&1 | tr '\n' ';')"
+echo "X $(awk '$2=="/mnt/data"{print ($0 ~ /degraded/ ? "degraded" : "ok")}' /proc/mounts | head -1)"
+echo "Y $(btrfs scrub status /mnt/data 2>&1 | tr '\n' ';')"
 '''
 
 C200_DRIVES = ('sda', 'sdb')      # the two bays, in probe order
@@ -187,12 +207,36 @@ C200_BOARD_CHIP = 'nct7802'       # board sensor
 C200_BOARD_FIELD = 'temp4'        # the one input wired to the board thermistor
 C200_SOC_CHIP = 'thermal'         # d0018300.thermal
 C200_SOC_FIELD = 'temp1'
+C200_SMART_ATTRS = {'5': 'reallocated', '9': 'hours', '197': 'pending', '198': 'uncorrectable'}
+C200_REALLOC_BASELINE = 0         # measured live 4 Dec 2026: sda 0, sdb 0. Anything above it is a warning.
+C200_BTRFS_COUNTERS = ('write_io_errs', 'read_io_errs', 'flush_io_errs', 'corruption_errs', 'generation_errs')
+C200_SCRUB_TIME = '%a %b %d %H:%M:%S %Y'   # btrfs-progs prints ctime(): "Fri Dec  4 02:30:12 2026"
+
+
+def c200_verdict(drive, baseline=C200_REALLOC_BASELINE):
+    """One C200 drive's health for the dashboard badge: SMART's own verdict first, then the counters that matter.
+
+    A counter that could not be read does not lower the verdict (SMART's own health already weighs its thresholds),
+    but a drive with no SMART reading at all is Unknown, never Healthy. homelab_alerts applies the same rule."""
+    if drive.get('smart_ok') is None:
+        return 'unknown'
+    if drive['smart_ok'] is False:
+        return 'failing'
+    if ((drive.get('pending') or 0) > 0 or (drive.get('uncorrectable') or 0) > 0
+            or (drive.get('reallocated') or 0) > baseline):
+        return 'warning'
+    return 'healthy'
 
 
 def parse_c200(text):
     """C200 probe output -> fleet['c200'] fields. A sensor that is missing or unreadable stays None."""
     info = dict(uptime_s=None, load=None, ram_pct=None, disk_pct=None, sda_temp_c=None, sdb_temp_c=None,
-                max_hdd_temp_c=None, board_temp_c=None, soc_temp_c=None)
+                max_hdd_temp_c=None, board_temp_c=None, soc_temp_c=None,
+                drives={name: dict(smart_ok=None, reallocated=None, pending=None, uncorrectable=None, hours=None,
+                                   btrfs_errors=None, verdict='unknown') for name in C200_DRIVES},
+                mirror=dict(devices=None, missing=None, degraded=None), scrub=dict(last_at=None, status=None,
+                                                                                   errors=None))
+    dev_stats = {}
     num = lambda v: float(v) if str(v).strip().replace('.', '', 1).replace('-', '', 1).isdigit() else None
     drives, chips = [], {}
     for line in text.splitlines():
@@ -220,6 +264,45 @@ def parse_c200(text):
                 drives.append(((block.split() or [''])[0], temp))
             else:
                 chips.setdefault(name, {})[field] = temp
+        elif kind == 'S':   # cached smartctl output: the health line and the four attributes we watch
+            device, _, rest = rest.partition('|')
+            drive = info['drives'].get(device)
+            fields = rest.split()
+            if drive is None or not fields:
+                continue
+            if 'self-assessment' in rest or rest.startswith('SMART Health Status'):
+                word = fields[-1].rstrip('!').upper()
+                drive['smart_ok'] = True if word in ('PASSED', 'OK') else False if word else None
+            elif fields[0] in C200_SMART_ATTRS and len(fields) > 9:   # RAW_VALUE is the table's tenth column
+                raw = fields[9]
+                drive[C200_SMART_ATTRS[fields[0]]] = int(raw) if raw.isdigit() else None
+        elif kind == 'V':   # btrfs device stats, one ";"-separated line per counter
+            for chunk in rest.split(';'):
+                found = re.match(r'\s*\[/dev/(\w+)\]\.(\w+)\s+(-?\d+)', chunk)
+                if found and found.group(2) in C200_BTRFS_COUNTERS:
+                    dev_stats.setdefault(found.group(1), {})[found.group(2)] = int(found.group(3))
+        elif kind == 'W':   # btrfs filesystem show: the device count, and whether any device is missing
+            found = re.search(r'Total devices (\d+)', rest)
+            if found:
+                info['mirror']['devices'] = int(found.group(1))
+                info['mirror']['missing'] = 'missing' in rest.lower()
+        elif kind == 'X' and rest.strip() in ('degraded', 'ok'):
+            info['mirror']['degraded'] = rest.strip() == 'degraded'
+        elif kind == 'Y':   # btrfs scrub status, one ";"-separated line per field
+            for line in rest.split(';'):
+                key, _, value = line.strip().partition(':')
+                key, value = key.strip().lower(), value.strip()
+                if not value:
+                    continue
+                if key.startswith('scrub started'):
+                    try:
+                        info['scrub']['last_at'] = int(time.mktime(time.strptime(' '.join(value.split()), C200_SCRUB_TIME)))
+                    except ValueError:
+                        pass
+                elif key == 'status':
+                    info['scrub']['status'] = value.lower()
+                elif key.startswith('error summary'):
+                    info['scrub']['errors'] = sum(int(n) for n in re.findall(r'\d+', value))
     for index, (device, temp) in enumerate(drives[:len(C200_DRIVES)]):
         # The device symlink usually names the disk; when it is empty, keep the probe order (sda, then sdb).
         name = device if device in C200_DRIVES else C200_DRIVES[index]
@@ -231,6 +314,13 @@ def parse_c200(text):
         readings = next((temps for name, temps in chips.items() if chip in name), None) or {}
         # The named input first; if a kernel numbers it differently, the chip's hottest reading is still this device.
         info[key] = readings.get(field, max(readings.values(), default=None))
+    for device, counters in dev_stats.items():
+        drive = info['drives'].get(device)
+        # Only the full set of five counters is a reading: a partial list must not look like a clean report.
+        if drive is not None and len(counters) == len(C200_BTRFS_COUNTERS):
+            drive['btrfs_errors'] = sum(counters.values())
+    for drive in info['drives'].values():
+        drive['verdict'] = c200_verdict(drive)
     return info
 
 
