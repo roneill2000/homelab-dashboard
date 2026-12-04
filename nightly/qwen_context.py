@@ -169,10 +169,13 @@ def build(prompt,storage,telemetry,snapshot,now,base,services=None,fleet=None):
         sections['hosts']['orangepi']['role']='Orange Pi Zero 2W at 192.168.0.10: Pi-hole replica (second DNS), Uptime Kuma, nebula-sync copying Pi-hole settings from .11.'
     if fleet_ok and isinstance(f.get('c200'),dict):
         sections['hosts']['c200']=pick(f['c200'],'online ip uptime_s load ram_pct disk_pct sda_temp_c sdb_temp_c max_hdd_temp_c board_temp_c soc_temp_c')
-        sections['hosts']['c200']['role']=('CTERA Components C200 at 192.168.0.5: ARM NAS box running OpenWrt, holding /mnt/data '
-            'as a two-disk Btrfs RAID1 over sda (Hitachi HUA72303 3 TB) and sdb (HGST HUS724030AL 3 TB), verified with btrfs '
-            'filesystem df and sysfs on 4 Dec 2026. Temperatures are its own hwmon sensors (drivetemp per disk, nct7802 board, '
-            'Marvell thermal for the SoC), read over SSH without spinning the disks up. It is not in Scrutiny, so no SMART data.')
+        # clean() clamps every string to 400 characters, so these facts have to fit that: the thresholds are the part
+        # that must survive (tests/test_qwen_context.py), the prose is what gives way.
+        sections['hosts']['c200']['role']=('CTERA C200 at 192.168.0.5: ARM NAS on OpenWrt; /mnt/data is two-disk Btrfs RAID1 '
+            '(sda HUA72303 + sdb HUS724030AL, 3 TB each, verified 2026-12-04). Temps are its own hwmon sensors '
+            'over SSH (drivetemp, nct7802 board, Marvell SoC), no spin-up; not in Scrutiny (no SMART). '
+            'Alerts (hourly): sda/sdb >=58 degC warn, >=60 crit; SoC >=85 crit; /mnt/data >=85% warn, >=90% crit; '
+            'probe fails 3 reads in a row.')
     sections['containers']=fleet_source('containers','All Unraid Docker containers, including stopped ones.')
     if sections['containers']['fresh']:sections['containers']['unraid']=f['containers'][:30]
     sections['updates']=fleet_source('updates','From the last Updates-page check; not a live package query.')

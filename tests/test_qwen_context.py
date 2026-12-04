@@ -42,6 +42,13 @@ class ContextTests(unittest.TestCase):
         self.assertEqual((source['sda_temp_c'], source['sdb_temp_c'], source['board_temp_c'], source['soc_temp_c'],
                           source['disk_pct']), (53.0, 50.0, 49.0, 70.4, 6))
         self.assertIn('Btrfs RAID1', source['role'])
+        # Part 5: the alert thresholds the agent has to quote back sit in the same facts string, so a question about
+        # "is 59 C on sda a problem?" is answerable without guessing.
+        for threshold in ('>=58 degC warn', '>=60 crit', 'SoC >=85 crit', '>=90% crit', '3 reads in a row'):
+            self.assertIn(threshold, source['role'])
+        # clean() clamps strings at 400 chars: if the facts outgrow that, the thresholds are what gets cut, so pin it.
+        self.assertLessEqual(len(source['role']), 400)
+        self.assertTrue(source['role'].endswith('in a row.'), source['role'][-40:])
         # The word 'token' appears in a recorded config fact, so check the field form and the value, like the
         # privacy test above: pick() has no token in its allow-list.
         built = str(c.build('is the C200 drive temperature OK?', {}, {}, {}, 1000, {'disks':[]}, fleet=fleet))
