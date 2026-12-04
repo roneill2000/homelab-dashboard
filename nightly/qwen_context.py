@@ -48,7 +48,7 @@ RECORDED = {
 
 KEYWORDS = {
     'storage': r'disk|cache|scratch|smb|space|full|storag|read|write|mover|slow|latency|speed|usage',
-    'hosts': r'host|proxmox|unraid|cpu|ram|memory|load|container|docker|guest|vm|system|orange|\bpi\b|kuma|nebula|replica',
+    'hosts': r'host|proxmox|unraid|cpu|ram|memory|load|container|docker|guest|vm|system|orange|\bpi\b|kuma|nebula|replica|\bc200\b|ctera',
     'services': r'service|online|offline|down|reach|memos|homepage|where|address|port|url|inventory',
     'recovery': r'\b(?:backups?|restores?|parity|raid|mover|cache)\b',
     'health': r'smart|health|temperature|hot|drive|disk|fail|error',
@@ -167,6 +167,12 @@ def build(prompt,storage,telemetry,snapshot,now,base,services=None,fleet=None):
     if fleet_ok and isinstance(f.get('pi'),dict):
         sections['hosts']['orangepi']=pick(f['pi'],'online ip os kernel cpus cpu load ram_pct temp_c disk_pct uptime_s pihole failed_units containers')
         sections['hosts']['orangepi']['role']='Orange Pi Zero 2W at 192.168.0.10: Pi-hole replica (second DNS), Uptime Kuma, nebula-sync copying Pi-hole settings from .11.'
+    if fleet_ok and isinstance(f.get('c200'),dict):
+        sections['hosts']['c200']=pick(f['c200'],'online ip uptime_s load ram_pct disk_pct sda_temp_c sdb_temp_c max_hdd_temp_c board_temp_c soc_temp_c')
+        sections['hosts']['c200']['role']=('CTERA Components C200 at 192.168.0.5: ARM NAS box running OpenWrt, holding /mnt/data '
+            'as a two-disk Btrfs RAID1 over sda (Hitachi HUA72303 3 TB) and sdb (HGST HUS724030AL 3 TB), verified with btrfs '
+            'filesystem df and sysfs on 4 Dec 2026. Temperatures are its own hwmon sensors (drivetemp per disk, nct7802 board, '
+            'Marvell thermal for the SoC), read over SSH without spinning the disks up. It is not in Scrutiny, so no SMART data.')
     sections['containers']=fleet_source('containers','All Unraid Docker containers, including stopped ones.')
     if sections['containers']['fresh']:sections['containers']['unraid']=f['containers'][:30]
     sections['updates']=fleet_source('updates','From the last Updates-page check; not a live package query.')

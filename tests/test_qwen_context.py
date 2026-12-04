@@ -31,6 +31,24 @@ class ContextTests(unittest.TestCase):
         self.assertIn('logs',c.topics('Why did filebrowser fail?'))
         self.assertIn('downloads',c.topics('Why is SAB slow?'))
         self.assertIn('ai',c.topics('Gemma context and VRAM?'))
+    def test_c200_host_context_carries_temps_and_capacity(self):
+        # SPEC-c200-temps-20261203: the nightly reviewer must be able to answer "is the C200 hot?" from context.
+        fleet = {'observed_at': 1000, 'c200': {'online': True, 'ip': '192.168.0.5', 'uptime_s': 24170,
+                 'load': [0.11, 0.62, 4.16], 'ram_pct': 8.5, 'disk_pct': 6, 'sda_temp_c': 53.0, 'sdb_temp_c': 50.0,
+                 'max_hdd_temp_c': 53.0, 'board_temp_c': 49.0, 'soc_temp_c': 70.4, 'token': 'private'}}
+        source = c.build('is the C200 drive temperature OK?', {}, {}, {}, 1000, {'disks':[]}, fleet=fleet)['sources']['hosts']['c200']
+        # Freshness for fleet-derived hosts is the gate itself (observed_at within 180 s), like orangepi: no key.
+        self.assertEqual((source['online'], source['ip']), (True, '192.168.0.5'))
+        self.assertEqual((source['sda_temp_c'], source['sdb_temp_c'], source['board_temp_c'], source['soc_temp_c'],
+                          source['disk_pct']), (53.0, 50.0, 49.0, 70.4, 6))
+        self.assertIn('Btrfs RAID1', source['role'])
+        # The word 'token' appears in a recorded config fact, so check the field form and the value, like the
+        # privacy test above: pick() has no token in its allow-list.
+        built = str(c.build('is the C200 drive temperature OK?', {}, {}, {}, 1000, {'disks':[]}, fleet=fleet))
+        for secret in ("'token'", 'private'):
+            self.assertNotIn(secret, built)
+        self.assertIn('hosts', c.topics('is the C200 drive temperature OK?'))
+
     def test_pruning_explicit_and_eventually_terminates(self):
         ev=self.build('proxmox disk network services')
         for i in range(30):

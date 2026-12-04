@@ -17,6 +17,9 @@ import qwen_proxy
 import storage_monitor
 import ai_monitor   # only for the preview fallback: the deployed answer exists once the patch is live
 storage_monitor.activity_monitor.TELEMETRY = 'http://192.168.0.2/api/telemetry'
+# The unified temperature series (SPEC-c200-temps-20261203) are sampled from the live dashboard's own answers, so a
+# preview graphs the same 24 h history as production without running a second probe anywhere on the fleet.
+storage_monitor.FLEET_URL = 'http://192.168.0.2/api/fleet'
 storage_monitor.start()
 
 # Read-only GET routes the app polls, proxied to the live dashboard (SPEC 2026-11-19 Part C.3): previews then

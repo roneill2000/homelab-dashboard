@@ -99,11 +99,46 @@ def checks(t, s, f, now):
                     out['pi-disk'] = (pi['disk_pct'] >= 85, 'Orange Pi SD card filling', f"{pi['disk_pct']}% used.", 3)
                 if isinstance(pi.get('temp_c'), (int, float)):
                     out['pi-temp'] = (pi['temp_c'] >= 75, 'Orange Pi running hot', f"{pi['temp_c']} °C.", 3)
+        out.update(c200_checks(f.get('c200')))
         upd = f.get('updates') or {}
         failed = upd.get('failed') or []
         out['updates-failed'] = (bool(failed), 'Update run failed',
                                  '; '.join(f"{x['name']}: {x.get('detail')}" + (f" ({x['rollback']})" if x.get('rollback') else '') for x in failed) or 'No failed updates.', 5)
         out.update(smart_checks(f.get('smart'), now))
+    return out
+
+
+# The C200 has no other ntfy sender (see alerts/SENDERS.md), so these three checks are its only voice.
+# The readings are the box's own hwmon sensors, read by the fleet probe over SSH without spinning the disks
+# up. The thresholds are the spec's (SPEC-c200-temps-20261203 Part 4): a drive at 58/60 °C or an SoC at
+# 85 °C is not a busy moment on a two-bay box in an air-conditioned rack, it means airflow or a disk is wrong.
+def c200_checks(c200):
+    """Drive temperature, SoC temperature and /mnt/data fullness for the CTERA C200 (SPEC-c200-temps-20261203).
+
+    A failed probe (no c200 key, or online False) returns nothing: that is the fleet-staleness check's job."""
+    out = {}
+    if not isinstance(c200, dict) or c200.get('online') is not True:
+        return out
+
+    def number(key):
+        value = c200.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    drives = ', '.join(f'{label} {value:.0f} °C' for label, value in (('sda', number('sda_temp_c')), ('sdb', number('sdb_temp_c')))
+                       if value is not None)
+    hottest = number('max_hdd_temp_c')
+    if hottest is not None:
+        high, warm = hottest >= 60, hottest >= 58
+        out['c200-hdd-temp'] = (warm, 'C200 drive at max temp' if high else 'C200 drive running warm',
+                                (drives or f'Hottest drive {hottest:.0f} °C') + '; warns from 58 °C, max temp from 60 °C.',
+                                5 if high else 3)
+    soc, board = number('soc_temp_c'), number('board_temp_c')
+    if soc is not None:
+        out['c200-soc-temp'] = (soc >= 85, 'C200 SoC running hot',
+                                f'SoC {soc:.0f} °C, alerts from 85 °C' + (f'; board {board:.0f} °C.' if board is not None else '.'), 3)
+    full = number('disk_pct')
+    if full is not None:
+        out['c200-disk'] = (full >= 85, 'C200 storage filling', f'/mnt/data (Btrfs RAID1) is {full}% full.', 3)
     return out
 
 
@@ -791,6 +826,7 @@ def header_text(text):
 # overview services ai media network fleet storage infra updates. 'infra' redirects to Operations > Backups and
 # 'updates' to Hosts > Updates; Operations > Logs needs an app update (nightly alerts land on Backups until then).
 PAGES = (('cloud-', 'infra'), ('config-backup', 'infra'), ('restore-', 'infra'), ('smart-', 'storage'),
+         ('c200-hdd', 'storage'), ('c200-', 'fleet'),
          ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
          ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'))
 SNOOZE = ('http, Snooze 2 h, http://192.168.0.2/api/action/maintenance, method=POST, headers.X-Dashboard-Action=1, '

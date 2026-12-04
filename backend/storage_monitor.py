@@ -34,6 +34,7 @@ def initialize():
     with connect() as db:
         db.execute('CREATE TABLE IF NOT EXISTS capacity_samples (id TEXT, ts INTEGER, free_bytes REAL, size_bytes REAL, PRIMARY KEY(id, ts))')
         db.execute('CREATE TABLE IF NOT EXISTS samples (id TEXT, ts INTEGER, read_bps REAL, write_bps REAL, used_pct REAL, latency_ms REAL, PRIMARY KEY(id, ts))')
+        db.execute(TEMP_TABLE)
 
     activity_monitor.initialize(connect)
     gpu_monitor.initialize(connect)
@@ -72,12 +73,17 @@ def fetch(host):
     return out
 
 def collect():
+    temps_now = int(time.time())   # the temperature sample runs on its own ~1-minute cadence inside this 10 s tick
+    temps_futures = None
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         futures = {host: pool.submit(fetch, host) for host in ('192.168.0.3', '192.168.0.4')}
         ai_future=pool.submit(ai_monitor.collect)
         gpu_future=pool.submit(gpu_monitor.fetch)
         pc_future=pool.submit(energy_monitor.fetch_pc)
         downloads = {'sab':pool.submit(activity_monitor.sab_rate), 'rdt':pool.submit(activity_monitor.debrid_rate)}
+        # The temperature sample rides along in this pool so its two local fetches never delay the 10 s tick.
+        if temps_due(temps_now):
+            temps_futures = [pool.submit(get_json, activity_monitor.TELEMETRY), pool.submit(get_json, FLEET_URL)]
         hosts = {}
         for host, future in futures.items():
             try:
@@ -88,6 +94,12 @@ def collect():
         for name, future in downloads.items():
             try: download_results[name] = future.result()
             except Exception: download_results[name] = None
+        temps_sources = [future.result() for future in temps_futures] if temps_futures else None
+        if temps_sources is not None:
+            try:
+                collect_temps(connect, temps_now, *temps_sources)
+            except Exception as exc:
+                print('Temperature collector:', type(exc).__name__, flush=True)
     gpu_error=None
     try:gpu=gpu_future.result()
     except Exception as exc:
@@ -204,8 +216,129 @@ def exhaustion_estimate(rows,now):
 
 
 
+# ---------- unified 24-hour temperature history (SPEC-c200-temps-20261203) ----------
+# One normalized series per sensor, for every machine the homelab can read a temperature from: the Proxmox
+# and Unraid CPUs and the Unraid drives, the Orange Pi, and the CTERA C200 (two drives, board, SoC). Each
+# sample is taken from answers the dashboard already produces - Homepage /api/telemetry and the Proxmox
+# fleet probe's cached /api/fleet - so this costs no extra SSH and never wakes a spun-down disk.
+TEMP_TABLE = 'CREATE TABLE IF NOT EXISTS temp_samples (device TEXT NOT NULL, ts INTEGER NOT NULL, temp_c REAL NOT NULL, PRIMARY KEY (device, ts))'
+TEMP_SAMPLE_SECONDS = 55     # about one new HTTP round per minute, not every 10 s tick
+TEMP_FRESH_S = 300           # a source older than this contributes nothing
+TEMP_LATEST_FRESH_S = 180    # three missed samples: the latest reading is shown as unknown
+TEMP_FUTURE_S = 5            # stamps may sit a little in our future (float times truncated to int, another host's clock)
+FLEET_URL = 'http://127.0.0.1/api/fleet'   # the fleet loop keeps this answer warm (preview.py points it at the live dashboard)
+TEMP_HOSTS = ('proxmox_cpu', 'unraid_cpu', 'orangepi', 'c200_soc', 'c200_board')
+TEMP_DRIVES = ('c200_sda', 'c200_sdb', 'unraid_sdb', 'unraid_sdc', 'unraid_sdd')
+TEMP_DEVICES = TEMP_HOSTS + TEMP_DRIVES
+_temps_at = 0
+
+
+def _fresh(stamp, now, fresh_s=TEMP_FRESH_S):
+    """A stamp inside the freshness window. Forward jitter up to TEMP_FUTURE_S still counts: the dashboard
+    writes float timestamps and the sample tick uses int(time.time()), so a reading written in this same
+    second is otherwise 'from the future' and would drop the CPU series for most of the day."""
+    return isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and -TEMP_FUTURE_S <= now - stamp <= fresh_s
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and -20 <= value <= 150
+
+
+def temp_readings(telemetry, fleet, now, fresh_s=TEMP_FRESH_S):
+    """{device: degC} from the two cached dashboard answers. Offline, stale and standby sensors give no key,
+    so the history shows a gap instead of a false reading."""
+    out, t, f = {}, telemetry or {}, fleet or {}
+    if _fresh(t.get('updated_at'), now, fresh_s):
+        for section, device in (('pve', 'proxmox_cpu'), ('unraid', 'unraid_cpu')):
+            host = t.get(section) or {}
+            if host.get('online') is True and not host.get('error') and _fresh(host.get('last_success_at'), now, fresh_s):
+                out[device] = host.get('cpu_temp')
+    stamp = f.get('observed_at') if _fresh(f.get('observed_at'), now, fresh_s) else f.get('checked_at')
+    if _fresh(stamp, now, fresh_s):
+        pi = f.get('pi') or {}
+        if pi.get('online') is True:
+            out['orangepi'] = pi.get('temp_c')
+        c200 = f.get('c200') or {}
+        if c200.get('online') is True:
+            for field, device in (('sda_temp_c', 'c200_sda'), ('sdb_temp_c', 'c200_sdb'),
+                                  ('soc_temp_c', 'c200_soc'), ('board_temp_c', 'c200_board')):
+                out[device] = c200.get(field)
+        smart = f.get('smart') or {}
+        if _fresh(smart.get('observed_at'), now, fresh_s):
+            for disk in smart.get('disks') or []:
+                out['unraid_' + str(disk.get('device'))] = (disk.get('attrs') or {}).get('temp_c')
+    return {device: round(float(value), 1) for device, value in out.items()
+            if device in TEMP_DEVICES and _number(value)}
+
+
+def get_json(url, timeout=4):
+    """A local dashboard answer, or None: an unavailable source must never break the collector."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            return json.load(response)
+    except Exception:
+        return None
+
+
+def temps_due(now):
+    return now - _temps_at >= TEMP_SAMPLE_SECONDS
+
+
+def collect_temps(connect, now, telemetry, fleet):
+    """Record one sample of every temperature series, about once a minute (TEMP_SAMPLE_SECONDS)."""
+    global _temps_at
+    if telemetry is None and fleet is None:
+        return None   # neither source answered: try again on the next tick instead of waiting a minute
+    _temps_at = now
+    readings = temp_readings(telemetry, fleet, now)
+    record_temps(connect, readings, now)
+    return readings
+
+
+def record_temps(connect, readings, now):
+    """One row per sensor that answered, pruned with the other sample tables at 24 h."""
+    rows = [(device, now, readings[device]) for device in TEMP_DEVICES if device in readings]
+    with connect() as db:
+        db.executemany('INSERT OR REPLACE INTO temp_samples VALUES (?,?,?)', rows)
+        db.execute('DELETE FROM temp_samples WHERE ts < ?', (now - 86400,))
+    return rows
+
+
+def temp_history(rows, bucket, devices=TEMP_DEVICES):
+    """Average each sensor per bucket and merge them into one point per bucket for the multi-series chart.
+
+    Every point carries every device key, null where that sensor had no sample: the chart breaks a line at
+    a null or a jump larger than its gapSeconds, so an outage and a spun-down disk stay visibly gaps."""
+    groups = {}
+    for device, ts, temp_c in rows:
+        if device in devices:
+            groups.setdefault((device, ts // bucket), []).append(temp_c)
+    merged = {}
+    for (device, index), values in groups.items():
+        point = merged.setdefault(index, {'ts': index * bucket})
+        good = [value for value in values if _number(value)]
+        point[device] = round(sum(good) / len(good), 1) if good else None
+    return [dict({device: None for device in devices}, **merged[index]) for index in sorted(merged)]
+
+
+def temps_snapshot(connect, window, bucket, now=None):
+    """Latest reading and bucketed 24 h history for every temperature series."""
+    now = int(time.time()) if now is None else now
+    with connect() as db:
+        db.execute(TEMP_TABLE)
+        rows = db.execute('SELECT device, ts, temp_c FROM temp_samples WHERE ts >= ? ORDER BY ts', (now - window,)).fetchall()
+        first = db.execute('SELECT MIN(ts) FROM temp_samples').fetchone()[0]
+        newest = db.execute('SELECT s.device, s.ts, s.temp_c FROM temp_samples s JOIN '
+                            '(SELECT device, MAX(ts) AS ts FROM temp_samples GROUP BY device) m '
+                            'ON m.device = s.device AND m.ts = s.ts').fetchall()
+    latest = {device: dict(temp_c=temp_c, sampled_at=stamp, fresh=now - stamp <= TEMP_LATEST_FRESH_S)
+              for device, stamp, temp_c in newest if device in TEMP_DEVICES}
+    return dict(latest=latest, history=temp_history(rows, bucket), history_since=first,
+                bucket_seconds=bucket, sample_seconds=TEMP_SAMPLE_SECONDS)
+
+
 META_KEYS = ('collected_at', 'history_since', 'window', 'sample_seconds', 'bucket_seconds', 'retention_hours', 'source')
-DIRECT_SECTIONS = ('disks', 'network', 'activity', 'ai', 'gpu', 'pc_gpu', 'energy', 'ai_history')
+DIRECT_SECTIONS = ('disks', 'network', 'activity', 'ai', 'gpu', 'pc_gpu', 'energy', 'ai_history', 'temps')
 VALID_SECTIONS = frozenset(DIRECT_SECTIONS + ('summary', 'recovery', 'nightly'))
 
 
@@ -307,7 +440,7 @@ def snapshot(window=3600, sections=None):
         latest[key]['exhaustion'] = estimates[key]
         latest[key]['bucket_seconds'] = bucket
         latest[key]['history'] = histories.get(key, [])
-    full = dict(ai=ai_monitor.snapshot(),network=net_monitor.snapshot(connect,window,bucket,aggregate_history),gpu=gpu_monitor.snapshot(connect,window,bucket,aggregate_history),pc_gpu=pc_gpu_snapshot(connect,window,bucket,aggregate_history),activity=activity_monitor.snapshot(connect, window, bucket, aggregate_history), energy=energy_snapshot(), ai_history=history_snapshot(), disks=list(latest.values()), collected_at=now, history_since=first, window=window,
+    full = dict(ai=ai_monitor.snapshot(),network=net_monitor.snapshot(connect,window,bucket,aggregate_history),gpu=gpu_monitor.snapshot(connect,window,bucket,aggregate_history),pc_gpu=pc_gpu_snapshot(connect,window,bucket,aggregate_history),activity=activity_monitor.snapshot(connect, window, bucket, aggregate_history), energy=energy_snapshot(), ai_history=history_snapshot(), temps=temps_snapshot(connect, window, bucket), disks=list(latest.values()), collected_at=now, history_since=first, window=window,
                 sample_seconds=10, bucket_seconds=bucket, retention_hours=24, source='Glances cumulative disk counters')
     return project_snapshot(full, sections) if sections else full
 

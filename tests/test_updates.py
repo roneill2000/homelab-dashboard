@@ -196,6 +196,54 @@ class PiTests(unittest.TestCase):
             pi.assert_not_called()
 
 
+class C200Tests(unittest.TestCase):
+    # Recorded from the live CTERA C200 (OpenWrt 25.12.6) with C200_SH on 4 Dec 2026.
+    LIVE = ('U 26984.81\nL 0.00 0.00 0.05\nR 58068|1026240\nD 6\n'
+            'H d0018300.thermal||temp1|71826\nH drivetemp|sda |temp1|51000\n'
+            'H drivetemp|sdb |temp1|49000\nH nct7802||temp4|47000\n')
+
+    def test_parse_c200_reads_every_sensor(self):
+        info = u.parse_c200(self.LIVE)
+        self.assertEqual(info['uptime_s'], 26984.81)
+        self.assertEqual(info['load'], [0.0, 0.0, 0.05])
+        self.assertEqual(info['ram_pct'], 5.7)
+        self.assertEqual(info['disk_pct'], 6.0)
+        self.assertEqual((info['sda_temp_c'], info['sdb_temp_c'], info['max_hdd_temp_c']), (51.0, 49.0, 51.0))
+        self.assertEqual((info['board_temp_c'], info['soc_temp_c']), (47.0, 71.8))
+
+    def test_parse_c200_keeps_missing_sensors_none_and_hdd_max_on_one_drive(self):
+        info = u.parse_c200('U 100\nL 1 1 1\nD 84\nH drivetemp|sda |temp1|58000\n')  # no sdb, no board, no SoC
+        self.assertEqual(info['sda_temp_c'], 58.0)
+        self.assertIsNone(info['sdb_temp_c'])
+        self.assertEqual(info['max_hdd_temp_c'], 58.0)   # one drive still gives the maximum
+        self.assertIsNone(info['board_temp_c'])
+        self.assertIsNone(info['soc_temp_c'])
+        self.assertEqual(info['ram_pct'], None)
+        self.assertEqual(info['disk_pct'], 84.0)
+
+    def test_parse_c200_falls_back_to_probe_order_without_the_device_link(self):
+        info = u.parse_c200('H drivetemp||temp1|53000\nH drivetemp||temp1|50000\n')
+        self.assertEqual((info['sda_temp_c'], info['sdb_temp_c']), (53.0, 50.0))
+
+    def test_parse_c200_drops_bogus_sensor_values(self):
+        # A sensor in the wrong scale or not yet initialised must not become a reading (53000000 m°C = 53000 °C).
+        info = u.parse_c200('H drivetemp|sda |temp1|53000000\nH drivetemp|sdb |temp1|-120000\nH nct7802||temp4|nope\n')
+        self.assertEqual(u.parse_c200(''), dict(uptime_s=None, load=None, ram_pct=None, disk_pct=None, sda_temp_c=None,
+                                                sdb_temp_c=None, max_hdd_temp_c=None, board_temp_c=None, soc_temp_c=None))
+        self.assertIsNone(info['sda_temp_c'])
+        self.assertIsNone(info['sdb_temp_c'])
+        self.assertIsNone(info['board_temp_c'])
+
+    def test_c200_probe_failure_is_offline_and_never_raises(self):
+        for rc, probe in ((124, 'timed out after 12s'), (255, 'ssh: connect to host 192.168.0.5 port 22: No route to host'), (0, '')):
+            with self.subTest(rc=rc), patch.object(u, 'c200', return_value=(rc, probe)), \
+                 patch.object(u, 'sh', return_value=(0, '')), patch.object(u, 'pi', return_value=(1, '')), \
+                 patch.object(u, 'unraid', return_value=(255, 'ssh refused')), \
+                 patch.object(u, 'cloud_backup_status', return_value={}):
+                out = u.health()
+            self.assertEqual(out['c200'], dict(name='c200', ip='192.168.0.5', online=False, error='Probe failed'))
+
+
 class SshGateTests(unittest.TestCase):
     def test_only_three_commands_reach_the_runner(self):
         for cmd in ('run-update', 'status; rm -rf /', 'bash', '', 'health; id'):

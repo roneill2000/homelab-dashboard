@@ -28,6 +28,8 @@ WATCHDOG = Path('/usr/local/bin/homelab-health-watchdog.sh')
 UNRAID = 'root@192.168.0.4'
 PI = 'root@192.168.0.10'  # Orange Pi Zero 2W: Pi-hole replica, Uptime Kuma, nebula-sync
 PI_ID = 'pi:orangepi'
+C200 = 'root@192.168.0.5'  # CTERA C200 NAS: OpenWrt 25.12, two 3 TB HDDs in a Btrfs RAID1 mirror
+C200_IP = '192.168.0.5'
 TEMPLATES = '/boot/config/plugins/dockerMan/templates-user'
 DOCKER_SCRIPTS = '/usr/local/emhttp/plugins/dynamix.docker.manager/scripts'
 UPDATE_STATUS = '/var/lib/docker/unraid-update-status.json'
@@ -67,6 +69,14 @@ def pi(command, timeout=120, check=False):
 
 def guest(vmid, command, timeout=120, check=False):
     return sh(['pct', 'exec', str(vmid), '--', 'sh', '-c', command], timeout=timeout, check=check)
+
+
+def c200(command, timeout=12, check=False):
+    """Read-only probe of the CTERA C200 (OpenWrt, key-only SSH like the Orange Pi).
+
+    This box's BusyBox has no `timeout` applet (checked 4 Dec 2026), so the bound is the caller's: ssh gives up
+    connecting after 4 s, and subprocess kills the client after `timeout` s, which `sh()` reports as 124."""
+    return sh(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', C200, command], timeout=timeout, check=check)
 
 
 # ---------- pure helpers (unit-tested) ----------
@@ -149,6 +159,78 @@ def parse_pi_extra(text):
         elif line.startswith('D '):
             name, state, status, image = (line[2:].split('|') + ['', '', '', ''])[:4]
             info['containers'].append(dict(name=name, state=state, status=status, image=image))
+    return info
+
+
+# CTERA C200: one fast read-only call. Drive temperatures come from the kernel `drivetemp` hwmon sensors, so
+# nothing here runs smartctl against a disk that might be spun down (the spec verified there is no wake
+# overhead). Board sensor nct7802 (temp4_input), SoC sensor d0018300.thermal (temp1_input). Values are millidegrees C.
+C200_SH = r'''
+echo "U $(cut -d' ' -f1 /proc/uptime)"
+echo "L $(cut -d' ' -f1-3 /proc/loadavg)"
+echo "R $(free -m | awk '/Mem:/{print $3"|"$2}')"
+echo "D $(df -P /mnt/data | awk 'NR==2{print $5}' | tr -d %)"
+for h in /sys/class/hwmon/hwmon*; do
+  n=$(cat "$h/name" 2>/dev/null)
+  [ -n "$n" ] || continue
+  b=
+  [ "$n" = drivetemp ] && b=$(basename $(readlink -f "$h/device/block"/* 2>/dev/null) 2>/dev/null | tr '\n' ' ')
+  for f in "$h"/temp*_input; do
+    [ -e "$f" ] || continue
+    echo "H $n|$b|$(basename "$f" _input)|$(cat "$f")"
+  done
+done
+'''
+
+C200_DRIVES = ('sda', 'sdb')      # the two bays, in probe order
+C200_BOARD_CHIP = 'nct7802'       # board sensor
+C200_BOARD_FIELD = 'temp4'        # the one input wired to the board thermistor
+C200_SOC_CHIP = 'thermal'         # d0018300.thermal
+C200_SOC_FIELD = 'temp1'
+
+
+def parse_c200(text):
+    """C200 probe output -> fleet['c200'] fields. A sensor that is missing or unreadable stays None."""
+    info = dict(uptime_s=None, load=None, ram_pct=None, disk_pct=None, sda_temp_c=None, sdb_temp_c=None,
+                max_hdd_temp_c=None, board_temp_c=None, soc_temp_c=None)
+    num = lambda v: float(v) if str(v).strip().replace('.', '', 1).replace('-', '', 1).isdigit() else None
+    drives, chips = [], {}
+    for line in text.splitlines():
+        kind, _, rest = line.partition(' ')
+        if kind == 'U':
+            info['uptime_s'] = num(rest)
+        elif kind == 'L':
+            load = [num(x) for x in rest.split()[:3]]
+            info['load'] = load if any(v is not None for v in load) else None
+        elif kind == 'R':
+            used, total = (rest.split('|') + ['', ''])[:2]
+            used, total = num(used), num(total)
+            if used is not None and total:
+                info['ram_pct'] = round(100 * used / total, 1)
+        elif kind == 'D':
+            info['disk_pct'] = num(rest.rstrip('%'))
+        elif kind == 'H':
+            name, block, field, value = (rest.split('|') + ['', '', '', ''])[:4]
+            temp = num(value)
+            # Plausible millidegrees C only: a bogus or uninitialised sensor must not become a reading.
+            if temp is None or not -20000 <= temp <= 150000:
+                continue
+            temp = round(temp / 1000, 1)
+            if name == 'drivetemp':
+                drives.append(((block.split() or [''])[0], temp))
+            else:
+                chips.setdefault(name, {})[field] = temp
+    for index, (device, temp) in enumerate(drives[:len(C200_DRIVES)]):
+        # The device symlink usually names the disk; when it is empty, keep the probe order (sda, then sdb).
+        name = device if device in C200_DRIVES else C200_DRIVES[index]
+        info[name + '_temp_c'] = temp
+    hdds = [info[k] for k in ('sda_temp_c', 'sdb_temp_c') if info[k] is not None]
+    info['max_hdd_temp_c'] = max(hdds) if hdds else None
+    for key, chip, field in (('board_temp_c', C200_BOARD_CHIP, C200_BOARD_FIELD),
+                             ('soc_temp_c', C200_SOC_CHIP, C200_SOC_FIELD)):
+        readings = next((temps for name, temps in chips.items() if chip in name), None) or {}
+        # The named input first; if a kernel numbers it differently, the chip's hottest reading is still this device.
+        info[key] = readings.get(field, max(readings.values(), default=None))
     return info
 
 
@@ -721,6 +803,13 @@ def health():
         out['pi'] = dict(name='orangepi', ip='192.168.0.10', online=True, **parse_guest_health(probe), **parse_pi_extra(probe))
     else:
         out['pi'] = dict(name='orangepi', ip='192.168.0.10', online=False, error='Probe failed')
+    rc, probe = c200(C200_SH, timeout=12)
+    info = parse_c200(probe) if rc == 0 else None
+    # An ssh that answers with nothing is not an online host: the C200 must report at least one reading.
+    if info and any(info[key] is not None for key in ('uptime_s', 'disk_pct', 'sda_temp_c', 'soc_temp_c')):
+        out['c200'] = dict(name='c200', ip=C200_IP, online=True, **info)
+    else:
+        out['c200'] = dict(name='c200', ip=C200_IP, online=False, error='Probe failed')
     out['cloud_backup'] = cloud_backup_status()
     rc, text = unraid("docker ps -a --format '{{.Names}}|{{.State}}|{{.Status}}'", timeout=20)
     if rc == 0:

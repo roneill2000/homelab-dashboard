@@ -487,3 +487,53 @@ class NightlyActTests(unittest.TestCase):
     def test_group_recent_returns_none_when_the_monitor_does_not_answer(self):
         self.assertIsNone(a.group_recent('', 1))  # no id, no call
         self.assertIsNone(a.group_recent('a1', 1, base='http://127.0.0.1:1', timeout=1))
+
+
+class C200AlertTests(unittest.TestCase):
+    """SPEC-c200-temps-20261203: the C200 has no other sender, so these thresholds are its only voice."""
+
+    def probe(self, **over):
+        out = {'online': True, 'ip': '192.168.0.5', 'disk_pct': 6, 'sda_temp_c': 53.0, 'sdb_temp_c': 50.0,
+               'max_hdd_temp_c': 53.0, 'board_temp_c': 48.0, 'soc_temp_c': 71.8}
+        out.update(over)
+        return out
+
+    def test_normal_readings_are_quiet(self):
+        checks = a.c200_checks(self.probe())
+        self.assertFalse(any(bad for bad, *_ in checks.values()), checks)
+        self.assertEqual({k for k in checks}, {'c200-hdd-temp', 'c200-soc-temp', 'c200-disk'})
+
+    def test_58_is_a_warning_and_60_is_the_max_temp_alert(self):
+        warm = a.c200_checks(self.probe(sda_temp_c=58.0, max_hdd_temp_c=58.0))
+        self.assertTrue(warm['c200-hdd-temp'][0])
+        self.assertEqual(warm['c200-hdd-temp'][3], 3)
+        self.assertIn('sda 58 °C, sdb 50 °C', warm['c200-hdd-temp'][2])   # both drives named, as on the card
+        hot = a.c200_checks(self.probe(sdb_temp_c=60.0, max_hdd_temp_c=60.0))
+        self.assertEqual(hot['c200-hdd-temp'][1], 'C200 drive at max temp')
+        self.assertEqual(hot['c200-hdd-temp'][3], 5)
+
+    def test_soc_and_capacity_thresholds(self):
+        self.assertFalse(a.c200_checks(self.probe(soc_temp_c=84.9))['c200-soc-temp'][0])
+        hot = a.c200_checks(self.probe(soc_temp_c=85.0))['c200-soc-temp']
+        self.assertTrue(hot[0])
+        self.assertEqual(hot[3], 3)
+        self.assertIn('board 48 °C', hot[2])
+        self.assertFalse(a.c200_checks(self.probe(disk_pct=84))['c200-disk'][0])
+        full = a.c200_checks(self.probe(disk_pct=85))['c200-disk']
+        self.assertTrue((full[0], full[3]))
+        self.assertIn('/mnt/data', full[2])
+
+    def test_offline_or_missing_probe_says_nothing(self):
+        # A failed probe is the fleet-staleness check's problem; a temperature alert would be a guess.
+        self.assertEqual(a.c200_checks(None), {})
+        self.assertEqual(a.c200_checks({'online': False, 'ip': '192.168.0.5'}), {})
+        self.assertEqual(a.c200_checks({'online': True}), {})
+
+    def test_a_sensor_that_did_not_report_does_not_become_zero(self):
+        checks = a.c200_checks(self.probe(sda_temp_c=None, soc_temp_c=None))
+        self.assertNotIn('c200-soc-temp', checks)
+        self.assertNotIn('sda', checks['c200-hdd-temp'][2])
+
+    def test_the_alert_opens_the_page_that_shows_the_reading(self):
+        self.assertEqual(a.page_for('c200-hdd-temp'), 'storage')
+        self.assertEqual(a.page_for('c200-soc-temp'), 'fleet')
