@@ -1838,6 +1838,110 @@ def _debrid_queue_tick(now):
     return started
 
 
+SORT_ROOT = '/mnt/unraid/prowlarr'   # where RdtClient leaves a finished grab that has no library place
+SORT_MAX_PER_TICK = 5                # never move more than this per tick, so a backlog drains slowly
+SORT_EVERY = 60.0                    # the sorter is not urgent: one look per minute is enough
+_RDT_SORT_AT = [0.0]
+
+
+def _sort_dest(info):
+    """Where a classified item belongs: Movies, a folder under Shows, or Downloads."""
+    if info['kind'] == 'other':
+        return _safe_dest(DOWNLOADS_DIR)
+    if info['kind'] == 'movie':
+        return _safe_dest(MOVIES_DIR)
+    return _safe_dest(os.path.join(SHOWS_DIR, info['show_dir'] or _safe_show_dir(info['title'])))
+
+
+def _sort_row(item, info):
+    return dict(name=item.get('name'), kind=info['kind'], title=info.get('title'),
+                dest=_sort_dest(info))
+
+
+def sort_plan(item):
+    """Where one finished staging download belongs, or None when nothing can be read from it.
+
+    The folder name is the release name, so classify() reads it first and the largest file inside is
+    read next: a show pack whose folder says nothing usually names its episode files. A name with no
+    episode evidence could still be a show pack, so the library is asked before one is filed under
+    Movies - the question the Debrid path asks, without its web search, because a background tick
+    must not spend one on a folder that may be a film.
+    """
+    maybe = None
+    for name in (item.get('name') or '', item.get('largest') or ''):
+        if not name:
+            continue
+        info = classify(name)
+        kind = info.get('kind')
+        if kind == 'show':
+            if info.get('show_dir'):
+                return _sort_row(item, info)
+            continue
+        if kind == 'other':
+            return _sort_row(item, info)              # an ISO or an archive has no show folder to make
+        if kind == 'movie':
+            if not info.get('ambiguous'):
+                return _sort_row(item, info)          # the name stated a film and nothing else
+            if maybe is None:
+                maybe = info                         # it could be a show pack; the folder name is the title
+    if maybe is None:
+        return None
+    try:
+        grounded = library_hint(maybe['title'])
+    except Exception:
+        grounded = None
+    if grounded == 'show':
+        maybe['kind'], maybe['show_dir'] = 'show', _safe_show_dir(maybe['title'])
+    return _sort_row(item, maybe)
+
+
+def _rdt_sort_tick():
+    """One tick of the staging sorter: place finished downloads, then ask Jellyfin once.
+
+    Prowlarr's own Search page adds with the 'prowlarr' category, so a finished grab waits in
+    /mnt/unraid/prowlarr instead of Movies or Shows. This gives it the place its name earned, with
+    the same classify() rule the Debrid path uses. Readarr's items are never touched: Readarr
+    imports those from their own category. The move happens on the n100 worker, the only host with
+    the share mounted, and the worker has the last word: it checks that the source is a staging
+    folder, the destination a real library folder, the name free there and nothing still being
+    written. A tick that cannot reach the worker does nothing and tries again next time.
+    """
+    now = time.time()
+    if now - _RDT_SORT_AT[0] < SORT_EVERY:
+        return []
+    _RDT_SORT_AT[0] = now
+    try:
+        listed = _download_rpc({'cmd': 'staging', 'root': SORT_ROOT})
+    except Exception:
+        return []
+    if not listed.get('ok'):
+        return []
+    moved = []
+    for item in listed.get('items') or []:
+        if len(moved) >= SORT_MAX_PER_TICK:
+            break
+        if not item.get('stable'):
+            continue
+        plan = sort_plan(item)
+        if not plan:
+            continue
+        try:
+            done = _download_rpc({'cmd': 'sort', 'source': os.path.join(SORT_ROOT, item['name']),
+                                  'dest': plan['dest']})
+        except Exception:
+            continue
+        if not done.get('ok'):
+            continue
+        moved.append(dict(name=item['name'], kind=plan['kind'], title=plan['title'],
+                          dest=done.get('dest') or plan['dest']))
+    if moved and any(row['kind'] in ('movie', 'show') for row in moved):
+        try:
+            _jellyfin_scan()
+        except Exception:
+            pass
+    return moved
+
+
 def _debrid_tick():
     """One tick: refresh the rows from the worker and Jellyfin, then tell Ryan about anything that ended.
 
@@ -2940,6 +3044,10 @@ def start_debrid_loop():
             time.sleep(_DEBRID_TICK_LIVE if _debrid_live() else _DEBRID_TICK_IDLE)
             try:
                 _debrid_tick()
+            except Exception:
+                pass
+            try:
+                _rdt_sort_tick()
             except Exception:
                 pass
 

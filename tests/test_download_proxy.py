@@ -3305,3 +3305,95 @@ class DebridHistoryTests(DebridTests):
 
     def test_history_is_a_feature_of_a_backend_that_has_it(self):
         self.assertIn('history', dp.debrid_status()['features'])
+
+
+class StagingSort(unittest.TestCase):
+    """The staging sorter: a finished Prowlarr grab waits in /mnt/unraid/prowlarr and is placed by
+    the same classify() rule the Debrid path uses. The worker does the moving; these tests fake it."""
+
+    def setUp(self):
+        dp._RDT_SORT_AT[0] = 0.0
+        self.addCleanup(lambda: dp._RDT_SORT_AT.__setitem__(0, 0.0))
+
+    def fake(self, items, calls=None):
+        """A fake worker: answers 'staging' with items and every 'sort' with a move."""
+        calls = calls if calls is not None else []
+
+        def call(payload, timeout=45):
+            calls.append(dict(payload))
+            if payload.get('cmd') == 'staging':
+                return {'ok': True, 'root': dp.SORT_ROOT, 'items': items}
+            if payload.get('cmd') == 'sort':
+                return {'ok': True, 'moved': True, 'dest': payload['dest'] + '/' +
+                        payload['source'].rsplit('/', 1)[-1]}
+            return {'ok': False, 'error': 'unexpected command'}
+        return call
+
+    def test_a_film_goes_to_movies_and_a_show_to_its_folder(self):
+        self.assertEqual(dp.sort_plan({'name': 'Memento.2000.1080p.BluRay.x264', 'largest': 'm.mkv'})['kind'],
+                         'movie')
+        show = dp.sort_plan({'name': 'Some.Show.S02E03.1080p.WEB.x264', 'largest': 'e.mkv'})
+        self.assertEqual((show['kind'], show['dest']), ('show', dp.SHOWS_DIR + '/Some Show'))
+        other = dp.sort_plan({'name': 'alpine-standard-3.23.8-x86_64.iso', 'largest': 'a.iso'})
+        self.assertEqual((other['kind'], other['dest']), ('other', dp.DOWNLOADS_DIR))
+
+    def test_a_show_pack_is_read_from_its_largest_file(self):
+        plan = dp.sort_plan({'name': 'Some.Show.The.Complete.Run.1080p.WEB', 'largest':
+                             'Some.Show.S02E04.1080p.WEB.x264.mkv'})
+        self.assertEqual((plan['kind'], plan['dest']), ('show', dp.SHOWS_DIR + '/Some Show'))
+
+    def test_a_known_show_is_not_filed_under_movies(self):
+        with patch.object(dp, 'library_hint', return_value='show'):
+            plan = dp.sort_plan({'name': 'Some.Show.The.Complete.Run.1080p.WEB', 'largest': 'sample.mkv'})
+        self.assertEqual((plan['kind'], plan['dest']),
+                         ('show', dp.SHOWS_DIR + '/Some Show The Complete Run'))
+
+    def test_a_library_outage_does_not_stop_the_sorter(self):
+        with patch.object(dp, 'library_hint', side_effect=RuntimeError('jellyfin down')):
+            plan = dp.sort_plan({'name': 'Some.Show.The.Complete.Run.1080p.WEB', 'largest': 'x.mkv'})
+        self.assertEqual(plan['kind'], 'movie')          # filed as a film, the Debrid path's own default
+
+    def test_a_tick_moves_only_what_is_finished_and_stable(self):
+        items = [{'name': 'Memento.2021.1080p.BluRay', 'largest': 'm.mkv', 'stable': True},
+                 {'name': 'Still.Writing.1080p', 'largest': 'w.mkv', 'stable': False}]
+        calls = []
+        with patch.object(dp, '_download_rpc', side_effect=self.fake(items, calls)), \
+             patch.object(dp, '_jellyfin_scan', return_value=True) as scan, \
+             patch.object(dp, 'library_hint', return_value=None):
+            moved = dp._rdt_sort_tick()
+        self.assertEqual([row['name'] for row in moved], ['Memento.2021.1080p.BluRay'])
+        self.assertEqual(calls[0]['cmd'], 'staging')
+        self.assertEqual((calls[1]['cmd'], calls[1]['dest']), ('sort', dp.MOVIES_DIR))
+        self.assertEqual(scan.call_count, 1, 'a library move asks Jellyfin once')
+
+    def test_a_tick_with_only_non_library_moves_does_not_scan(self):
+        items = [{'name': 'alpine-standard-3.23.8-x86_64.iso', 'largest': 'a.iso', 'stable': True}]
+        with patch.object(dp, '_download_rpc', side_effect=self.fake(items)), \
+             patch.object(dp, '_jellyfin_scan', return_value=True) as scan, \
+             patch.object(dp, 'library_hint', return_value=None):
+            moved = dp._rdt_sort_tick()
+        self.assertEqual(moved[0]['kind'], 'other')
+        self.assertEqual(scan.call_count, 0)
+
+    def test_a_tick_drains_no_more_than_its_share(self):
+        items = [{'name': 'Film.%d.2021.1080p' % n, 'largest': 'm.mkv', 'stable': True}
+                 for n in range(dp.SORT_MAX_PER_TICK + 3)]
+        calls = []
+        with patch.object(dp, '_download_rpc', side_effect=self.fake(items, calls)), \
+             patch.object(dp, '_jellyfin_scan', return_value=True), \
+             patch.object(dp, 'library_hint', return_value=None):
+            dp._rdt_sort_tick()
+        self.assertEqual(len([c for c in calls if c['cmd'] == 'sort']), dp.SORT_MAX_PER_TICK)
+
+    def test_a_tick_that_cannot_reach_the_worker_does_nothing(self):
+        def boom(payload, timeout=45):
+            raise RuntimeError('worker unreachable')
+        with patch.object(dp, '_download_rpc', side_effect=boom):
+            self.assertEqual(dp._rdt_sort_tick(), [])
+
+    def test_a_tick_is_throttled(self):
+        calls = []
+        with patch.object(dp, '_download_rpc', side_effect=self.fake([], calls)):
+            dp._rdt_sort_tick()
+            dp._rdt_sort_tick()
+        self.assertEqual(len(calls), 1, 'one look per minute, not one per loop')
