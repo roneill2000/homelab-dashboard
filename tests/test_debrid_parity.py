@@ -22,13 +22,17 @@ class SharedRoot(unittest.TestCase):
         root = os.path.realpath(self.tmp.name)
         self.movies = os.path.join(root, 'Movies')
         self.shows = os.path.join(root, 'Shows')
+        self.downloads = os.path.join(root, 'Downloads')
         os.makedirs(self.movies)
         os.makedirs(os.path.join(self.shows, 'Breaking Bad'))
+        os.makedirs(self.downloads)
         self.link = os.path.join(self.shows, 'link-to-movies')
         os.symlink(self.movies, self.link)
         self.patches = [patch.object(dp, 'MOVIES_DIR', self.movies), patch.object(dp, 'SHOWS_DIR', self.shows),
+                        patch.object(dp, 'DOWNLOADS_DIR', self.downloads),
                         patch.object(lib, 'SHARE_ROOT', root),
-                        patch.object(lib, 'MOVIES_DIR', self.movies), patch.object(lib, 'SHOWS_DIR', self.shows)]
+                        patch.object(lib, 'MOVIES_DIR', self.movies), patch.object(lib, 'SHOWS_DIR', self.shows),
+                        patch.object(lib, 'DOWNLOADS_DIR', self.downloads)]
         for p in self.patches:
             p.start()
         self.addCleanup(lambda: [p.stop() for p in self.patches])
@@ -49,6 +53,30 @@ class SharedRoot(unittest.TestCase):
         for ext in ('.txt', '.nfo', '.srt', '.exe', '.part'):
             self.assertNotIn(ext, lib.MEDIA_EXT)
 
+    def test_the_two_sides_allow_the_same_files_that_are_not_media(self):
+        # The third kind (docs/SPEC-downloads-unraid-20261205.md): a Linux ISO, an archive, a PDF. Both
+        # sides read the same list, so a file cannot reach one folder on one side and another on the other.
+        self.assertEqual(set(dp.OTHER_EXT), lib.OTHER_EXT)
+        for ext in ('.iso', '.zip', '.pdf', '.tar', '.gz'):
+            self.assertIn(ext, lib.OTHER_EXT)
+        for ext in ('.mkv', '.mp4', '.epub'):        # media is not 'other'
+            self.assertNotIn(ext, lib.OTHER_EXT)
+        for ext in ('.x264', '.1080p', '.WEB-DL'):   # a release tag is not a file type
+            self.assertNotIn(ext, dp.OTHER_EXT)
+            self.assertNotIn(ext, lib.OTHER_EXT)
+
+    def test_a_file_that_is_not_media_is_allowed_for_the_downloads_folder(self):
+        # The dashboard reads a name by its extension: media, or a type in OTHER_EXT. The worker's rule
+        # for the Downloads folder is safe_name, which accepts any extension, so it takes every name the
+        # dashboard sends. Movies and Shows keep media_name, and a name with no extension is refused.
+        for name in ('alpine-standard-3.23.0-x86_64.iso', 'debian-13.0.0-amd64-netinst.iso',
+                     'backup.zip', 'Memento.2000.mkv'):
+            self.assertEqual(self.verdict('dashboard', lambda n: dp._safe_name(n, 'known'), name)[0], 'ok', name)
+            self.assertEqual(self.verdict('worker', lib.safe_name, name)[0], 'ok', name)
+        for name in ('no_ext', '.', '..', '-x.iso', '.hidden.iso', 'a/b.iso', 'a\\b.iso', ''):
+            self.assertEqual(self.verdict('dashboard', lambda n: dp._safe_name(n, 'known'), name)[0], 'refused', name)
+            self.assertEqual(self.verdict('worker', lib.safe_name, name)[0], 'refused', name)
+
     def test_the_two_sides_refuse_the_same_bad_characters(self):
         self.assertEqual(dp._NAME_BAD.pattern, lib.NAME_BAD.pattern)
         self.assertEqual(dp._NAME_BAD.pattern, lib.SHOW_DIR_BAD.pattern)
@@ -57,6 +85,7 @@ class SharedRoot(unittest.TestCase):
     def test_destination_verdicts_are_identical(self):
         cases = [self.movies, self.movies + '/', self.movies + '//', self.shows + '/Breaking Bad',
                  self.shows + '/New Show', self.shows + '/Breaking Bad/Season 1', self.shows,
+                 self.downloads, self.downloads + '/', self.downloads + '/../Movies',
                  self.movies + '/../etc', self.shows + '/../Movies', self.shows + '/..', '/etc', '/',
                  'Movies', './Movies', self.movies + '\\..\\..\\etc', self.movies + '/../../root',
                  '', ' ', self.movies + '/' + 'x' * 200, self.movies + '/Movies']
@@ -146,7 +175,9 @@ class SharedRoot(unittest.TestCase):
                 'https://cdn.example/d/Season.of.the.Witch.2011.720p.mkv',
                 'https://cdn.example/d/Severance.S02.2022.BluRay.1080p.mkv',
                 'https://cdn.example/d/The%20Office%20S01E01.mkv',
-                'https://nyk7-4.download.real-debrid.com/d/ABCDEF/Memento%202000.mkv']
+                'https://nyk7-4.download.real-debrid.com/d/ABCDEF/Memento%202000.mkv',
+                'https://cdn.example/d/alpine-standard-3.23.0-x86_64.iso',
+                'https://cdn.example/d/debian-13.0.0-amd64-netinst.iso']
         for url in urls:
             for grounding in (None, 'show', 'movie'):
                 out, sent = self.add(url, grounding)

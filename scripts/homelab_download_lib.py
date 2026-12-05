@@ -31,6 +31,10 @@ import urllib.request
 SHARE_ROOT = '/mnt/unraid'
 MOVIES_DIR = '/mnt/unraid/Movies'
 SHOWS_DIR = '/mnt/unraid/Shows'
+# Where a file that is not media goes (docs/SPEC-downloads-unraid-20261205.md): a Linux ISO, an archive,
+# a PDF. safe_dest allows these three and nothing else, and the folder has to exist on the share before
+# a download can name it: share_dest refuses a path that is not real.
+DOWNLOADS_DIR = '/mnt/unraid/Downloads'
 LOG_DIR = '/var/log/homelab-download'
 JOB_DIR = '/var/lib/homelab-download/jobs'
 UNIT_PREFIX = 'dl-'
@@ -56,6 +60,16 @@ ARIA2_FLAGS = ('-x16', '-s16', '-k1M', '--continue=true', '--auto-file-renaming=
 # Both sides check this list: the dashboard rejects a non-media link early, the worker has the final
 # word on .3. tests/test_debrid_parity.py fails if one side changes it alone.
 MEDIA_EXT = {'.mkv', '.mp4', '.m4v', '.mov', '.avi', '.wmv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.epub'}
+# The third kind, the same list the dashboard keeps in backend/download_proxy.py: a file that is neither
+# a film nor a series. tests/test_debrid_parity.py fails if one side changes it alone. It names real file
+# types on purpose. "Any extension that is not a media one" cannot be the rule, because a release name
+# ends in a tag that looks like one: Show.County.Building.S02.1080p.x264 has no extension at all.
+OTHER_EXT = {'.iso', '.img', '.bin', '.dmg', '.qcow2', '.vmdk', '.ova', '.ovf',
+             '.deb', '.rpm', '.apk', '.appimage', '.exe', '.msi',
+             '.zip', '.tar', '.gz', '.bz2', '.xz', '.zst', '.7z', '.rar', '.tgz', '.tbz2', '.txz',
+             '.pdf', '.txt', '.md', '.doc', '.docx', '.odt', '.rtf', '.csv', '.json', '.xml',
+             '.yml', '.yaml', '.log', '.torrent', '.m3u', '.m3u8', '.sfv', '.par2', '.nfo',
+             '.jpg', '.jpeg', '.png', '.gif', '.webp', '.srt', '.sub'}
 
 # A name is one file inside an approved folder: no separators, no traversal, no
 # hidden or option-looking name, a known media extension.
@@ -166,11 +180,12 @@ def share_dest(dest) -> str:
 
 
 def safe_dest(dest) -> str:
-    """A folder the media library may write: Movies, or a folder under Shows. Stricter than
+    """A folder a download may write: Movies, a folder under Shows, or Downloads. Stricter than
     share_dest, and the only thing the dashboard and the RPC may ask for."""
     norm = share_dest(dest)
-    if norm == SHOWS_DIR or not (norm == MOVIES_DIR or norm.startswith(SHOWS_DIR + '/')):
-        raise BadDownload('the download folder must be Movies or a folder under Shows')
+    if norm == SHOWS_DIR or not (norm == MOVIES_DIR or norm == DOWNLOADS_DIR
+                                 or norm.startswith(SHOWS_DIR + '/')):
+        raise BadDownload('the download folder must be Movies, a folder under Shows, or Downloads')
     return norm
 
 
@@ -584,7 +599,9 @@ def start_debrid(url, dest, name='') -> dict:
     """Start one debrid download as a systemd unit. Validated here, always."""
     url = safe_url(url)
     dest = safe_dest(dest)
-    name = media_name(name or name_from_url(url))
+    # Downloads is not the media library, so a file that is not media may land there and any file name
+    # with an extension is accepted. Movies and Shows keep the media rule.
+    name = (safe_name if dest == DOWNLOADS_DIR else media_name)(name or name_from_url(url))
     unit = unit_name(name)
     now = time.time()
 
