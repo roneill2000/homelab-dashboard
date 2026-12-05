@@ -57,6 +57,18 @@ YEAR = re.compile(r'\b(19\d{2}|20\d{2})\b')
 # The worker on .3 checks the same list (scripts/homelab_download_lib.py); tests/test_debrid_parity.py
 # fails if one side adds or drops an extension without the other.
 MEDIA_EXT = ('.mkv', '.mp4', '.m4v', '.mov', '.avi', '.wmv', '.flv', '.webm', '.m4a', '.mp3', '.flac', '.epub')
+# The third kind: a file that is not a film and not a series, so it has nowhere to sort in Movies or Shows
+# and goes to the Downloads folder (docs/SPEC-downloads-unraid-20261205.md). This list is deliberate and
+# short on purpose. "Anything that is not a media extension" cannot be the rule, because a release name
+# ends in a tag that looks like one: Show.County.Building.S02.1080p.x264 has no extension at all, and
+# os.path.splitext reads its last tag as '.x264'. So a name is only 'other' when its extension is one of
+# these. A release tag is never in the list, which keeps every film and series sorting as it did.
+OTHER_EXT = ('.iso', '.img', '.bin', '.dmg', '.qcow2', '.vmdk', '.ova', '.ovf',
+             '.deb', '.rpm', '.apk', '.appimage', '.exe', '.msi',
+             '.zip', '.tar', '.gz', '.bz2', '.xz', '.zst', '.7z', '.rar', '.tgz', '.tbz2', '.txz',
+             '.pdf', '.txt', '.md', '.doc', '.docx', '.odt', '.rtf', '.csv', '.json', '.xml',
+             '.yml', '.yaml', '.log', '.torrent', '.m3u', '.m3u8', '.sfv', '.par2', '.nfo',
+             '.jpg', '.jpeg', '.png', '.gif', '.webp', '.srt', '.sub')
 SEARXNG = 'http://192.168.0.13:8888/search'
 JF_SCAN = 'http://192.168.0.17:8096/ScheduledTasks/Running/7738148ffcd07979c7ceb148e06b3aed'  # "Scan Media Library"
 JF_ITEMS = 'http://192.168.0.17:8096/Items'
@@ -68,6 +80,9 @@ DEBRID_STATE_OLD = '/etc/homelab-dashboard/debrid.json'
 NTFY_CONFIG = '/etc/homelab-dashboard/ntfy.json'
 MOVIES_DIR = '/mnt/unraid/Movies'
 SHOWS_DIR = '/mnt/unraid/Shows'
+# Where a file that is not media goes (docs/SPEC-downloads-unraid-20261205.md): a Linux ISO, an archive,
+# a PDF. The folder exists on Unraid and the worker on .3 checks the same three folders and nothing else.
+DOWNLOADS_DIR = '/mnt/unraid/Downloads'
 _DOWNLOAD_KEY = '/etc/homelab-dashboard/download_ed25519'
 _PROXMOX_KNOWN = '/etc/homelab-dashboard/update_known_hosts'
 _PROXMOX_TARGET = 'root@192.168.0.3'
@@ -946,28 +961,39 @@ def _lan_host(host):
         return False
 
 
-def _safe_name(name):
+def _ext_ok(ext, allow):
+    """Which file names a download may be given. 'media' is a film or a series; 'known' adds the non-media
+    types classify() reads as 'other' (a .iso, an archive, a PDF); 'any' is what a name the user said is
+    not media may end in. An extension is always required: a name with none has nothing to sort it by, and
+    a release tag (.x264, .1080p, -RARBG) is in no list, so a film keeps sorting as a film."""
+    ext = (ext or '').lower()
+    if ext in MEDIA_EXT or (allow == 'any' and ext):
+        return True
+    return allow == 'known' and ext in OTHER_EXT
+
+
+def _safe_name(name, allow='media'):
     if not isinstance(name, str) or len(name) > 200 or not name.strip():
         raise ValueError('the link does not end in a usable file name')
     name = name.strip()
     if name in ('.', '..') or name.startswith(('.', '-')) or _NAME_BAD.search(name):
         raise ValueError('the file name has characters a download cannot use')
     stem, ext = os.path.splitext(name)
-    if ext.lower() not in MEDIA_EXT or not stem.strip('. '):
+    if not _ext_ok(ext, allow) or not stem.strip('. '):
         raise ValueError('this link is not a media file (.mkv, .mp4, .epub, ...)')
     return name
 
 
-def _media_name(name):
+def _media_name(name, allow='media'):
     """A file name a CDN answered with, checked against the same rules _safe_name uses before it is
-    trusted: no separators, no leading dot or dash, a real stem, a known media extension."""
+    trusted: no separators, no leading dot or dash, a real stem, and an extension _ext_ok accepts."""
     if not isinstance(name, str):
         return None
     name = urllib.parse.unquote(name.strip())
     if not name or len(name) > 200 or name in ('.', '..') or name.startswith(('.', '-')) or _NAME_BAD.search(name):
         return None
     stem, ext = os.path.splitext(name)
-    if ext.lower() not in MEDIA_EXT or not stem.strip('. '):
+    if not _ext_ok(ext, allow) or not stem.strip('. '):
         return None
     return name
 
@@ -987,11 +1013,11 @@ def _header_name(headers):
     return None
 
 
-def _discover_name(url):
+def _discover_name(url, allow='media'):
     """Ask the server what the file is called, for links whose path is an id and not a name.
 
     Every redirect hop is re-checked with _safe_url before it is requested. The reply only has to
-    name a media file: the worker on .3 validates the name again before it writes anything.
+    name a file _ext_ok accepts: the worker on .3 validates the name again before it writes anything.
     Raises ValueError with what stopped us, so the panel can say why.
     """
     target, last_error = url, None
@@ -999,7 +1025,7 @@ def _discover_name(url):
         try:
             req = urllib.request.Request(target, headers={'Range': 'bytes=0-0'})
             with _probe_opener().open(req, timeout=15) as r:
-                found = _media_name(_header_name(r.headers))
+                found = _media_name(_header_name(r.headers), allow)
                 if found:
                     return found
                 last_error = 'the server did not say what the file is called'
@@ -1012,7 +1038,7 @@ def _discover_name(url):
         except (urllib.error.URLError, TimeoutError, OSError):
             last_error = 'the download server did not answer the name lookup'
             break
-    raise ValueError(last_error or 'the link does not name a media file')
+    raise ValueError(last_error or 'the link does not name a file')
 
 
 def _safe_show_dir(title):
@@ -1029,8 +1055,8 @@ def _norm(path):
 
 
 def _safe_dest(dest):
-    """Movies, or one show folder under Shows. No '..', no backslash, no relative path, no symlink games.
-    The worker repeats this with realpath() on .3, where the share is actually mounted."""
+    """Movies, one show folder under Shows, or Downloads. No '..', no backslash, no relative path, no
+    symlink games. The worker repeats this with realpath() on .3, where the share is actually mounted."""
     if not isinstance(dest, str) or not dest.startswith('/') or chr(92) in dest or '\x00' in dest:
         raise ValueError('the download folder must be a full path')
     if any(part in ('.', '..') for part in dest.split('/')):  # refuse traversal, do not normalize it away
@@ -1038,9 +1064,16 @@ def _safe_dest(dest):
     norm = _norm(dest)
     if len(norm) > 140:
         raise ValueError('the download folder has a strange path in it')
-    if norm != MOVIES_DIR and not norm.startswith(SHOWS_DIR + '/'):  # Shows itself is not a download folder
-        raise ValueError('the download folder must be Movies or a show folder under Shows')
+    if norm != MOVIES_DIR and norm != DOWNLOADS_DIR and not norm.startswith(SHOWS_DIR + '/'):
+        raise ValueError('the download folder must be Movies, a show folder under Shows, or Downloads')
     return norm
+
+
+def _is_library_folder(dest):
+    """Jellyfin watches Movies and Shows. A file in Downloads is not media, so scanning the library for
+    it finds nothing and only wakes the server: those rows are marked done without a scan."""
+    norm = _norm(dest) if isinstance(dest, str) else ''
+    return norm == MOVIES_DIR or norm.startswith(SHOWS_DIR + '/')
 
 
 _TECH_TAIL = {'1080p', '2160p', '1440p', '720p', '480p', '4k', 'uhd', 'hd', 'x264', 'x265', 'h264', 'h265',
@@ -1097,13 +1130,21 @@ def _after_tech_tag(stem, at):
 
 
 def classify(name):
-    """From a media file name: film or series, the title, the year, and any season/episode the name states.
+    """From a file name: film, series, or neither ('other'), the title, the year, and any season/episode.
 
     Season/episode evidence in the name is never thrown away. ambiguous=True means the name states
     nothing on its own, so add_debrid asks the library and then SearXNG. A word like "season" inside a
     title is not evidence, and neither is a release tag after the tech tags (16x9, 21x9, E-9).
+
+    kind='other' is a file that is not a film and not a series: a Linux ISO, an archive, a PDF. Its
+    extension is in OTHER_EXT, so it goes to the Downloads folder. The stem is the title and nothing is
+    grounded: "alpine-standard-3.23.0-x86_64.iso" states no season a library could confirm. A name whose
+    extension is not in either list stays what it was, a film, because there is nothing to read from it.
     """
     stem, ext = os.path.splitext(name)
+    if ext.lower() in OTHER_EXT:
+        return dict(kind='other', title=stem, season=None, episode=None, year=None, ext=ext,
+                    show_dir=None, ambiguous=False)
     if ext.lower() not in MEDIA_EXT:
         ext = '.mkv'
     title, year = _title_and_year(stem)
@@ -1339,37 +1380,50 @@ def _jellyfin_scan():
         return False
 
 
+def _first_usable_name(url, allow):
+    """The file name for a pasted link: what the URL says, else what the server's headers say.
+
+    allow is what _ext_ok accepts. In auto mode that is media plus the known non-media types, so an .iso
+    link is read as 'other' without asking the server anything; in 'any' mode the user said the file is
+    not media, so any extension goes."""
+    try:
+        return _safe_name(_name_from_url(url), allow)
+    except ValueError:
+        pass
+    try:
+        return _safe_name(_discover_name(url, allow), allow)
+    except ValueError as exc:
+        raise ValueError('this link does not name a media file (.mkv, .mp4, .epub, ...) - %s' % exc)
+
+
 def plan_debrid(url, kind=None, name=None):
     """Everything a debrid download does before it starts the worker: link checks, the file name,
-    film-or-series, the destination folder. Nothing is sent, nothing is written.
+    film-or-series-or-other, the destination folder. Nothing is sent, nothing is written.
 
-    kind ('movie' or 'show') wins over everything: it skips classify's ambiguity, the library and the
-    search engine. Any other value is a ValueError (400). Returns the plan the start and the preview share.
+    kind ('movie', 'show' or 'other') wins over everything: it skips classify's ambiguity, the library and
+    the search engine. Any other value is a ValueError (400). 'other' is a file that is not media; it is
+    the only kind whose name may end in a non-media extension. Returns the plan the start and the preview share.
     """
     if not isinstance(url, str) or not DEBRID_HTTP.fullmatch(url.strip()):
         raise ValueError('paste a direct https download link')
-    if kind is not None and kind not in ('movie', 'show'):
-        raise ValueError("kind must be 'movie' or 'show'")
+    if kind is not None and kind not in ('movie', 'show', 'other'):
+        raise ValueError("kind must be 'movie', 'show' or 'other'")
     url = _safe_url(url)
+    allow = 'any' if kind == 'other' else 'known'
     if name:
         # A debrid service names its own files: a torrent's file name is already known, and the
         # download link it hands out does not name the file at all.
-        name = _safe_name(name)
+        name = _safe_name(name, allow)
     else:
-        try:
-            name = _safe_name(_name_from_url(url))  # _safe_name already requires a media extension
-        except ValueError:
-            # A TorBox nexus link is /dld/<uuid>?token=...: the name is only in the server's headers.
-            try:
-                name = _safe_name(_discover_name(url))
-            except ValueError as exc:
-                raise ValueError('this link does not name a media file (.mkv, .mp4, .epub, ...) - %s' % exc)
+        name = _first_usable_name(url, allow)
     info = classify(name)
     grounded = None
     if kind:
         source = 'user'
         if kind == 'show':
             info['kind'], info['show_dir'] = 'show', _safe_show_dir(info['title'])
+        elif kind == 'other':
+            info['kind'], info['show_dir'] = 'other', None
         else:
             info['kind'], info['show_dir'] = 'movie', None
     else:
@@ -1384,8 +1438,11 @@ def plan_debrid(url, kind=None, name=None):
                     source = 'search'
             if grounded == 'show':
                 info['kind'], info['show_dir'] = 'show', _safe_show_dir(info['title'])
-    show_dir = info['show_dir'] or _safe_show_dir(info['title'])
-    dest = _safe_dest(MOVIES_DIR if info['kind'] == 'movie' else os.path.join(SHOWS_DIR, show_dir))
+    if info['kind'] == 'other':
+        dest = _safe_dest(DOWNLOADS_DIR)                  # an ISO or an archive has no show folder to make
+    else:
+        show_dir = info['show_dir'] or _safe_show_dir(info['title'])
+        dest = _safe_dest(MOVIES_DIR if info['kind'] == 'movie' else os.path.join(SHOWS_DIR, show_dir))
     return dict(url=url, name=name, info=info, dest=dest, source=source, grounded=grounded)
 
 
@@ -1830,8 +1887,18 @@ def _debrid_tick_body():
                 d['error'] = 'the link has expired; paste a fresh one'
                 d['url'], d['retried'] = None, False
                 changed = True
-        ready = [d['name'] for d in state['downloads']
-                 if d.get('state') in _DEBRID_SCAN_UNTIL and not d.get('scanned')]
+        pending = [d for d in state['downloads']
+                   if d.get('state') in _DEBRID_SCAN_UNTIL and not d.get('scanned')]
+        ready = [d['name'] for d in pending]
+        # A row whose file is not media (Downloads) has nothing for Jellyfin to find: mark it done here
+        # instead of waking the library for it. Movies and Shows keep their scan.
+        quiet = {d['name'] for d in pending if not _is_library_folder(d.get('dest'))}
+        if quiet:
+            for d in pending:
+                if d['name'] in quiet:
+                    d['scanned'], d['scan_error'] = True, None
+            changed = True
+        ready = [n for n in ready if n not in quiet]
         if changed:
             _save_state(state)
     if not ready:
@@ -2146,6 +2213,8 @@ def _plan_handover(row, file_name, link):
     """
     plan = plan_debrid(link, name=file_name)
     info = plan['info']
+    if info['kind'] == 'other':
+        return plan           # the file itself is not media: Downloads, and a release name cannot fix it
     stem = os.path.splitext(file_name)[0]
     bare = not info['title'] or info['title'].lower() == file_name.lower() or info['title'].lower() == stem.lower()
     if not bare:
@@ -2160,6 +2229,10 @@ def _plan_handover(row, file_name, link):
         show_dir = _safe_show_dir(title)
         plan['dest'] = _safe_dest(os.path.join(SHOWS_DIR, show_dir))
         plan['info'] = dict(info, kind='show', title=title, year=year, show_dir=show_dir)
+    elif rel['kind'] == 'other':
+        # The release name says the whole torrent is not media (a Linux ISO, an archive): Downloads.
+        plan['dest'] = _safe_dest(DOWNLOADS_DIR)
+        plan['info'] = dict(info, kind='other', title=title, year=year, show_dir=None)
     else:
         plan['dest'] = _safe_dest(MOVIES_DIR)
         plan['info'] = dict(info, kind='movie', title=title, year=year, show_dir=None)

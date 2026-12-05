@@ -157,7 +157,7 @@ class SharedRoot(unittest.TestCase):
 
     def test_the_dashboard_refuses_what_it_can_see_itself(self):
         # No SSH is ever run from these tests: _download_rpc explodes if anything tries.
-        bad = ('https://cdn.example/d/notes.txt', 'http://cdn.example/d/x.mkv',
+        bad = ('https://cdn.example/d/notes', 'http://cdn.example/d/x.mkv',
                'https://cdn.example/d/x.mkv && echo pwned', 'not a url', '  ', 'https:///x.mkv',
                'https://', 'ftp://cdn.example/x.mkv', 'https://cdn.example', 'https://cdn.example/',
                'https://cdn.example/d/x.mkv\nGET /evil', None, 5, 'https://' + 'a' * 4001)

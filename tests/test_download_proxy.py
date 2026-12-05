@@ -315,6 +315,36 @@ class DebridTests(unittest.TestCase):
         self.assertEqual(dp.classify('Dune.2021.2160p.BluRay.mkv')['year'], 2021)
         self.assertIsNone(dp.classify('Memento.BluRay.1080p.mkv')['year'])
 
+    def test_a_file_that_is_not_media_is_the_third_kind(self):
+        # docs/SPEC-downloads-unraid-20261205.md: a Linux ISO, an archive, a PDF. They have no place in
+        # Movies or Shows, so classify says 'other' and the download goes to the Downloads folder.
+        for name in ('alpine-standard-3.23.0-x86_64.iso', 'debian-13.0.0-amd64-netinst.iso',
+                     'ubuntu-24.04.1-desktop-amd64.img', 'some-archive.tar.gz', 'backup.zip',
+                     'a-paper.pdf', 'notes.txt'):
+            info = dp.classify(name)
+            self.assertEqual((info['kind'], info['show_dir'], info['ambiguous']), ('other', None, False), name)
+            self.assertEqual(info['title'], os.path.splitext(name)[0], name)
+            self.assertEqual(info['ext'], os.path.splitext(name)[1], name)
+            self.assertIsNone(info['year'], name)
+
+    def test_a_release_tag_is_not_an_extension(self):
+        # The rule cannot be "any extension that is not a media one": a release name ends in a tag that
+        # looks like one. os.path.splitext reads '.x264' off Show.County.Building.S02.1080p.x264, so only
+        # a list of real file types may make a name 'other'. Every film and series keeps its old answer.
+        bare = dp.classify('Show.County.Building.S02.1080p.x264')
+        self.assertEqual((bare['kind'], bare['title']), ('movie', 'Show County Building'))
+        self.assertEqual(dp.classify('Memento.2000.1080p.BluRay.x264')['kind'], 'movie')
+        self.assertEqual(dp.classify('Some.Show.S01E02.720p.WEB-DL')['kind'], 'show')
+        self.assertEqual(dp.classify('Breaking.Bad.S05E02.HDTV.x264')['kind'], 'show')
+        self.assertEqual(dp.classify('Dune.2021.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.TrueHD.7.1.Atmos-FGT.mkv')['kind'],
+                         'movie')
+
+    def test_a_name_with_no_extension_is_still_a_film(self):
+        # 'other' needs an extension in OTHER_EXT to read. A bare name states nothing, so the old answer
+        # stands and the download is refused or grounded as before, never silently sent to Downloads.
+        self.assertEqual(dp.classify('alpine-standard-3.23.0-x86_64')['kind'], 'movie')
+        self.assertEqual(dp.classify('README')['kind'], 'movie')
+
     # ------------------------------------------------------------ grounding ---
     def ground(self, title, year, results):
         with patch.object(dp, 'searxng_results', return_value=results):
@@ -451,7 +481,7 @@ class DebridTests(unittest.TestCase):
         with patch.object(dp, '_download_rpc', side_effect=self.rpc(calls=calls)), \
              patch.object(dp, 'searxng_ground', return_value=None):
             for bad in ('http://nyk.example.com/d/x.mkv', 'not a url', 'https://localhost:8096/x.mkv',
-                        'https://192.168.0.13/x.mkv', 'https://nyk.example.com/d/notes.txt',
+                        'https://192.168.0.13/x.mkv', 'https://nyk.example.com/d/notes',
                         'https://nyk.example.com/d/x.mkv && echo pwned', 'magnet:?xt=urn:btih:abcd'):
                 with self.assertRaises(ValueError, msg=bad):
                     dp.add_debrid(bad)
@@ -591,7 +621,7 @@ class DebridTests(unittest.TestCase):
     def test_an_id_only_link_starts_with_the_name_the_server_named(self):
         calls, probes = [], []
 
-        def probe(url):
+        def probe(url, allow='media'):
             probes.append(url)
             return 'Dune.2021.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.TrueHD.7.1.Atmos-FGT.mkv'
         url = 'https://nexus-228.example/dld/4fb4e907-d23c-4705-bfdb-9b5d0723efec?token=2559c10a'
@@ -622,6 +652,52 @@ class DebridTests(unittest.TestCase):
              patch.object(dp, '_discover_name', side_effect=AssertionError('probed a link that already named the file')):
             dp.add_debrid('https://nyk.example.com/d/abc/Memento.2000.mkv')
 
+    def test_the_extension_rule(self):
+        self.assertTrue(dp._ext_ok('.mkv', 'media'))
+        self.assertFalse(dp._ext_ok('.iso', 'media'))       # a film needs a media extension
+        self.assertTrue(dp._ext_ok('.iso', 'known'))        # classify can read it as 'other'
+        self.assertFalse(dp._ext_ok('.x264', 'known'))      # a release tag is not an extension
+        self.assertFalse(dp._ext_ok('.RARBG', 'known'))
+        self.assertTrue(dp._ext_ok('.wim', 'any'))          # the user said the file is not media
+        self.assertFalse(dp._ext_ok('', 'any'))             # a name with no extension is never usable
+
+    def test_a_link_that_is_not_media_goes_to_downloads(self):
+        calls = []
+        with patch.object(dp, '_download_rpc', side_effect=self.rpc(calls=calls)), \
+             patch.object(dp, 'searxng_ground', return_value=None):
+            out = dp.add_debrid('https://mirror.example/linux/alpine-standard-3.23.0-x86_64.iso')
+        self.assertTrue(out['ok'])
+        self.assertEqual((out['kind'], out['dest'], out['name']),
+                         ('other', dp.DOWNLOADS_DIR, 'alpine-standard-3.23.0-x86_64.iso'))
+        self.assertEqual((calls[0]['dest'], calls[0]['name']),
+                         (dp.DOWNLOADS_DIR, 'alpine-standard-3.23.0-x86_64.iso'))
+        self.assertEqual(self.read_state()[0]['kind'], 'other')
+
+    def test_the_user_can_say_a_file_is_not_media(self):
+        # kind='other' wins over the name: a .mkv the person says is not media still goes to Downloads,
+        # and no library or search grounding runs for it.
+        with patch.object(dp, 'library_hint', side_effect=AssertionError('grounded an other kind')), \
+             patch.object(dp, 'searxng_ground', side_effect=AssertionError('grounded an other kind')):
+            plan = dp.plan_debrid('https://nyk.example.com/d/abc/Memento.2000.mkv', kind='other')
+        self.assertEqual((plan['info']['kind'], plan['dest'], plan['source']), ('other', dp.DOWNLOADS_DIR, 'user'))
+        self.assertIsNone(plan['grounded'])
+
+    def test_a_kind_it_does_not_know_is_a_400(self):
+        with self.assertRaises(ValueError):
+            dp.plan_debrid('https://nyk.example.com/d/abc/Memento.2000.mkv', kind='book')
+
+    def test_a_release_tag_name_is_still_not_a_download(self):
+        # The trap the OTHER_EXT list exists for: a link whose last tag looks like an extension is not a
+        # download, and it is refused before the worker or the library is asked.
+        calls = []
+        with patch.object(dp, '_download_rpc', side_effect=self.rpc(calls=calls)), \
+             patch.object(dp, '_discover_name', side_effect=ValueError('the server did not say what the file is called')):
+            handled, codes, body = call('/api/action/download', OK,
+                                        {'url': 'https://nyk.example.com/d/abc/Memento.2000.1080p.BluRay.x264',
+                                         'preview': True})
+        self.assertEqual(codes, [400])
+        self.assertEqual(calls, [])
+
     # ------------------------------------------------------------------ tick ---
     def test_finished_rows_are_scanned_once_and_the_scan_is_recorded(self):
         self.write_state([{'dest': dp.MOVIES_DIR, 'name': 'a.mkv', 'kind': 'movie', 'title': 'a',
@@ -649,6 +725,20 @@ class DebridTests(unittest.TestCase):
             dp._debrid_tick()
             self.assertEqual(self.read_state()[0]['scan_error'], 'the library scan did not start')
             self.assertFalse(self.read_state()[0]['scanned'])
+
+    def test_a_file_that_is_not_media_gets_no_library_scan(self):
+        # Downloads holds files Jellyfin would never find, so the row is closed without waking the library.
+        self.write_state([{'dest': dp.DOWNLOADS_DIR, 'name': 'alpine.iso', 'kind': 'other', 'title': 'alpine',
+                           'season': None, 'episode': None, 'started': 1, 'state': 'finished', 'bytes': 10,
+                           'scanned': False}])
+        answer = {'ok': True, 'jobs': [{'dest': dp.DOWNLOADS_DIR, 'name': 'alpine.iso', 'state': 'finished',
+                                        'bytes': 10}]}
+        with patch.object(dp, '_download_rpc', side_effect=self.rpc(answer=answer)), \
+             patch.object(dp, '_jellyfin_scan', return_value=True) as scan:
+            dp._debrid_tick()
+        row = self.read_state()[0]
+        self.assertEqual((row['state'], row['scanned'], row['scan_error']), ('finished', True, None))
+        self.assertEqual(scan.call_count, 0)
 
     def test_every_due_row_travels_in_one_check_call(self):
         self.write_state([{'dest': dp.MOVIES_DIR, 'name': 'c%d.mkv' % i, 'kind': 'movie', 'title': 'c',
