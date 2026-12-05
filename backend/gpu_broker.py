@@ -172,7 +172,7 @@ def session_key(headers, body, ip):
 # Lease state: the holder session plus its queue of waiters, one lock for both. A holder's state is kept from what
 # its last response was: working (tool calls came back = the turn continues), waiting (an ask card opened for
 # a person), done (the reply ended with no tool calls). Pass-through requests never read or write this.
-_lease = {'key': None, 'client': None, 'since': 0.0, 'last_req': 0.0, 'release_at': float('inf'), 'state': None,
+_lease = {'engine': None, 'key': None, 'client': None, 'since': 0.0, 'last_req': 0.0, 'release_at': float('inf'), 'state': None,
           'entered': False}  # entered=True: lease was granted from the queue head; no request has landed for it yet
 _queue = []  # FIFO sessions: [{'key': str, 'client': str, 'first': float, 'expire': float?}]
 # 'expire' is set only by a non-streaming 503: the entry keeps its place only while that session could still
@@ -188,6 +188,20 @@ def one_shot(key):
     15 Nov 2026 (Claude, Ryan approved): they wait at the front of the line, not the back (a compaction once waited
     ~18 min behind full 15-min turns), and hand the GPU on as soon as their reply ends."""
     return isinstance(key, str) and key.startswith('fb:')
+
+
+RIDER_POLL_S = 0.5
+
+
+def side_rider(key, client, engine):
+    """True for a header-less one-shot (Pocket's compaction summary or title) from the holder's own machine that
+    needs the engine the holder is already using. 5 Dec 2026 (Ryan, "Fix"): Pocket compacts in the background while
+    the conversation keeps working and sends no x-session-affinity on that request, so as an ordinary one-shot it
+    waited for its own conversation's lease to go idle (6-7 min on 5 Dec, then was discarded as stale). Such a
+    request rides with the holder instead (see lease_wait). A different engine never rides: that would switch the
+    GPU under the holder. Call under _lease_cv."""
+    return (engine is not None and one_shot(key) and bool(_lease['key']) and not one_shot(_lease['key'])
+            and _lease.get('client') == client and _lease.get('engine') == engine)
 
 
 def queue_add(entry):
@@ -247,10 +261,10 @@ def _lease_update(now):
     old, old_client = _lease['key'], _lease['client']
     if reason == 'fairness':
         _queue.append({'key': old, 'client': old_client, 'first': now})
-    _lease.update(key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None, entered=False)
+    _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None, entered=False)
     if _queue:
         head = _queue.pop(0)
-        _lease.update(key=head['key'], client=head['client'], since=now, last_req=now, release_at=float('inf'),
+        _lease.update(engine=None, key=head['key'], client=head['client'], since=now, last_req=now, release_at=float('inf'),
                       state='working', entered=True)
     log(f"queue: lease {(old or 'none')[:24]} ({old_client}) -> {_lease['key'][:24] if _lease['key'] else 'free'} "
         f"({reason})")
@@ -262,7 +276,7 @@ def lease_grant(key, client, now):
     with _lease_cv:
         if _lease['key']:  # raced: someone else took it a moment earlier
             return
-        _lease.update(key=key, client=client, since=now, last_req=now, release_at=float('inf'), state='working',
+        _lease.update(engine=None, key=key, client=client, since=now, last_req=now, release_at=float('inf'), state='working',
                       entered=False)  # a live request took the lease itself
         log(f'queue: lease to {client} ({key[:24]})')
         _lease_cv.notify_all()
@@ -1015,7 +1029,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 streaming = bool(json.loads(body or b'{}').get('stream'))
             except Exception:
                 streaming = False
-            granted, waited = self.lease_wait(lease_key, streaming)
+            granted, waited = self.lease_wait(lease_key, streaming, engine)
             if not granted:
                 if waited is None:  # ghost: the waiter left the line itself (hung up); nothing reached the GPU
                     log(f'queue: {lease_key[:24]} ({client_ip(self.client_address[0])}) queued request abandoned')
@@ -1164,7 +1178,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.fail(409, 'holder is mid-turn (working): send its session id to force, or let the '
                                       'done/idle rules release it')
             old = _lease['key']
-            _lease.update(key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None,
+            _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None,
                           entered=False)
             lease_update(time.time(), locked=True)  # hand the freed lease to the queue head at once
             _lease_cv.notify_all()
@@ -1172,7 +1186,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         log(f'queue: lease released by action: {old[:24]} -> {new[:24] if new else "free"}')
         return self.reply_json(dict(released=True, was=old, now_holder=new))
 
-    def lease_wait(self, key, streaming):
+    def lease_wait(self, key, streaming, engine=None):
         """Park until this session may run: (True, waited_s), or (False, waited_s) for a non-streaming caller past
         QUEUE_HOLD_S (its entry keeps its place only until that session could plausibly return: expire=now+QUEUE_HOLD_S,
         past that the next tick drops it as a ghost), or (False, None) when the client hung up (its entry is removed
@@ -1191,10 +1205,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if _lease['key'] == key:
                     _lease['last_req'] = time.time()
                     _lease['entered'] = False  # the request for a queue-head grant actually landed
+                    _lease['engine'] = engine
                     return True, max(0.0, time.time() - t0)
                 if not _lease['key']:
                     lease_grant(key, client_ip(self.client_address[0]), time.time())
+                    _lease['engine'] = engine
                     _lease_cv.notify_all()
+                    return True, max(0.0, time.time() - t0)
+                rider = side_rider(key, client_ip(self.client_address[0]), engine)
+                if rider and not _inflight.get(engine):
+                    # The holder's own conversation's side job (Pocket compaction sends no session header): it
+                    # runs in the next gap between the holder's requests, on the engine already loaded. The lease
+                    # stays with the holder, so its turn is never interrupted and no queue position is taken.
+                    stale = next((q for q in _queue if q['key'] == key), None)
+                    if stale is not None:
+                        _queue.remove(stale)
+                    log(f"queue: side request {key[:24]} rides with holder {_lease['key'][:24]} on {engine}")
                     return True, max(0.0, time.time() - t0)
                 entry = next((q for q in _queue if q['key'] == key), None)
                 if entry is None:
@@ -1258,7 +1284,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with _lease_cv:
                 if _lease['key'] == key or not _lease['key']:
                     continue  # the grant landed while this tick was doing socket I/O: do not sleep through it
-                _lease_cv.wait(QUEUE_KEEPALIVE_S)
+                if side_rider(key, client_ip(self.client_address[0]), engine):
+                    _lease_cv.wait(RIDER_POLL_S)  # watching for a gap between the holder's requests
+                else:
+                    _lease_cv.wait(QUEUE_KEEPALIVE_S)
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True

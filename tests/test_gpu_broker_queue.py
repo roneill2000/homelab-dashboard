@@ -92,7 +92,7 @@ class QueueIT(unittest.TestCase):
     def setUp(self):
         StubEngine.seen = []
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None)):
             g._lease[k] = v
         del g._queue[:]
         self.rows = []
@@ -587,7 +587,7 @@ class LeaseClock(unittest.TestCase):
     """The real 600/600/600/1800/4h rules at their exact boundaries, driven by an explicit now."""
     def setUp(self):
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None)):
             g._lease[k] = v
         del g._queue[:]
 
@@ -680,7 +680,7 @@ class GhostRules(unittest.TestCase):
     fail; none of these may cost the next waiter more than ~GRANTED_UNUSED_S."""
     def setUp(self):
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None)):
             g._lease[k] = v
         del g._queue[:]
         self.patches = [patch.object(g, 'QUEUE_ENABLED', True), patch.object(g, 'QUEUE_KEEPALIVE_S', 0.05),
@@ -716,6 +716,63 @@ class GhostRules(unittest.TestCase):
         h.wfile = Dead()
         h.connection = StillOpen()
         return h
+
+    def _hold(self, client='127.0.0.1', engine='q4basalt'):
+        now = time.time()
+        g._lease.update(key='A', client=client, since=now, last_req=now, release_at=float('inf'), state='working',
+                        entered=False, engine=engine)
+
+    def test_compaction_from_the_holders_machine_rides_with_the_holder(self):
+        # 5 Dec 2026: Pocket's header-less compaction waited 6-7 min behind its own working conversation.
+        self._hold()
+        with patch.dict(g._inflight, {'q4basalt': 0}):
+            granted, waited = self.fake_handler().lease_wait('fb:compact', False, 'q4basalt')
+        self.assertTrue(granted)
+        self.assertLess(waited, 1.0)
+        self.assertEqual(g._lease['key'], 'A')  # the holder keeps the lease
+        self.assertEqual(g._queue, [])
+
+    def test_rider_waits_for_a_gap_between_the_holders_requests(self):
+        self._hold()
+        with patch.dict(g._inflight, {'q4basalt': 1}), patch.object(g, 'RIDER_POLL_S', 0.05):
+            def gap():
+                time.sleep(0.3)
+                with g._lease_cv:
+                    g._inflight['q4basalt'] = 0
+                    g._lease_cv.notify_all()
+            threading.Thread(target=gap, daemon=True).start()
+            granted, waited = self.fake_handler().lease_wait('fb:compact', False, 'q4basalt')
+        self.assertTrue(granted)
+        self.assertGreaterEqual(waited, 0.25)
+        self.assertEqual(g._lease['key'], 'A')
+
+    def test_one_shot_needing_another_engine_still_queues(self):
+        self._hold()
+        with patch.dict(g._inflight, {'q4basalt': 0}), patch.object(g, 'QUEUE_HOLD_S', 0.2):
+            granted, _ = self.fake_handler().lease_wait('fb:compact', False, 'llama')
+        self.assertFalse(granted)  # riding would switch the GPU under the holder
+        self.assertEqual([q['key'] for q in g._queue], ['fb:compact'])
+
+    def test_one_shot_from_another_machine_still_queues(self):
+        self._hold(client='192.168.0.16')
+        with patch.dict(g._inflight, {'q4basalt': 0}), patch.object(g, 'QUEUE_HOLD_S', 0.2):
+            granted, _ = self.fake_handler().lease_wait('fb:compact', False, 'q4basalt')
+        self.assertFalse(granted)
+        self.assertEqual([q['key'] for q in g._queue], ['fb:compact'])
+
+    def test_a_session_request_never_rides(self):
+        self._hold()
+        with patch.dict(g._inflight, {'q4basalt': 0}), patch.object(g, 'QUEUE_HOLD_S', 0.2):
+            granted, _ = self.fake_handler().lease_wait('B', False, 'q4basalt')
+        self.assertFalse(granted)
+        self.assertEqual(g._lease['key'], 'A')
+
+    def test_lease_hand_over_forgets_the_engine(self):
+        self._hold()
+        g._queue.append({'key': 'B', 'client': 'y', 'first': 0})
+        g._lease['release_at'] = 0
+        g.lease_update(time.time())
+        self.assertEqual((g._lease['key'], g._lease['engine']), ('B', None))
 
     def test_hung_up_waiter_leaves_no_entry(self):
         now = time.time()
