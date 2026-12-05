@@ -38,10 +38,16 @@ WARNING_PATTERNS = [
     re.compile(r"(?i)\b(read-only file system|journal commit I/O error)\b"),
 ]
 
+# Severity used by the /api/logs level filter and the stream colours (same words, client and server).
+SEV_CRIT_RE = re.compile(r"(?i)panic|oops|fatal|critical|segfault|oom-killer")
+SEV_WARN_RE = re.compile(r"(?i)error|warn|fail|dropped|link is down|deauthenticated")
+
 lock = threading.Lock()
 alerts = []          # list of dicts: {"timestamp": str, "host": str, "level": str, "msg": str, "ts": float}
 file_positions = {}  # filepath: offset
 cleared_before_ts = 0.0
+acked_before_ts = 0.0   # alerts at/before this ts are acknowledged: kept in the feed, ignored for status
+snoozed_until = 0.0     # epoch seconds; while now < this the status reports Snoozed
 
 ISO_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)")
 
@@ -114,7 +120,14 @@ def check_line_for_alerts(host, line, cutoff_ts=None):
             "ts": ts,
         }
         with lock:
-            if not alerts or alerts[-1]["msg"] != line:
+            dup = next((a for a in alerts
+                        if a["host"] == host and a["level"] == level and a["msg"] == line), None)
+            if dup is not None:
+                dup["count"] = dup.get("count", 1) + 1
+                dup["ts"] = max(dup["ts"], ts)
+                dup["timestamp"] = ts_str
+            else:
+                alert_entry["count"] = 1
                 alerts.append(alert_entry)
                 if len(alerts) > 150:
                     alerts.pop(0)
@@ -180,11 +193,12 @@ def get_stats():
 
     with lock:
         recent_alerts = [a for a in alerts if a["ts"] >= cutoff_24h]
-        crit_count = sum(1 for a in recent_alerts if a["level"] == "CRITICAL")
-        warn_count = sum(1 for a in recent_alerts if a["level"] == "WARNING")
+        unacked = [a for a in recent_alerts if a["ts"] > acked_before_ts]
+        crit_count = sum(1 for a in unacked if a["level"] == "CRITICAL")
+        warn_count = sum(1 for a in unacked if a["level"] == "WARNING")
         last_alert_msg = "None"
-        if recent_alerts:
-            last = sorted(recent_alerts, key=lambda x: x["ts"])[-1]
+        if unacked:
+            last = sorted(unacked, key=lambda x: x["ts"])[-1]
             # Strip leading ISO timestamp from msg for cleaner display
             clean_msg = ISO_TS_RE.sub("", last["msg"]).strip()
             last_alert_msg = f"[{last['level']}] {last['host']}: {clean_msg}"
@@ -196,6 +210,8 @@ def get_stats():
         status = "Critical"
     elif warn_count > 0:
         status = "Warning"
+    if now < snoozed_until:
+        status = "Snoozed"
 
     return {
         "status": status,
@@ -205,6 +221,9 @@ def get_stats():
         "critical_24h": crit_count,
         "warnings_24h": warn_count,
         "total_alerts_24h": len(recent_alerts),
+        "unacked_24h": len(unacked),
+        "acked_before_ts": acked_before_ts,
+        "snoozed_until": snoozed_until,
         "last_alert": last_alert_msg,
         "hosts": hosts_meta,
         "timestamp": datetime.now().isoformat(),
@@ -249,8 +268,29 @@ class SyslogHandler(BaseHTTPRequestHandler):
         self.handle_get_or_head(head_only=False)
 
     def do_POST(self):
-        global alerts, cleared_before_ts
+        global alerts, cleared_before_ts, acked_before_ts, snoozed_until
         parsed = urlparse(self.path)
+        if parsed.path == "/api/ack":
+            if not self._same_origin():
+                self._send_bytes(403, "application/json", b'{"error":"cross-origin request refused"}')
+                return
+            acked_before_ts = time.time()
+            payload = json.dumps({"ok": True, "acked_before_ts": acked_before_ts}).encode("utf-8")
+            self._send_bytes(200, "application/json; charset=utf-8", payload)
+            return
+        if parsed.path == "/api/snooze":
+            if not self._same_origin():
+                self._send_bytes(403, "application/json", b'{"error":"cross-origin request refused"}')
+                return
+            qs = parse_qs(parsed.query)
+            try:
+                hours = min(max(float(qs.get("hours", ["2"])[0]), 0.25), 24.0)
+            except ValueError:
+                hours = 2.0
+            snoozed_until = time.time() + hours * 3600
+            payload = json.dumps({"ok": True, "snoozed_until": snoozed_until}).encode("utf-8")
+            self._send_bytes(200, "application/json; charset=utf-8", payload)
+            return
         if parsed.path == "/api/clear":
             if not self._same_origin():
                 self._send_bytes(403, "application/json", b'{"error":"cross-origin request refused"}')
@@ -306,6 +346,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
             cutoff_24h = max(time.time() - 86400, cleared_before_ts)
             with lock:
                 res = sorted([a for a in alerts if a["ts"] >= cutoff_24h], key=lambda x: x["ts"], reverse=True)[:60]
+                res = [dict(a, count=a.get("count", 1), acknowledged=a["ts"] <= acked_before_ts) for a in res]
             self._send_bytes(200, "application/json; charset=utf-8", json.dumps(res).encode("utf-8"), head_only)
             return
 
@@ -313,6 +354,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
             host = query.get("host", ["all"])[0]
             search = query.get("q", [""])[0].lower()
             limit = min(int(query.get("limit", [200])[0]), 500)
+            level = query.get("level", ["all"])[0]
 
             lines = []
             log_files = [f for f in glob.glob(os.path.join(LOG_DIR, "*.log")) if not os.path.islink(f)]
@@ -339,13 +381,18 @@ class SyslogHandler(BaseHTTPRequestHandler):
                                 continue
                             if search and search not in line.lower() and search not in h_name.lower():
                                 continue
+                            line_level = "crit" if SEV_CRIT_RE.search(line) else ("warn" if SEV_WARN_RE.search(line) else "info")
+                            if level == "crit" and line_level != "crit":
+                                continue
+                            if level == "warn" and line_level not in ("warn", "crit"):
+                                continue
                             ts, _ = parse_line_ts(line, fallback_ts=mtime - (len(file_lines) - idx) * 0.001)
-                            lines.append({"host": h_name, "line": line, "ts": ts})
+                            lines.append({"host": h_name, "line": line, "ts": ts, "level": line_level})
                 except Exception:
                     pass
 
             lines.sort(key=lambda x: x["ts"])
-            lines = [{"host": x["host"], "line": x["line"]} for x in lines[-limit:]]
+            lines = [{"host": x["host"], "line": x["line"], "level": x["level"]} for x in lines[-limit:]]
             self._send_bytes(200, "application/json; charset=utf-8", json.dumps(lines).encode("utf-8"), head_only)
             return
 
@@ -370,7 +417,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/favicon.ico":
-            svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0f172a"/><circle cx="32" cy="32" r="14" fill="#38bdf8"/></svg>'
+            svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#091613"/><circle cx="32" cy="32" r="14" fill="#a1d0c5"/></svg>'
             self._send_bytes(200, "image/svg+xml", svg, head_only)
             return
 
@@ -531,6 +578,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
   .badge-healthy{{background:var(--md-custom-green-container);color:var(--healthy);}}
   .badge-warning{{background:var(--md-custom-amber-container);color:var(--warning);}}
   .badge-critical{{background:var(--md-sys-color-error-container);color:var(--critical);}}
+  .badge-snoozed{{background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container);}}
   .header-actions{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}}
   .btn{{display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:var(--md-sys-shape-corner-full);font-family:var(--md-ref-typeface-plain);font-size:0.875rem;font-weight:500;letter-spacing:0.00625rem;border:0;background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container);cursor:pointer;text-decoration:none;transition:box-shadow .15s ease;}}
   .btn:hover{{box-shadow:0 1px 2px rgba(0,0,0,.3);}}
@@ -551,6 +599,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
   .section-title .msr{{color:var(--accent);font-size:22px;}}
   .alerts-container{{background:var(--md-sys-color-surface);border:1px solid var(--border);border-radius:var(--md-sys-shape-corner-medium);padding:14px;margin-bottom:20px;max-height:220px;overflow-y:auto;}}
   .alert-row{{padding:8px 12px;border-radius:var(--md-sys-shape-corner-small);font-size:0.75rem;margin-bottom:6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-family:var(--md-ref-typeface-code);}}
+  .alert-row.acknowledged{{opacity:.5;}}
   .alert-critical{{background:var(--alert-crit-bg);color:var(--alert-crit-fg);}}
   .alert-warning{{background:var(--alert-warn-bg);color:var(--alert-warn-fg);}}
   .controls{{display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap;}}
@@ -576,7 +625,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
       <span style="font-size: 12px; color: var(--muted);" id="last-update">Connecting...</span>
     </div>
     <div class="header-actions">
-      <button class="btn btn-clear" id="clear-btn" onclick="clearAlerts()"><span class="msr">check_circle</span>Acknowledge &amp; Clear Alerts</button>
+      <button class="btn btn-clear" id="clear-btn" onclick="clearAlerts()"><span class="msr">cancel</span>Clear Alerts</button>
       <button class="btn" id="pause-btn" onclick="togglePause()"><span class="msr">pause</span>Pause Stream</button>
       <button class="btn" id="theme-btn" onclick="toggleTheme()"><span class="msr">dark_mode</span>Theme</button>
       <a class="btn" href="http://192.168.0.2"><span class="msr">home</span>Homelab Command (.2)</a>
@@ -609,6 +658,10 @@ class SyslogHandler(BaseHTTPRequestHandler):
 
   <div class="section-head">
     <div class="section-title"><span class="msr" aria-hidden="true">warning</span>Anomaly Alerts (Last 24h)</div>
+    <div class="header-actions">
+      <button class="btn" id="ack-btn" onclick="ackAlerts()"><span class="msr">check</span>Acknowledge</button>
+      <button class="btn" id="snooze-btn" onclick="snoozeAlerts(2)"><span class="msr">schedule</span>Snooze 2 h</button>
+    </div>
   </div>
   <div class="alerts-container" id="alerts-box">
     <div style="color: var(--muted); font-size: 13px;">No anomalies detected. All systems reporting nominal.</div>
@@ -622,6 +675,11 @@ class SyslogHandler(BaseHTTPRequestHandler):
       <option value="all">All Devices (Chronological Merged Stream)</option>
       {host_options}
     </select>
+    <select id="severity-filter" title="Severity filter">
+      <option value="all">All severities</option>
+      <option value="warn">Warnings &amp; errors</option>
+      <option value="crit">Errors only</option>
+    </select>
     <input type="text" id="search-input" placeholder="Filter logs by keyword (e.g. error, wlan, pihole, wireguard, smartd)...">
   </div>
 
@@ -634,6 +692,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
   const terminal = document.getElementById('terminal');
   const hostFilter = document.getElementById('host-filter');
   const searchInput = document.getElementById('search-input');
+  const severityFilter = document.getElementById('severity-filter');
 
   terminal.addEventListener('scroll', () => {{
     autoScroll = (terminal.scrollHeight - terminal.scrollTop - terminal.clientHeight) < 50;
@@ -684,6 +743,14 @@ class SyslogHandler(BaseHTTPRequestHandler):
     if (b) {{ const i = b.querySelector('.msr'); if (i) i.innerText = next === 'light' ? 'light_mode' : 'dark_mode'; }}
   }}
 
+  async function ackAlerts() {{
+    try {{ await fetch('/api/ack', {{ method: 'POST' }}); await updateStats(); await updateAlerts(); }} catch (e) {{}}
+  }}
+
+  async function snoozeAlerts(hours) {{
+    try {{ await fetch('/api/snooze?hours=' + hours, {{ method: 'POST' }}); await updateStats(); await updateAlerts(); }} catch (e) {{}}
+  }}
+
   function escHtml(s) {{
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }}
@@ -706,7 +773,12 @@ class SyslogHandler(BaseHTTPRequestHandler):
       const badge = document.getElementById('status-badge');
       badge.className = 'badge badge-' + data.status.toLowerCase();
       badge.innerText = data.status;
-      document.getElementById('last-update').innerText = 'Updated ' + new Date().toLocaleTimeString();
+      const lu = document.getElementById('last-update');
+      if (data.snoozed_until && data.snoozed_until * 1000 > Date.now()) {{
+        lu.innerText = 'Snoozed until ' + new Date(data.snoozed_until * 1000).toLocaleTimeString();
+      }} else {{
+        lu.innerText = 'Updated ' + new Date().toLocaleTimeString();
+      }}
       if (data.hosts) renderHostPills(data.hosts);
     }} catch (e) {{}}
   }}
@@ -721,8 +793,8 @@ class SyslogHandler(BaseHTTPRequestHandler):
         return;
       }}
       box.innerHTML = list.map(a => `
-        <div class="alert-row alert-${{a.level.toLowerCase()}}">
-          <span style="font-weight:700;">[${{escHtml(a.level)}}]</span>
+        <div class="alert-row alert-${{a.level.toLowerCase()}}${{a.acknowledged ? ' acknowledged' : ''}}">
+          <span style="font-weight:700;">[${{escHtml(a.level)}}]</span>${{a.count > 1 ? ' <span style="opacity:.75;">&times;' + a.count + '</span>' : ''}}
           <span style="color:var(--muted);">${{escHtml(a.timestamp)}}</span>
           <span style="color:var(--accent); font-weight:700;">${{escHtml(a.host)}}:</span>
           <span style="flex:1;">${{escHtml(a.msg)}}</span>
@@ -736,7 +808,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
     const host = hostFilter.value;
     const q = searchInput.value;
     try {{
-      const res = await fetch(`/api/logs?host=${{encodeURIComponent(host)}}&q=${{encodeURIComponent(q)}}&limit=200`);
+      const res = await fetch(`/api/logs?host=${{encodeURIComponent(host)}}&q=${{encodeURIComponent(q)}}&level=${{encodeURIComponent(severityFilter.value)}}&limit=200`);
       const logs = await res.json();
       if (logs.length === 0) {{
         terminal.innerHTML = '<div style="color:var(--muted);">No matching log lines found.</div>';
@@ -744,8 +816,9 @@ class SyslogHandler(BaseHTTPRequestHandler):
       }}
       terminal.innerHTML = logs.map(item => {{
         let cls = 'log-line';
-        if (/panic|oops|fatal|critical|segfault|oom-killer/i.test(item.line)) cls += ' log-crit';
-        else if (/error|warn|fail|dropped|link is down|deauthenticated/i.test(item.line)) cls += ' log-warn';
+        const lv = item.level || (/panic|oops|fatal|critical|segfault|oom-killer/i.test(item.line) ? 'crit' : (/error|warn|fail|dropped|link is down|deauthenticated/i.test(item.line) ? 'warn' : 'info'));
+        if (lv === 'crit') cls += ' log-crit';
+        else if (lv === 'warn') cls += ' log-warn';
         return `<div class="${{cls}}"><span class="log-host">[${{escHtml(item.host)}}]</span>${{escHtml(item.line)}}</div>`;
       }}).join('');
       if (autoScroll) {{
@@ -759,6 +832,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
     updateLogs();
   }});
   searchInput.addEventListener('input', updateLogs);
+  severityFilter.addEventListener('change', updateLogs);
 
   setInterval(updateStats, 4000);
   setInterval(updateAlerts, 5000);
