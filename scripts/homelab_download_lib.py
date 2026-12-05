@@ -906,6 +906,108 @@ def free_space(dest) -> dict:
     return {'ok': True, 'free_bytes': free, 'total_bytes': total}
 
 
+STAGING_CATEGORIES = ('prowlarr',)   # RdtClient categories that hold a finished download waiting to be placed
+STABLE_SECONDS = 900                 # a file untouched this long is not being written any more
+_SCAN_DEPTH = 4                      # how far into a download to look
+_SCAN_CAP = 4000                     # never walk more files than this in one folder
+_STAGING_CAP = 50                    # never list more waiting downloads than this
+
+
+def _walk_top(path: str) -> list:
+    """Every file under a download folder, biggest first: [(size, name, mtime)]. Capped, and a
+    file that cannot be read is skipped rather than ending the walk."""
+    out = []
+    stack = [path]
+    while stack and len(out) < _SCAN_CAP:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if len(stack) < _SCAN_DEPTH * 64:
+                                stack.append(entry.path)
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                        out.append((st.st_size, entry.name, st.st_mtime))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    out.sort(key=lambda item: -item[0])
+    return out
+
+
+def sort_folder(source, dest=None, dry_run=False) -> dict:
+    """Place a finished staging folder, or say what is in it and what would happen.
+
+    A finished download waits in a RdtClient staging category folder on the share ('prowlarr').
+    With no dest this only inspects: how many files, the largest one, and whether anything is
+    still being written, so the dashboard can classify the item with its own rule. With a dest it
+    checks that dest is a real library folder, that nothing inside is still being written and that
+    the name is free there, then moves the folder onto the share. It never classifies, and it never
+    leaves the share: the source must sit in a staging category folder and the dest must pass
+    safe_dest, so a stray path can only ever refuse.
+    """
+    src = share_dest(source)
+    if os.path.basename(os.path.dirname(src.rstrip('/'))) not in STAGING_CATEGORIES:
+        raise BadDownload('that folder is not a staging category folder')
+    if not os.path.isdir(src):
+        raise BadDownload('that download folder is not on the share')
+    files = _walk_top(src)
+    if not files:
+        raise BadDownload('that download folder is empty')
+    stable = (time.time() - max(item[2] for item in files)) >= STABLE_SECONDS
+    if dest is None:
+        return {'ok': True, 'source': src, 'files': len(files), 'stable': stable,
+                'largest': files[0][1], 'largest_size': files[0][0]}
+    target = safe_dest(dest)
+    if target == src or src.startswith(target + os.sep):
+        raise BadDownload('that folder is already in place')
+    landing = os.path.join(target, os.path.basename(src))
+    if os.path.exists(landing):
+        raise BadDownload('that name is already taken in the library')
+    if not stable:
+        raise BadDownload('that download is still being written')
+    if dry_run:
+        return {'ok': True, 'source': src, 'dest': landing, 'dry_run': True, 'stable': stable,
+                'files': len(files), 'largest': files[0][1]}
+    os.rename(src, landing)
+    return {'ok': True, 'source': src, 'dest': landing, 'moved': True, 'files': len(files),
+            'largest': files[0][1]}
+
+
+def staging_listing(root) -> dict:
+    """What is waiting in a staging category folder: one entry per finished download.
+
+    A RdtClient staging category holds the downloads that have nowhere of their own yet. This only
+    reads: for each folder it reports the largest file (the dashboard classifies the item with its
+    own rule) and whether anything inside is still being written, so a download in progress is
+    never offered for a move.
+    """
+    base = share_dest(root)
+    if os.path.basename(base) not in STAGING_CATEGORIES:
+        raise BadDownload('that folder is not a staging category folder')
+    items = []
+    try:
+        entries = sorted(os.scandir(base), key=lambda entry: entry.name)
+    except OSError:
+        return {'ok': True, 'root': base, 'items': []}
+    for entry in entries:
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            files = _walk_top(entry.path)
+        except OSError:
+            continue
+        if not files:
+            continue
+        items.append({'name': entry.name, 'files': len(files), 'largest': files[0][1],
+                      'largest_size': files[0][0],
+                      'stable': (time.time() - max(item[2] for item in files)) >= STABLE_SECONDS})
+    return {'ok': True, 'root': base, 'items': items[:_STAGING_CAP]}
+
+
 def rpc_reply(req) -> dict:
     if not isinstance(req, dict) or req.get('v') != VERSION:
         return {'ok': False, 'error': 'this interface is version %d' % VERSION}
@@ -923,6 +1025,10 @@ def rpc_reply(req) -> dict:
                     'message': info['message']}
         if cmd == 'space':
             return free_space(req.get('dest'))
+        if cmd == 'sort':
+            return sort_folder(req.get('source'), req.get('dest'), bool(req.get('dry_run')))
+        if cmd == 'staging':
+            return staging_listing(req.get('root'))
         if cmd == 'check':
             jobs = req.get('jobs')
             if not isinstance(jobs, list) or len(jobs) > MAX_CHECK_JOBS:

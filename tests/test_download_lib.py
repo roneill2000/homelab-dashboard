@@ -258,6 +258,143 @@ class DestRules(unittest.TestCase):
             lib.safe_dest(os.path.join(os.path.realpath(self.tmp.name), 'link-to-movies'))
 
 
+class SortRules(unittest.TestCase):
+    """The sorter on made-up file trees: a finished download waits in a staging category folder
+    and is placed into the library, or refused. Nothing here touches a real share."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = os.path.realpath(self.tmp.name)
+        self.root = os.path.join(root, 'mnt', 'unraid')
+        self.movies = os.path.join(self.root, 'Movies')
+        self.shows = os.path.join(self.root, 'Shows')
+        self.downloads = os.path.join(self.root, 'Downloads')
+        self.staging = os.path.join(self.root, 'prowlarr')
+        for folder in (self.movies, self.shows, self.downloads, self.staging):
+            os.makedirs(folder)
+        self.patches = [patch.object(lib, 'SHARE_ROOT', self.root), patch.object(lib, 'MOVIES_DIR', self.movies),
+                        patch.object(lib, 'SHOWS_DIR', self.shows),
+                        patch.object(lib, 'DOWNLOADS_DIR', self.downloads)]
+        for p in self.patches:
+            p.start()
+        self.addCleanup(lambda: [p.stop() for p in self.patches])
+        self.addCleanup(self.tmp.cleanup)
+
+    def make(self, name, files=('movie.mkv',), age=0):
+        """A made-up finished download in the staging folder. age is how long ago it was written."""
+        path = os.path.join(self.staging, name)
+        os.makedirs(path)
+        for rel in files:
+            full = os.path.join(path, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, 'wb') as handle:
+                handle.write(b'x' * (len(rel) * 10))
+            if age:
+                old = time.time() - age
+                os.utime(full, (old, old))
+        return path
+
+    def test_inspects_without_moving(self):
+        src = self.make('Some.Show.S01E01.1080p.WEB.x264', ('sample.srt', 'Some.Show.S01E01.1080p.mkv'))
+        out = lib.sort_folder(src)
+        self.assertTrue(out['ok'])
+        self.assertEqual(out['largest'], 'Some.Show.S01E01.1080p.mkv')
+        self.assertEqual(out['files'], 2)
+        self.assertFalse(out['stable'], 'a folder written just now is still being written')
+        self.assertTrue(os.path.isdir(src), 'inspecting never moves anything')
+
+    def test_dry_run_moves_nothing(self):
+        src = self.make('Some.Movie.2021.1080p.BluRay', age=3600)
+        out = lib.sort_folder(src, self.movies, dry_run=True)
+        self.assertTrue(out['dry_run'])
+        self.assertEqual(out['dest'], os.path.join(self.movies, 'Some.Movie.2021.1080p.BluRay'))
+        self.assertTrue(os.path.isdir(src))
+        self.assertEqual(os.listdir(self.movies), [])
+
+    def test_moves_into_the_library(self):
+        src = self.make('Some.Movie.2021.1080p.BluRay', age=3600)
+        out = lib.sort_folder(src, self.movies)
+        self.assertTrue(out['moved'])
+        self.assertEqual(out['dest'], os.path.join(self.movies, 'Some.Movie.2021.1080p.BluRay'))
+        self.assertFalse(os.path.exists(src))
+        self.assertTrue(os.path.isfile(os.path.join(out['dest'], 'movie.mkv')))
+
+    def test_moves_into_downloads_for_non_media(self):
+        src = self.make('SomeGame-Repack', ('game.iso',), age=3600)
+        out = lib.sort_folder(src, self.downloads)
+        self.assertEqual(out['dest'], os.path.join(self.downloads, 'SomeGame-Repack'))
+        self.assertTrue(os.path.isdir(out['dest']))
+
+    def test_refuses_a_source_that_is_not_staging(self):
+        with open(os.path.join(self.movies, 'Movie.2021.mkv'), 'wb') as handle:
+            handle.write(b'x')
+        with self.assertRaises(lib.BadDownload):
+            lib.sort_folder(os.path.join(self.movies, 'Movie.2021.mkv'), self.downloads)
+        with self.assertRaises(lib.BadDownload):
+            lib.sort_folder(self.root, self.movies)
+
+    def test_refuses_a_source_off_the_share(self):
+        for bad in ('/etc', '/mnt/unraid', 'Movies', self.root + '/../etc', None, 5):
+            with self.assertRaises(lib.BadDownload):
+                lib.sort_folder(bad, self.movies)
+
+    def test_refuses_a_dest_outside_the_library(self):
+        src = self.make('Some.Movie.2021.1080p', age=3600)
+        for bad in (self.shows, self.root, '/etc', self.movies + '/../etc'):
+            with self.assertRaises(lib.BadDownload):
+                lib.sort_folder(src, bad)
+        self.assertTrue(os.path.isdir(src))
+
+    def test_refuses_a_name_already_in_the_library(self):
+        src = self.make('Some.Movie.2021.1080p', age=3600)
+        os.makedirs(os.path.join(self.movies, 'Some.Movie.2021.1080p'))
+        with self.assertRaises(lib.BadDownload):
+            lib.sort_folder(src, self.movies)
+        self.assertTrue(os.path.isdir(src), 'a clash leaves the download where it is')
+
+    def test_refuses_a_download_still_being_written(self):
+        src = self.make('Some.Movie.2021.1080p')
+        with self.assertRaises(lib.BadDownload):
+            lib.sort_folder(src, self.movies)
+        old = time.time() - 3600
+        os.utime(src, (old, old))          # an old folder does not mean an old download
+        with self.assertRaises(lib.BadDownload):
+            lib.sort_folder(src, self.movies)
+        os.utime(os.path.join(src, 'movie.mkv'), (old, old))
+        self.assertTrue(lib.sort_folder(src, self.movies)['moved'])
+
+    def test_refuses_an_empty_folder(self):
+        empty = os.path.join(self.staging, 'Nothing.Here')
+        os.makedirs(empty)
+        with self.assertRaises(lib.BadDownload):
+            lib.sort_folder(empty, self.movies)
+
+    def test_refuses_to_move_a_folder_onto_itself(self):
+        src = self.make('Some.Movie.2021.1080p', age=3600)
+        with self.assertRaises(lib.BadDownload):
+            lib.sort_folder(src, src)
+
+    def test_lists_what_is_waiting(self):
+        self.make('Some.Show.S01E01.1080p', ('srt', 'Some.Show.S01E01.1080p.mkv'), age=3600)
+        self.make('Fresh.Movie.2021.1080p')
+        os.makedirs(os.path.join(self.staging, 'Empty.Here'))
+        with open(os.path.join(self.staging, 'loose.txt'), 'wb') as handle:
+            handle.write(b'x')
+        out = lib.staging_listing(self.staging)
+        self.assertTrue(out['ok'])
+        self.assertEqual([item['name'] for item in out['items']],
+                         ['Fresh.Movie.2021.1080p', 'Some.Show.S01E01.1080p'])
+        show = out['items'][1]
+        self.assertEqual(show['largest'], 'Some.Show.S01E01.1080p.mkv')
+        self.assertEqual(show['files'], 2)
+        self.assertTrue(show['stable'])
+        self.assertFalse(out['items'][0]['stable'], 'a download written just now is not offered')
+
+    def test_listing_refuses_a_non_staging_folder(self):
+        for bad in (self.movies, self.root, '/etc', None):
+            with self.assertRaises(lib.BadDownload):
+                lib.staging_listing(bad)
+
+
 class StateMachine(unittest.TestCase):
     """decide_state(job, systemctl answer, file present, aria2 control file)."""
 
