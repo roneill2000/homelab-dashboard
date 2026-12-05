@@ -570,7 +570,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
   <div class="header">
     <div class="brand">
       <div class="title">
-        <span class="msr" aria-hidden="true">satellite_alt</span><span>Central Syslog Collector</span>
+        <span class="msr" aria-hidden="true">monitoring</span><span>Central Syslog Collector</span>
         <span id="status-badge" class="badge badge-healthy">Healthy</span>
       </div>
       <span style="font-size: 12px; color: var(--muted);" id="last-update">Connecting...</span>
@@ -579,7 +579,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
       <button class="btn btn-clear" id="clear-btn" onclick="clearAlerts()"><span class="msr">check_circle</span>Acknowledge &amp; Clear Alerts</button>
       <button class="btn" id="pause-btn" onclick="togglePause()"><span class="msr">pause</span>Pause Stream</button>
       <button class="btn" id="theme-btn" onclick="toggleTheme()"><span class="msr">dark_mode</span>Theme</button>
-      <a class="btn" href="http://192.168.0.2"><span class="msr">dashboard</span>Homelab Command (.2)</a>
+      <a class="btn" href="http://192.168.0.2"><span class="msr">home</span>Homelab Command (.2)</a>
     </div>
   </div>
 
@@ -615,7 +615,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
   </div>
 
   <div class="section-head">
-    <div class="section-title"><span class="msr" aria-hidden="true">stream</span>Unified Real-Time Syslog Stream</div>
+    <div class="section-title"><span class="msr" aria-hidden="true">terminal</span>Unified Real-Time Syslog Stream</div>
   </div>
   <div class="controls">
     <select id="host-filter">
