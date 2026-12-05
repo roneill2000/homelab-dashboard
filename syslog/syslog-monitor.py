@@ -16,6 +16,10 @@ import threading
 
 PORT = 8999
 LOG_DIR = "/var/log/remote"
+FONT_DIR = "/mnt/share/repos/homelab-dashboard/fonts"
+FONT_MAP = {"google-sans-flex": "google-sans-flex-latin-", "roboto-flex": "roboto-flex-latin-",
+           "google-sans-code": "google-sans-code-latin-", "material-symbols-rounded": "material-symbols-rounded-"}
+_font_cache = {}
 
 # Error detection patterns
 CRITICAL_PATTERNS = [
@@ -350,6 +354,21 @@ class SyslogHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "text/html; charset=utf-8", body, head_only)
             return
 
+        if path.startswith("/fonts/"):
+            name = path[len("/fonts/"):-len(".woff2")] if path.endswith(".woff2") else ""
+            prefix = FONT_MAP.get(name)
+            fp = _font_cache.get(name) if prefix else None
+            if prefix and fp is None:
+                m = glob.glob(os.path.join(FONT_DIR, prefix + "*.woff2"))
+                fp = m[0] if m else ""
+                _font_cache[name] = fp
+            if fp and os.path.isfile(fp):
+                with open(fp, "rb") as fh:
+                    self._send_bytes(200, "font/woff2", fh.read(), head_only)
+                return
+            self._send_bytes(404, "text/plain", b"Not Found", head_only)
+            return
+
         if path == "/favicon.ico":
             svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0f172a"/><circle cx="32" cy="32" r="14" fill="#38bdf8"/></svg>'
             self._send_bytes(200, "image/svg+xml", svg, head_only)
@@ -363,109 +382,187 @@ class SyslogHandler(BaseHTTPRequestHandler):
         host_options = "".join([f'<option value="{h}">{h}</option>' for h in hosts])
 
         return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#060913">
+<script>try{{const p=localStorage.getItem('syslog.theme');document.documentElement.dataset.theme=p||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}}catch(e){{document.documentElement.dataset.theme='dark';}}</script>
+<meta name="theme-color" content="#091613">
 <title>Syslog Telemetry & Incident Stream · 192.168.0.3:8999</title>
 <style>
-  :root {{
-    --bg: #060913;
-    --card: rgba(15, 23, 42, 0.78);
-    --card-solid: #0f172a;
-    --border: rgba(148, 163, 184, 0.14);
-    --text: #f8fafc;
-    --muted: #94a3b8;
-    --accent: #38bdf8;
-    --healthy: #10b981;
-    --warning: #f59e0b;
-    --critical: #ef4444;
-  }}
-  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  body {{
-    background: var(--bg);
-    background-image:
-      radial-gradient(at 10% 0%, rgba(56, 189, 248, 0.12) 0px, transparent 45%),
-      radial-gradient(at 90% 10%, rgba(99, 102, 241, 0.10) 0px, transparent 45%);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-    padding: 20px 24px 40px;
-    min-height: 100vh;
-  }}
-  .container {{ max-width: 1520px; margin: 0 auto; }}
-  .header {{
-    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;
-    padding: 16px 20px; margin-bottom: 20px;
-    background: var(--card); border: 1px solid var(--border); border-radius: 18px;
-    backdrop-filter: blur(16px);
-  }}
-  .brand {{ display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }}
-  .title {{ font-size: 20px; font-weight: 800; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }}
-  .badge {{ padding: 4px 11px; border-radius: 9999px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }}
-  .badge-healthy {{ background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }}
-  .badge-warning {{ background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }}
-  .badge-critical {{ background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }}
-
-  .header-actions {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
-  .btn {{
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
-    border: 1px solid var(--border); background: rgba(30, 41, 59, 0.75); color: var(--text);
-    cursor: pointer; text-decoration: none; transition: all 0.15s ease;
-  }}
-  .btn:hover {{ border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.12); color: #7dd3fc; }}
-  .btn-clear {{ border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.12); color: #34d399; }}
-  .btn-clear:hover {{ background: rgba(16, 185, 129, 0.22); border-color: #10b981; color: #fff; }}
-
-  .stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }}
-  .stat-card {{ background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px 18px; }}
-  .stat-label {{ color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }}
-  .stat-val {{ font-size: 26px; font-weight: 800; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }}
-  .stat-sub {{ font-size: 12px; color: var(--muted); margin-top: 4px; }}
-
-  .host-pills {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }}
-  .host-pill {{
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
-    background: var(--card); border: 1px solid var(--border); color: #cbd5e1; cursor: pointer;
-  }}
-  .host-pill.active {{ background: rgba(56, 189, 248, 0.16); border-color: #38bdf8; color: #fff; }}
-  .dot {{ width: 7px; height: 7px; border-radius: 50%; background: var(--healthy); }}
-  .dot.idle {{ background: #64748b; }}
-
-  .section-head {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; flex-wrap: wrap; }}
-  .section-title {{ font-size: 15px; font-weight: 700; color: #e2e8f0; display: flex; align-items: center; gap: 8px; }}
-
-  .alerts-container {{ background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px; margin-bottom: 20px; max-height: 220px; overflow-y: auto; }}
-  .alert-row {{ padding: 8px 12px; border-radius: 8px; font-size: 12.5px; margin-bottom: 6px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
-  .alert-critical {{ background: rgba(239, 68, 68, 0.14); border-left: 3px solid var(--critical); }}
-  .alert-warning {{ background: rgba(245, 158, 11, 0.14); border-left: 3px solid var(--warning); }}
-
-  .controls {{ display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }}
-  select, input {{
-    background: var(--card-solid); border: 1px solid var(--border); color: var(--text);
-    padding: 10px 14px; border-radius: 10px; font-size: 13.5px; outline: none;
-  }}
-  input {{ flex: 1; min-width: 220px; }}
-  select:focus, input:focus {{ border-color: var(--accent); }}
-
-  .logs-terminal {{
-    background: #030712; border: 1px solid var(--border); border-radius: 16px;
-    padding: 14px 16px; font-size: 12.5px; line-height: 1.65; height: 540px;
-    overflow-y: auto; white-space: pre-wrap; word-break: break-word;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  }}
-  .log-line {{ padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.03); }}
-  .log-host {{ color: var(--accent); font-weight: 700; margin-right: 8px; }}
-  .log-warn {{ color: #fbbf24; background: rgba(245, 158, 11, 0.06); }}
-  .log-crit {{ color: #f87171; font-weight: 700; background: rgba(239, 68, 68, 0.1); }}
-
-  @media (max-width: 768px) {{
-    body {{ padding: 12px 12px 28px; }}
-    .header {{ padding: 14px; }}
-    .logs-terminal {{ height: 420px; font-size: 11.5px; }}
-  }}
+:root{{
+  color-scheme:dark;
+  --md-ref-typeface-brand:'Google Sans Flex','Google Sans',Roboto,system-ui,sans-serif;
+  --md-ref-typeface-code:'Google Sans Code','Roboto Mono',ui-monospace,monospace;
+  --md-ref-typeface-plain:'Roboto Flex',Roboto,system-ui,sans-serif;
+  --md-sys-shape-corner-extra-small:4px;--md-sys-shape-corner-small:8px;--md-sys-shape-corner-medium:12px;--md-sys-shape-corner-large:16px;--md-sys-shape-corner-full:9999px;
+  --md-sys-color-background:#091613;
+  --md-sys-color-error:#ffb4ab;
+  --md-sys-color-error-container:#93000a;
+  --md-sys-color-error-dim:#ff554a;
+  --md-sys-color-inverse-on-surface:#263330;
+  --md-sys-color-inverse-primary:#39665e;
+  --md-sys-color-inverse-surface:#d7e6e1;
+  --md-sys-color-on-background:#d7e6e1;
+  --md-sys-color-on-error:#690005;
+  --md-sys-color-on-error-container:#ffdad6;
+  --md-sys-color-on-primary:#033730;
+  --md-sys-color-on-primary-container:#8ebdb2;
+  --md-sys-color-on-primary-fixed:#00201b;
+  --md-sys-color-on-primary-fixed-variant:#204e46;
+  --md-sys-color-on-secondary:#233430;
+  --md-sys-color-on-secondary-container:#a7b9b4;
+  --md-sys-color-on-secondary-fixed:#0e1e1b;
+  --md-sys-color-on-secondary-fixed-variant:#394a46;
+  --md-sys-color-on-surface:#d7e6e1;
+  --md-sys-color-on-surface-variant:#b5cbc5;
+  --md-sys-color-on-tertiary:#4c261b;
+  --md-sys-color-on-tertiary-container:#e1a595;
+  --md-sys-color-on-tertiary-fixed:#331108;
+  --md-sys-color-on-tertiary-fixed-variant:#673b2f;
+  --md-sys-color-outline:#7f9590;
+  --md-sys-color-outline-variant:#364b46;
+  --md-sys-color-primary:#a1d0c5;
+  --md-sys-color-primary-container:#1f4d45;
+  --md-sys-color-primary-dim:#cafbef;
+  --md-sys-color-primary-fixed:#bcece1;
+  --md-sys-color-primary-fixed-dim:#a1d0c5;
+  --md-sys-color-scrim:#000000;
+  --md-sys-color-secondary:#b8cac5;
+  --md-sys-color-secondary-container:#394a46;
+  --md-sys-color-secondary-dim:#d4e7e1;
+  --md-sys-color-secondary-fixed:#d4e7e1;
+  --md-sys-color-secondary-fixed-dim:#b8cac5;
+  --md-sys-color-shadow:#000000;
+  --md-sys-color-surface:#091613;
+  --md-sys-color-surface-bright:#2f3c39;
+  --md-sys-color-surface-container:#15221f;
+  --md-sys-color-surface-container-high:#202c2a;
+  --md-sys-color-surface-container-highest:#2a3734;
+  --md-sys-color-surface-container-low:#111e1b;
+  --md-sys-color-surface-container-lowest:#05100e;
+  --md-sys-color-surface-dim:#091613;
+  --md-sys-color-surface-tint:#a1d0c5;
+  --md-sys-color-surface-variant:#364b46;
+  --md-sys-color-tertiary:#f6b8a7;
+  --md-sys-color-tertiary-container:#653a2e;
+  --md-sys-color-tertiary-dim:#ffc0af;
+  --md-sys-color-tertiary-fixed:#ffdbd1;
+  --md-sys-color-tertiary-fixed-dim:#f6b8a7;
+  --md-custom-green:#7cda9c;--md-custom-green-container:#00522c;--md-custom-amber:#dac84e;--md-custom-amber-container:#504700;
+  --healthy:var(--md-custom-green);--warning:var(--md-custom-amber);--critical:var(--md-sys-color-error);
+  --muted:var(--md-sys-color-on-surface-variant);--accent:var(--md-sys-color-primary);
+  --bg:var(--md-sys-color-background);--text:var(--md-sys-color-on-background);
+  --card:var(--md-sys-color-surface-container-low);--card-solid:var(--md-sys-color-surface-container);--border:var(--md-sys-color-outline-variant);
+  --alert-warn-bg:var(--md-custom-amber-container);--alert-warn-fg:var(--md-custom-amber);
+  --alert-crit-bg:var(--md-sys-color-error-container);--alert-crit-fg:var(--md-sys-color-error);
+}}
+:root[data-theme=light]{{
+  color-scheme:light;
+  --md-sys-color-background:#f7faf8;
+  --md-sys-color-error:#ba1a1a;
+  --md-sys-color-error-container:#ffdad6;
+  --md-sys-color-error-dim:#a80710;
+  --md-sys-color-inverse-on-surface:#eff1ef;
+  --md-sys-color-inverse-primary:#a1d0c5;
+  --md-sys-color-inverse-surface:#2d3130;
+  --md-sys-color-on-background:#191c1b;
+  --md-sys-color-on-error:#ffffff;
+  --md-sys-color-on-error-container:#93000a;
+  --md-sys-color-on-primary:#ffffff;
+  --md-sys-color-on-primary-container:#8ebdb2;
+  --md-sys-color-on-primary-fixed:#00201b;
+  --md-sys-color-on-primary-fixed-variant:#204e46;
+  --md-sys-color-on-secondary:#ffffff;
+  --md-sys-color-on-secondary-container:#576864;
+  --md-sys-color-on-secondary-fixed:#0e1e1b;
+  --md-sys-color-on-secondary-fixed-variant:#394a46;
+  --md-sys-color-on-surface:#191c1b;
+  --md-sys-color-on-surface-variant:#404846;
+  --md-sys-color-on-tertiary:#ffffff;
+  --md-sys-color-on-tertiary-container:#e1a595;
+  --md-sys-color-on-tertiary-fixed:#331108;
+  --md-sys-color-on-tertiary-fixed-variant:#673b2f;
+  --md-sys-color-outline:#707976;
+  --md-sys-color-outline-variant:#c0c8c5;
+  --md-sys-color-primary:#01362f;
+  --md-sys-color-primary-container:#1f4d45;
+  --md-sys-color-primary-dim:#2d5a52;
+  --md-sys-color-primary-fixed:#bcece1;
+  --md-sys-color-primary-fixed-dim:#a1d0c5;
+  --md-sys-color-scrim:#000000;
+  --md-sys-color-secondary:#51625e;
+  --md-sys-color-secondary-container:#d4e7e1;
+  --md-sys-color-secondary-dim:#455652;
+  --md-sys-color-secondary-fixed:#d4e7e1;
+  --md-sys-color-secondary-fixed-dim:#b8cac5;
+  --md-sys-color-shadow:#000000;
+  --md-sys-color-surface:#f7faf8;
+  --md-sys-color-surface-bright:#f7faf8;
+  --md-sys-color-surface-container:#eceeec;
+  --md-sys-color-surface-container-high:#e6e9e6;
+  --md-sys-color-surface-container-highest:#e0e3e1;
+  --md-sys-color-surface-container-low:#f2f4f2;
+  --md-sys-color-surface-container-lowest:#ffffff;
+  --md-sys-color-surface-dim:#d8dbd8;
+  --md-sys-color-surface-tint:#39665e;
+  --md-sys-color-surface-variant:#dce4e1;
+  --md-sys-color-tertiary:#4b241a;
+  --md-sys-color-tertiary-container:#653a2e;
+  --md-sys-color-tertiary-dim:#74473a;
+  --md-sys-color-tertiary-fixed:#ffdbd1;
+  --md-sys-color-tertiary-fixed-dim:#f6b8a7;
+  --md-custom-green:#006d3c;--md-custom-green-container:#98f7b6;--md-custom-amber:#6a5f00;--md-custom-amber-container:#f7e467;
+}}
+  /* Fonts served by this script from the dashboard repo fonts dir (/fonts/*.woff2). */
+  @font-face{{font-family:'Google Sans Flex';font-style:normal;font-weight:100 1000;font-display:swap;src:url('/fonts/google-sans-flex.woff2') format('woff2');}}
+  @font-face{{font-family:'Roboto Flex';font-style:normal;font-weight:100 1000;font-display:swap;src:url('/fonts/roboto-flex.woff2') format('woff2');}}
+  @font-face{{font-family:'Google Sans Code';font-style:normal;font-weight:100 1000;font-display:swap;src:url('/fonts/google-sans-code.woff2') format('woff2');}}
+  @font-face{{font-family:'Material Symbols Rounded';font-style:normal;font-weight:400;font-display:block;src:url('/fonts/material-symbols-rounded.woff2') format('woff2');}}
+  .msr{{font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;line-height:1;letter-spacing:normal;text-transform:none;display:inline-block;white-space:nowrap;direction:ltr;-webkit-font-smoothing:antialiased;font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 24;font-size:20px;vertical-align:-4px;}}
+  *{{box-sizing:border-box;margin:0;padding:0;}}
+  body{{background:var(--bg);color:var(--text);font-family:var(--md-ref-typeface-plain);font-size:0.875rem;line-height:1.25rem;padding:20px 24px 40px;min-height:100vh;}}
+  .container{{max-width:1520px;margin:0 auto;}}
+  .header{{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;padding:16px 20px;margin-bottom:20px;background:var(--card);border:1px solid var(--border);border-radius:var(--md-sys-shape-corner-medium);}}
+  .brand{{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}}
+  .title{{font-family:var(--md-ref-typeface-brand);font-size:1.5rem;line-height:2rem;font-weight:400;display:flex;align-items:center;gap:10px;color:var(--md-sys-color-on-surface);}}
+  .title .msr{{color:var(--accent);font-size:26px;}}
+  .badge{{padding:4px 12px;border-radius:var(--md-sys-shape-corner-full);font-size:0.75rem;font-weight:500;letter-spacing:0.00625rem;border:0;}}
+  .badge-healthy{{background:var(--md-custom-green-container);color:var(--healthy);}}
+  .badge-warning{{background:var(--md-custom-amber-container);color:var(--warning);}}
+  .badge-critical{{background:var(--md-sys-color-error-container);color:var(--critical);}}
+  .header-actions{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}}
+  .btn{{display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:var(--md-sys-shape-corner-full);font-family:var(--md-ref-typeface-plain);font-size:0.875rem;font-weight:500;letter-spacing:0.00625rem;border:0;background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container);cursor:pointer;text-decoration:none;transition:box-shadow .15s ease;}}
+  .btn:hover{{box-shadow:0 1px 2px rgba(0,0,0,.3);}}
+  .btn .msr{{font-size:18px;}}
+  .btn-clear{{background:var(--md-sys-color-primary);color:var(--md-sys-color-on-primary);}}
+  .stats{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:20px;}}
+  .stat-card{{background:var(--md-sys-color-surface);border:1px solid var(--border);border-radius:var(--md-sys-shape-corner-medium);padding:16px 18px;}}
+  .stat-label{{color:var(--muted);font-size:0.75rem;font-weight:500;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;}}
+  .stat-val{{font-family:var(--md-ref-typeface-brand);font-size:2.25rem;line-height:2.75rem;font-weight:400;font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface);}}
+  .stat-sub{{font-size:0.75rem;color:var(--muted);margin-top:4px;}}
+  .host-pills{{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px;}}
+  .host-pill{{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:var(--md-sys-shape-corner-full);font-size:0.75rem;font-weight:500;background:var(--md-sys-color-surface-container-high);border:1px solid transparent;color:var(--md-sys-color-on-surface-variant);cursor:pointer;}}
+  .host-pill.active{{background:var(--md-sys-color-secondary-container);border-color:var(--md-sys-color-outline-variant);color:var(--md-sys-color-on-secondary-container);}}
+  .dot{{width:7px;height:7px;border-radius:50%;background:var(--healthy);}}
+  .dot.idle{{background:var(--muted);}}
+  .section-head{{display:flex;justify-content:space-between;align-items:center;margin:26px 0 10px;gap:10px;flex-wrap:wrap;}}
+  .section-title{{font-family:var(--md-ref-typeface-brand);font-size:1.375rem;line-height:1.75rem;font-weight:400;color:var(--md-sys-color-on-surface);display:flex;align-items:center;gap:8px;}}
+  .section-title .msr{{color:var(--accent);font-size:22px;}}
+  .alerts-container{{background:var(--md-sys-color-surface);border:1px solid var(--border);border-radius:var(--md-sys-shape-corner-medium);padding:14px;margin-bottom:20px;max-height:220px;overflow-y:auto;}}
+  .alert-row{{padding:8px 12px;border-radius:var(--md-sys-shape-corner-small);font-size:0.75rem;margin-bottom:6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-family:var(--md-ref-typeface-code);}}
+  .alert-critical{{background:var(--alert-crit-bg);color:var(--alert-crit-fg);}}
+  .alert-warning{{background:var(--alert-warn-bg);color:var(--alert-warn-fg);}}
+  .controls{{display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap;}}
+  select,input{{background:var(--md-sys-color-surface);border:1px solid var(--border);color:var(--md-sys-color-on-surface);padding:10px 14px;border-radius:var(--md-sys-shape-corner-small);font-family:var(--md-ref-typeface-plain);font-size:0.875rem;outline:none;}}
+  input{{flex:1;min-width:220px;}}
+  select:focus,input:focus{{border-color:var(--accent);border-width:2px;padding:9px 13px;}}
+  .logs-terminal{{background:var(--md-sys-color-surface-container-lowest);border:1px solid var(--border);border-radius:var(--md-sys-shape-corner-medium);padding:14px 16px;font-size:0.75rem;line-height:1.6;height:540px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;font-family:var(--md-ref-typeface-code);}}
+  .log-line{{padding:3px 0;border-bottom:1px solid var(--border);}}
+  .log-host{{color:var(--accent);font-weight:700;margin-right:8px;}}
+  .log-warn{{color:var(--warning);}}
+  .log-crit{{color:var(--critical);font-weight:700;}}
+  @media (max-width:768px){{body{{padding:12px 12px 28px;}}.header{{padding:14px;}}.logs-terminal{{height:420px;}}.stat-val{{font-size:1.75rem;line-height:2.25rem;}}}}
 </style>
 </head>
 <body>
@@ -473,15 +570,16 @@ class SyslogHandler(BaseHTTPRequestHandler):
   <div class="header">
     <div class="brand">
       <div class="title">
-        <span>📡 Central Syslog Collector</span>
+        <span class="msr" aria-hidden="true">satellite_alt</span><span>Central Syslog Collector</span>
         <span id="status-badge" class="badge badge-healthy">Healthy</span>
       </div>
       <span style="font-size: 12px; color: var(--muted);" id="last-update">Connecting...</span>
     </div>
     <div class="header-actions">
-      <button class="btn btn-clear" id="clear-btn" onclick="clearAlerts()">✓ Acknowledge & Clear Alerts</button>
-      <button class="btn" id="pause-btn" onclick="togglePause()">⏸️ Pause Stream</button>
-      <a class="btn" href="http://192.168.0.2">← Homelab Command (.2)</a>
+      <button class="btn btn-clear" id="clear-btn" onclick="clearAlerts()"><span class="msr">check_circle</span>Acknowledge &amp; Clear Alerts</button>
+      <button class="btn" id="pause-btn" onclick="togglePause()"><span class="msr">pause</span>Pause Stream</button>
+      <button class="btn" id="theme-btn" onclick="toggleTheme()"><span class="msr">dark_mode</span>Theme</button>
+      <a class="btn" href="http://192.168.0.2"><span class="msr">dashboard</span>Homelab Command (.2)</a>
     </div>
   </div>
 
@@ -510,14 +608,14 @@ class SyslogHandler(BaseHTTPRequestHandler):
   <div class="host-pills" id="host-pills"></div>
 
   <div class="section-head">
-    <div class="section-title">🚨 Anomaly Alerts (Last 24h)</div>
+    <div class="section-title"><span class="msr" aria-hidden="true">warning</span>Anomaly Alerts (Last 24h)</div>
   </div>
   <div class="alerts-container" id="alerts-box">
     <div style="color: var(--muted); font-size: 13px;">No anomalies detected. All systems reporting nominal.</div>
   </div>
 
   <div class="section-head">
-    <div class="section-title">📜 Unified Real-Time Syslog Stream</div>
+    <div class="section-title"><span class="msr" aria-hidden="true">stream</span>Unified Real-Time Syslog Stream</div>
   </div>
   <div class="controls">
     <select id="host-filter">
@@ -553,7 +651,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
     const container = document.getElementById('host-pills');
     const allPill = `<div class="host-pill ${{cur === 'all' ? 'active' : ''}}" onclick="selectHostPill('all')"><span class="dot"></span>All Hosts (${{hosts.length}})</div>`;
     const pills = hosts.map(h => {{
-      const age = h.last_seen_sec < 60 ? `${{h.last_seen_sec}}s` : `${{Math.round(h.last_seen_sec/60)}}m`;
+      const age = h.last_seen_sec < 60 ? `${{h.last_seen_sec}}s` : h.last_seen_sec < 3600 ? `${{Math.round(h.last_seen_sec/60)}}m` : h.last_seen_sec < 86400 ? `${{(h.last_seen_sec/3600).toFixed(1)}}h` : `${{Math.round(h.last_seen_sec/86400)}}d`;
       return `<div class="host-pill ${{cur === h.host ? 'active' : ''}}" data-host="${{escHtml(h.host)}}" onclick="selectHostPill(this.dataset.host)">
         <span class="dot ${{h.active ? '' : 'idle'}}"></span>
         <span>${{escHtml(h.host)}}</span>
@@ -574,8 +672,16 @@ class SyslogHandler(BaseHTTPRequestHandler):
   function togglePause() {{
     streamPaused = !streamPaused;
     const btn = document.getElementById('pause-btn');
-    btn.innerText = streamPaused ? '▶️ Resume Stream' : '⏸️ Pause Stream';
+    btn.innerHTML = streamPaused ? '<span class="msr">play_arrow</span>Resume Stream' : '<span class="msr">pause</span>Pause Stream';
     if (!streamPaused) updateLogs();
+  }}
+
+  function toggleTheme() {{
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    try {{ localStorage.setItem('syslog.theme', next); }} catch (e) {{}}
+    const b = document.getElementById('theme-btn');
+    if (b) {{ const i = b.querySelector('.msr'); if (i) i.innerText = next === 'light' ? 'light_mode' : 'dark_mode'; }}
   }}
 
   function escHtml(s) {{
