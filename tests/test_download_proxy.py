@@ -320,7 +320,7 @@ class DebridTests(unittest.TestCase):
         # Movies or Shows, so classify says 'other' and the download goes to the Downloads folder.
         for name in ('alpine-standard-3.23.0-x86_64.iso', 'debian-13.0.0-amd64-netinst.iso',
                      'ubuntu-24.04.1-desktop-amd64.img', 'some-archive.tar.gz', 'backup.zip',
-                     'a-paper.pdf', 'notes.txt'):
+                     'a-paper.pdf', 'notes.txt', 'Game.Repack.x264.part1.rar', 'Game.Repack.7z.001'):
             info = dp.classify(name)
             self.assertEqual((info['kind'], info['show_dir'], info['ambiguous']), ('other', None, False), name)
             self.assertEqual(info['title'], os.path.splitext(name)[0], name)
@@ -653,13 +653,34 @@ class DebridTests(unittest.TestCase):
             dp.add_debrid('https://nyk.example.com/d/abc/Memento.2000.mkv')
 
     def test_the_extension_rule(self):
-        self.assertTrue(dp._ext_ok('.mkv', 'media'))
-        self.assertFalse(dp._ext_ok('.iso', 'media'))       # a film needs a media extension
-        self.assertTrue(dp._ext_ok('.iso', 'known'))        # classify can read it as 'other'
-        self.assertFalse(dp._ext_ok('.x264', 'known'))      # a release tag is not an extension
-        self.assertFalse(dp._ext_ok('.RARBG', 'known'))
-        self.assertTrue(dp._ext_ok('.wim', 'any'))          # the user said the file is not media
-        self.assertFalse(dp._ext_ok('', 'any'))             # a name with no extension is never usable
+        self.assertTrue(dp._ext_ok('a.mkv', 'media'))
+        self.assertFalse(dp._ext_ok('a.iso', 'media'))      # a film needs a media extension
+        self.assertTrue(dp._ext_ok('a.iso', 'known'))       # classify can read it as 'other'
+        self.assertFalse(dp._ext_ok('a.x264', 'known'))     # a release tag is not an extension
+        self.assertFalse(dp._ext_ok('a.RARBG', 'known'))
+        self.assertTrue(dp._ext_ok('a.wim', 'any'))         # the user said the file is not media
+        self.assertFalse(dp._ext_ok('a', 'any'))            # a name with no extension is never usable
+
+    def test_a_game_repack_is_other(self):
+        # Downloads is not only Linux ISOs: old game repacks arrive as .rar, .7z, .zip, .iso, .exe and
+        # .msi, and often as numbered volumes of an archive (Game.Repack.7z.001). All of them are 'other'.
+        for name in ('Game.Repack.x264.part1.rar', 'Game.Repack.x264.part2.rar', 'Game.Repack.7z',
+                     'Game.Repack.zip', 'Game.Repack.iso', 'Game.Setup.exe', 'Game.Repack.msi',
+                     'Game.Repack.wim', 'Game.Disc.cue'):
+            info = dp.classify(name)
+            self.assertEqual((info['kind'], info['ext']), ('other', os.path.splitext(name)[1]), name)
+            self.assertEqual(dp._safe_name(name, 'known'), name, name)
+        for name in ('Game.Repack.7z.001', 'Game.Repack.7z.002', 'Game.Repack.zip.003',
+                     'Game.Repack.tar.gz.001'):
+            self.assertTrue(dp._is_volume(name), name)
+            info = dp.classify(name)
+            self.assertEqual((info['kind'], info['ext']), ('other', os.path.splitext(name)[1]), name)
+        # A movie whose name ends in a tag that looks like a volume is still a movie: '.H' names no
+        # archive, and a release tag is in no list.
+        for name in ('Movie.2021.1080p.H.264', 'Movie.2021.1080p.BluRay.x264-RARBG',
+                     'Show.Name.S01E02.720p.WEB.h264-KOGi', 'Some.Show.S01E02.720p.WEB-DL'):
+            self.assertNotEqual(dp.classify(name)['kind'], 'other', name)
+            self.assertFalse(dp._is_volume(name), name)
 
     def test_a_link_that_is_not_media_goes_to_downloads(self):
         calls = []

@@ -979,6 +979,27 @@ class RunHardening(unittest.TestCase):
         self.assertIn('already finished', out['message'])
         run.assert_not_called()
 
+    def test_run_and_start_debrid_apply_the_same_name_rule(self):
+        # Both check the file name, because the unit runs run() from its own command line and must not
+        # refuse what start_debrid accepted (docs/SPEC-downloads-unraid-20261205.md). Downloads is not
+        # the media library, so a Linux ISO goes there; Movies keeps the media rule on both sides.
+        iso = 'alpine-standard-3.23.8-x86_64.iso'
+        with patch.object(lib, 'job_state', return_value={'state': 'finished', 'unit': 'u',
+                                                          'dest': lib.DOWNLOADS_DIR, 'name': iso}), \
+             patch.object(lib.subprocess, 'run', side_effect=AssertionError('no unit may be started')):
+            self.assertTrue(lib.start_debrid(URL, lib.DOWNLOADS_DIR, iso)['ok'])
+        with patch.object(lib, 'job_state', return_value={'state': 'finished', 'unit': 'u',
+                                                          'dest': lib.MOVIES_DIR, 'name': 'x.mkv'}), \
+             patch.object(lib.subprocess, 'run', side_effect=AssertionError('no unit may be started')):
+            with self.assertRaises(lib.BadDownload):
+                lib.start_debrid(URL, lib.MOVIES_DIR, iso)
+        with self.assertRaises(lib.BadDownload):        # run() checks again, inside the unit
+            lib.run('dl-' + iso, URL, lib.MOVIES_DIR, iso)
+        with tempfile.TemporaryDirectory() as d, patch.object(lib, 'LOG_DIR', d), \
+             patch.object(lib, 'mount_ok', side_effect=SystemExit(0)):
+            with self.assertRaises(SystemExit):         # past the name check: Downloads took the ISO
+                lib.run('dl-' + iso, URL, lib.DOWNLOADS_DIR, iso)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -63,12 +63,32 @@ MEDIA_EXT = ('.mkv', '.mp4', '.m4v', '.mov', '.avi', '.wmv', '.flv', '.webm', '.
 # ends in a tag that looks like one: Show.County.Building.S02.1080p.x264 has no extension at all, and
 # os.path.splitext reads its last tag as '.x264'. So a name is only 'other' when its extension is one of
 # these. A release tag is never in the list, which keeps every film and series sorting as it did.
-OTHER_EXT = ('.iso', '.img', '.bin', '.dmg', '.qcow2', '.vmdk', '.ova', '.ovf',
+OTHER_EXT = ('.iso', '.img', '.bin', '.dmg', '.qcow2', '.vmdk', '.ova', '.ovf', '.cue', '.nrg',
+             '.wim', '.esd', '.lz4',
              '.deb', '.rpm', '.apk', '.appimage', '.exe', '.msi',
              '.zip', '.tar', '.gz', '.bz2', '.xz', '.zst', '.7z', '.rar', '.tgz', '.tbz2', '.txz',
              '.pdf', '.txt', '.md', '.doc', '.docx', '.odt', '.rtf', '.csv', '.json', '.xml',
              '.yml', '.yaml', '.log', '.torrent', '.m3u', '.m3u8', '.sfv', '.par2', '.nfo',
              '.jpg', '.jpeg', '.png', '.gif', '.webp', '.srt', '.sub')
+# A big release ships as numbered volumes: game.7z.001, game.zip.002, game.part1.rar. The last extension
+# is a number, so the one before it says what the file is. Old game repacks arrive this way. A movie named
+# ...H.264 is not caught by it, because '.H' names no archive.
+_VOLUME_OF = ('.7z', '.zip', '.rar', '.tar', '.gz', '.bz2', '.xz', '.zst', '.tgz', '.tbz2', '.txz')
+
+
+def _is_volume(name):
+    """True for a numbered volume of an archive: game.7z.001, game.zip.002."""
+    stem, ext = os.path.splitext(name)
+    if not ext or not ext[1:].isdigit() or not 2 <= len(ext) <= 4:
+        return False
+    return os.path.splitext(stem)[1].lower() in _VOLUME_OF
+
+
+def _is_other(name):
+    """True when a name is neither a film nor a series: its extension is in OTHER_EXT, or it is a numbered
+    volume of an archive. Both sides keep this list (scripts/homelab_download_lib.py); the parity test
+    fails if one side changes it alone."""
+    return os.path.splitext(name)[1].lower() in OTHER_EXT or _is_volume(name)
 SEARXNG = 'http://192.168.0.13:8888/search'
 JF_SCAN = 'http://192.168.0.17:8096/ScheduledTasks/Running/7738148ffcd07979c7ceb148e06b3aed'  # "Scan Media Library"
 JF_ITEMS = 'http://192.168.0.17:8096/Items'
@@ -961,15 +981,16 @@ def _lan_host(host):
         return False
 
 
-def _ext_ok(ext, allow):
-    """Which file names a download may be given. 'media' is a film or a series; 'known' adds the non-media
-    types classify() reads as 'other' (a .iso, an archive, a PDF); 'any' is what a name the user said is
-    not media may end in. An extension is always required: a name with none has nothing to sort it by, and
-    a release tag (.x264, .1080p, -RARBG) is in no list, so a film keeps sorting as a film."""
+def _ext_ok(name, allow):
+    """Which file names a download may be given. 'media' is a film or a series; 'known' adds the files
+    classify() reads as 'other' (a .iso, an archive, a PDF, a numbered volume of one); 'any' is what a name
+    the user said is not media may end in. An extension is always required: a name with none has nothing to
+    sort it by, and a release tag (.x264, .1080p, -RARBG) is in no list, so a film keeps sorting as a film."""
+    stem, ext = os.path.splitext(name)
     ext = (ext or '').lower()
     if ext in MEDIA_EXT or (allow == 'any' and ext):
         return True
-    return allow == 'known' and ext in OTHER_EXT
+    return allow == 'known' and _is_other(name)
 
 
 def _safe_name(name, allow='media'):
@@ -979,7 +1000,7 @@ def _safe_name(name, allow='media'):
     if name in ('.', '..') or name.startswith(('.', '-')) or _NAME_BAD.search(name):
         raise ValueError('the file name has characters a download cannot use')
     stem, ext = os.path.splitext(name)
-    if not _ext_ok(ext, allow) or not stem.strip('. '):
+    if not _ext_ok(name, allow) or not stem.strip('. '):
         raise ValueError('this link is not a media file (.mkv, .mp4, .epub, ...)')
     return name
 
@@ -993,7 +1014,7 @@ def _media_name(name, allow='media'):
     if not name or len(name) > 200 or name in ('.', '..') or name.startswith(('.', '-')) or _NAME_BAD.search(name):
         return None
     stem, ext = os.path.splitext(name)
-    if not _ext_ok(ext, allow) or not stem.strip('. '):
+    if not _ext_ok(name, allow) or not stem.strip('. '):
         return None
     return name
 
@@ -1142,7 +1163,7 @@ def classify(name):
     extension is not in either list stays what it was, a film, because there is nothing to read from it.
     """
     stem, ext = os.path.splitext(name)
-    if ext.lower() in OTHER_EXT:
+    if _is_other(name):
         return dict(kind='other', title=stem, season=None, episode=None, year=None, ext=ext,
                     show_dir=None, ambiguous=False)
     if ext.lower() not in MEDIA_EXT:

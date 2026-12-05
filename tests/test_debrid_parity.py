@@ -57,8 +57,9 @@ class SharedRoot(unittest.TestCase):
         # The third kind (docs/SPEC-downloads-unraid-20261205.md): a Linux ISO, an archive, a PDF. Both
         # sides read the same list, so a file cannot reach one folder on one side and another on the other.
         self.assertEqual(set(dp.OTHER_EXT), lib.OTHER_EXT)
-        for ext in ('.iso', '.zip', '.pdf', '.tar', '.gz'):
+        for ext in ('.iso', '.zip', '.pdf', '.tar', '.gz', '.rar', '.7z', '.exe', '.cue', '.wim'):
             self.assertIn(ext, lib.OTHER_EXT)
+            self.assertIn(ext, dp.OTHER_EXT)
         for ext in ('.mkv', '.mp4', '.epub'):        # media is not 'other'
             self.assertNotIn(ext, lib.OTHER_EXT)
         for ext in ('.x264', '.1080p', '.WEB-DL'):   # a release tag is not a file type
@@ -70,7 +71,7 @@ class SharedRoot(unittest.TestCase):
         # for the Downloads folder is safe_name, which accepts any extension, so it takes every name the
         # dashboard sends. Movies and Shows keep media_name, and a name with no extension is refused.
         for name in ('alpine-standard-3.23.0-x86_64.iso', 'debian-13.0.0-amd64-netinst.iso',
-                     'backup.zip', 'Memento.2000.mkv'):
+                     'backup.zip', 'Memento.2000.mkv', 'Game.Repack.x264.part1.rar', 'Game.Repack.7z.001'):
             self.assertEqual(self.verdict('dashboard', lambda n: dp._safe_name(n, 'known'), name)[0], 'ok', name)
             self.assertEqual(self.verdict('worker', lib.safe_name, name)[0], 'ok', name)
         for name in ('no_ext', '.', '..', '-x.iso', '.hidden.iso', 'a/b.iso', 'a\\b.iso', ''):

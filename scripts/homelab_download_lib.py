@@ -64,7 +64,8 @@ MEDIA_EXT = {'.mkv', '.mp4', '.m4v', '.mov', '.avi', '.wmv', '.flv', '.webm', '.
 # a film nor a series. tests/test_debrid_parity.py fails if one side changes it alone. It names real file
 # types on purpose. "Any extension that is not a media one" cannot be the rule, because a release name
 # ends in a tag that looks like one: Show.County.Building.S02.1080p.x264 has no extension at all.
-OTHER_EXT = {'.iso', '.img', '.bin', '.dmg', '.qcow2', '.vmdk', '.ova', '.ovf',
+OTHER_EXT = {'.iso', '.img', '.bin', '.dmg', '.qcow2', '.vmdk', '.ova', '.ovf', '.cue', '.nrg',
+             '.wim', '.esd', '.lz4',
              '.deb', '.rpm', '.apk', '.appimage', '.exe', '.msi',
              '.zip', '.tar', '.gz', '.bz2', '.xz', '.zst', '.7z', '.rar', '.tgz', '.tbz2', '.txz',
              '.pdf', '.txt', '.md', '.doc', '.docx', '.odt', '.rtf', '.csv', '.json', '.xml',
@@ -635,7 +636,10 @@ def run(unit: str, url, dest, name) -> int:
     unit = safe_unit(unit)
     url = safe_url(url)
     dest = safe_dest(dest)
-    name = media_name(name)
+    # The name rule follows the folder, exactly as start_debrid applies it: Downloads is not the media
+    # library, so a file that is not media may land there. Both places check, because the unit runs
+    # this code again from its own command line and must not refuse what start_debrid accepted.
+    name = (safe_name if dest == DOWNLOADS_DIR else media_name)(name)
     os.makedirs(LOG_DIR, exist_ok=True)
     handle = open(os.path.join(LOG_DIR, unit + '.log'), 'a', encoding='utf-8', buffering=1)
     sys.stdout = _Tee((sys.__stdout__, handle))
