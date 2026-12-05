@@ -219,7 +219,7 @@ class EnsureTests(unittest.TestCase):
     def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False, model=None):
         """loaded: which Basalt engines are loaded, e.g. {'basalt': True}; returns the calls made, in order."""
         calls = []
-        state = {'basalt': False, 'inkbasalt': False, **loaded}
+        state = {'basalt': False, 'inkbasalt': False, 'q4basalt': False, **loaded}
         with patch.object(g, 'basalt_loaded', side_effect=lambda e='basalt': state[e]), \
              patch.object(g, 'llama_busy', return_value=llama_busy), \
              patch.object(g, 'kvllama_busy', return_value=kvllama_busy), \
@@ -239,6 +239,16 @@ class EnsureTests(unittest.TestCase):
         self.assertEqual(self.run_ensure('basalt', {'basalt': True}, False, model=smart), [])  # Basalt swaps it itself
         self.assertEqual(self.run_ensure('basalt', {}, False, model='flash-next-x'), ['/load:8090'])
         self.assertEqual(self.run_ensure('inkbasalt', {}, False, model=smart), ['/load:8093'])
+
+    def test_cold_q4basalt_start_names_the_requested_model_on_8095(self):
+        q4 = 'qwen4-35b-a3b'
+        self.assertEqual(g.route(q4, {}), 'q4basalt')
+        self.assertEqual(self.run_ensure('q4basalt', {'inkbasalt': True}, False, model=q4),
+                         ['/unload:8093', '/v1/load:8095 ' + q4])
+        # a loaded engine unloads the other Basalt servers and the llama routers first:
+        self.assertEqual(self.run_ensure('q4basalt', {'basalt': True, 'inkbasalt': True}, True, model=q4),
+                         ['/unload:8090', '/unload:8093', 'unload-llama', '/v1/load:8095 ' + q4])
+        self.assertEqual(self.run_ensure('q4basalt', {'q4basalt': True}, False, model=q4), [])  # already loaded
 
     def test_llama_request_unloads_basalt_only_when_loaded(self):
         self.assertEqual(self.run_ensure('llama', {'basalt': True}, False), ['/unload:8090'])
@@ -625,7 +635,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done.wait(1.5))   # still waiting: the basalt reply is streaming
         g.release('basalt')
         self.assertTrue(done.wait(5))
-        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'qwen4llama': 0, 'basalt': 0, 'inkbasalt': 0})
+        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'inkbasalt': 0})
         g.release('llama')
         g.ensure('kvllama', hold=True)
         done2 = threading.Event()
@@ -634,7 +644,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done2.wait(0.3))
         g.release('kvllama')
         self.assertTrue(done2.wait(5))
-        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'qwen4llama': 0, 'basalt': 0, 'inkbasalt': 1})
+        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'inkbasalt': 1})
 
     def test_same_engine_requests_do_not_wait(self):
         g.ensure('basalt', hold=True)

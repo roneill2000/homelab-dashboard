@@ -1150,7 +1150,7 @@ def _dashboard_widget_summary(now=None):
             pc['state'] = 'off'
         else:
             kvd = obj(ai_monitor.snapshot().get('kv'))
-            q4d = obj(ai_monitor.snapshot().get('qwen4'))   # Qwen4 35B on the mainline router (:8094), 4 Dec 2026
+            q4d = obj(ai_monitor.snapshot().get('qwen4'))   # Qwen4 35B on Basalt (:8095), 5 Dec 2026
             flashd = obj(ai_monitor.snapshot().get('flash'))   # Flash Smart on Basalt (:8090), added 30 Nov 2026
             inkd = obj(ai_monitor.snapshot().get('ink'))
             models = [m for m in (desk.get('models') or [])

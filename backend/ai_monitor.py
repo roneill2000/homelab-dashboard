@@ -33,21 +33,18 @@ _stuck = None        # {'key': (model, task id), 'decoded': n, 'since': t} while
 _watchdog = {}       # last watchdog action, reported in the snapshot
 # Gaming PC GPU readings (pc/gpu_metrics.py on the PC, NVML, cached 2 s there). Read only while someone is watching.
 PC_GPU_URL = 'http://192.168.0.12:9835/gpu'
-# Basalt (Flash Smart :8090, Inkling :8093) on the gaming PC. /health is cheap and does not count as model activity.
+# Basalt (Flash Smart :8090, Inkling :8093, Qwen4 :8095) on the gaming PC. /health is cheap and does not count as
+# model activity.
 # KV-streaming llama-server router on the gaming PC (qwen3.8-27b; same HTTP API and token as :8080).
 KV_BASE = 'http://192.168.0.12:8092'
 KV_URL = KV_BASE + '/v1'
-# Mainline llama.cpp b12977 router on the gaming PC (qwen4-35b-a3b; same HTTP API and token as :8080/:8092).
-QWEN4_BASE = 'http://192.168.0.12:8094'
-QWEN4_URL = QWEN4_BASE + '/v1'
 INK_PORT = 8093  # Inkling 2 Mini on Basalt 0.5.7 (25 Nov 2026; was the NInfer-all router). Basalt-style /health.
 FLASH_PORT = 8090  # Flash Smart on Basalt 0.5.7 (:8090, task Basalt-Flash), Basalt-style /health. IQ3 Flash
 # (qwen3.8-flash-basalt) is retired there since 30 Nov 2026, so /health can still name it until the config changes.
+QWEN4_PORT = 8095  # Qwen4-35B-A3B on Basalt (5 Dec 2026; task Basalt-Qwen4; replaced the mainline llama.cpp b12977
+# router on :8094, kept stopped for rollback). Basalt-style /health.
 _kv_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
-# Same polling state for the mainline Qwen4 router (:8094), added 4 Dec 2026 with qwen4-35b-a3b.
-_qwen4_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
-                'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
 _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
 # Hardware detail (20 Nov 2026): PCIe link in use and its maximum, SM/memory clocks, P-state 0-15 and the NVML
 # clocks-event bitmask. All integers; a key the exporter did not send simply stays out of the sample.
@@ -162,7 +159,7 @@ def webui():
 
 def basalt(port=8090):
     result = fetch(f'http://192.168.0.12:{port}/health')
-    # The two Basalt servers answer the /health shape with service 'basalt'.
+    # The three Basalt servers answer the /health shape with service 'basalt'.
     if result.get('service') != 'basalt':
         raise ValueError('Unexpected Basalt response')
     return dict(model=str(result.get('model') or '')[:80], loaded=result.get('loaded') is True,
@@ -195,26 +192,16 @@ def apply_kv_speed(result):
                 active_model=kv_state.get('active_model'), active_engine='kvllama')
 
 
-def apply_qwen4_speed(result):
-    """qwen4-35b-a3b runs on the mainline llama.cpp router (:8094, 4 Dec 2026); its live speed feeds the same desktop
-    fields the Local AI page and the widget read. :8080 and the KV router generating win (one GPU, one lease)."""
-    desk, kv_state = result.get('desktop'), result.get('kv') or {}
-    st = result.get('qwen4') or {}
-    if not isinstance(desk, dict) or desk.get('is_active') or kv_state.get('is_active') \
-            or not st.get('online') or not st.get('is_active'):
-        return
-    desk.update(active_speed=st.get('active_speed'), is_active=True, is_recent=st.get('is_recent'),
-                active_model=st.get('active_model'), active_engine='qwen4llama')
-
-
 def apply_basalt_speed(result, now):
-    """While the Local AI page is open and llama-server is idle, report the loaded Basalt server's live speed."""
+    """While the Local AI page is open and llama-server is idle, report the loaded Basalt server's live speed
+    (Flash :8090, Inkling :8093, Qwen4 :8095; only one can hold the GPU)."""
     desk = result.get('desktop')
     with _lock:
         watching = now < _live_until
     if not watching or not desk or not desk.get('online') or desk.get('is_active'):
         return
-    for key, port, engine in (('flash', FLASH_PORT, 'basalt'), ('ink', INK_PORT, 'inkbasalt')):
+    for key, port, engine in (('flash', FLASH_PORT, 'basalt'), ('ink', INK_PORT, 'inkbasalt'),
+                              ('qwen4', QWEN4_PORT, 'q4basalt')):
         st = result.get(key) or {}
         if not (st.get('online') and st.get('loaded')):
             continue
@@ -371,9 +358,8 @@ def kv():
 
 
 def qwen4():
-    """The mainline llama.cpp router (:8094) serving qwen4-35b-a3b: the same HTTP API and token as :8080/:8092."""
-    config = json.loads(CONFIG.read_text())
-    return _poll_llama(QWEN4_URL, config['token'], _qwen4_state, poll_gpu=False)
+    """Qwen4-35B-A3B's Basalt server (:8095, 5 Dec 2026): the same /health shape as ink() and flash()."""
+    return basalt(QWEN4_PORT)
 
 
 def ink():
@@ -403,7 +389,7 @@ def collect(now=None, min_interval=1.0):
             ('webui', webui),
             ('desktop', desktop),
             ('kv', kv),
-            ('qwen4', qwen4),   # the mainline Qwen4 router (qwen4-35b-a3b, :8094, 4 Dec 2026)
+            ('qwen4', qwen4),   # Qwen4-35B-A3B on Basalt (:8095, 5 Dec 2026)
             ('flash', flash),
             ('ink', ink),
         ]}
@@ -415,7 +401,6 @@ def collect(now=None, min_interval=1.0):
             except Exception:
                 result[key] = dict(old, online=False, last_attempt_at=int(now), error='Source unavailable')
     apply_kv_speed(result)
-    apply_qwen4_speed(result)
     apply_basalt_speed(result, now)
     with _lock:
         _latest.clear()
@@ -601,26 +586,21 @@ def unload_kvllama():
     _unload_router(KV_URL, config['token'])
 
 
-def unload_qwen4llama():
-    config = json.loads(CONFIG.read_text())
-    _unload_router(QWEN4_URL, config['token'])
-
-
 def unload_all_engines():
     """Free the GPU across all engines (the dashboard's Pause action). Under the shared switch lock, so it
     cannot interleave with a broker swap. Each engine is best-effort: an unreachable server (PC asleep, a game
     already stopped it) holds no VRAM and is reported, not an error. Returns {'llama': ..., 'kvllama': ...,
-    'qwen4llama': ..., 'basalt': ..., 'inkbasalt': ...} with per-engine results."""
+    'q4basalt': ..., 'basalt': ..., 'inkbasalt': ...} with per-engine results."""
     results = {}
     with gpu_switch():
-        for name, fn in (('llama', unload_llama), ('kvllama', unload_kvllama), ('qwen4llama', unload_qwen4llama)):
+        for name, fn in (('llama', unload_llama), ('kvllama', unload_kvllama)):
             try:
                 fn()
                 results[name] = 'unloaded'
             except Exception as exc:
                 # URLError is an OSError subclass: a dead network path is 'unreachable', not a failure.
                 results[name] = 'unreachable' if isinstance(exc, OSError) else 'failed'
-        for name, port in (('basalt', 8090), ('inkbasalt', INK_PORT)):
+        for name, port in (('basalt', FLASH_PORT), ('inkbasalt', INK_PORT), ('q4basalt', QWEN4_PORT)):
             try:
                 st = basalt(port)
             except Exception:
@@ -646,9 +626,9 @@ def unload_all_engines():
 # asleep PC is not probed, no request reaches the GPU broker's queue or a model endpoint, and Basalt's /slots is
 # polled no faster than its own page polls it. The GPU and System cards always prefer the PC's own exporter
 # (:9835), which also reports the fan, clocks, P-state and throttle reasons Basalt does not send.
-# Two Basalt servers since 25 Nov 2026: Flash (:8090) and Inkling 2 Mini (:8093). The panel reads whichever holds a
-# model (only one can: one GPU); the log cursor starts again when it changes.
-BASALT_PORTS = (8090, 8093)
+# Three Basalt servers since 5 Dec 2026: Flash (:8090), Inkling 2 Mini (:8093) and Qwen4-35B-A3B (:8095). The
+# panel reads whichever holds a model (only one can: one GPU); the log cursor starts again when it changes.
+BASALT_PORTS = (8090, 8093, 8095)
 BASALT_BASE = 'http://192.168.0.12:8090'
 BASALT_METRICS = BASALT_BASE + '/metrics'
 BASALT_SLOTS = BASALT_BASE + '/slots'
@@ -665,7 +645,7 @@ MONITOR_REQUESTS = 12      # Basalt's own /metrics request list is 12 rows
 MONITOR_LOG_LINES = 120    # the log window kept for the panel
 MONITOR_REQUEST_HOURS = 24 # the request list and best rates of an engine with no monitor API of its own
 # engine id -> key in _latest, in the order the panel prefers when more than one could be described
-MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('qwen4llama', 'qwen4'), ('basalt', 'flash'), ('inkbasalt', 'ink'))
+MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('q4basalt', 'qwen4'), ('basalt', 'flash'), ('inkbasalt', 'ink'))
 _monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}
 # The engine's own Prometheus page (Basalt's monitor_port, 8081 in the sample): the expert totals and the time to
 # first byte, the two numbers the engine keeps as counters and histograms instead of a JSON block. Read at most
@@ -988,7 +968,7 @@ def monitor_engine(prior):
         st = prior.get(latest_key) or {}
         if not st.get('online'):
             continue
-        if key in ('llama', 'kvllama', 'qwen4llama'):
+        if key in ('llama', 'kvllama'):
             if any(m.get('state') == 'loaded' for m in (st.get('models') or []) if isinstance(m, dict)):
                 return key, st
         elif st.get('loaded') is True:
@@ -1050,13 +1030,13 @@ def engine_monitor(key, st, requests, queue):
         state, label = 'loading', 'Loading'
     elif active and not recent:
         state, label = 'generating', 'Generating'
-    elif key in ('basalt', 'inkbasalt') and st.get('loaded') is not True and not models:
+    elif key in ('basalt', 'inkbasalt', 'q4basalt') and st.get('loaded') is not True and not models:
         state, label = 'unloaded', 'No model'
     else:
         state, label = 'idle', 'Idle'
     window = (loaded or {}).get('context_tokens') or monitor_num(st.get('context_tokens'))
     return {'engine': key, 'host': {'llama': '192.168.0.12:8080', 'kvllama': '192.168.0.12:8092',
-                                    'qwen4llama': '192.168.0.12:8094',
+                                    'q4basalt': '192.168.0.12:8095',
                                     'basalt': '192.168.0.12:8090', 'inkbasalt': '192.168.0.12:8093'}[key],
             'model': model, 'state': state, 'label': label, 'phase': None, 'load_percent': None, 'queued': 0,
             'gpu': {}, 'system': {}, 'experts': None,

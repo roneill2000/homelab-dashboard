@@ -301,7 +301,7 @@ const modelProfiles={
  'qwen3.8-flash-smart-basalt':{role:'Smart · slower, most accurate Flash, 128k',speed:36}, // 30 Nov 2026: UD-IQ4_XS on Basalt 0.5.7 (:8090), 131,072 ctx, MTP2: ~51 tok/s short, ~35 tok/s at 12k, ~370 tok/s prompt read.
  'inkling-2-mini':{role:'Basalt main · looped MoE, 256k + DSpark',speed:245}, // 27 Nov 2026: max-context 262144 (reading ~10% slower than 128k, short/code same). 26 Nov 2026: Inkling 2 Mini NVFP4 on an own build of Basalt main 5fe1928d (:8093; #724 expert-copy loans), 128k fp8 KV + DSpark: ~178 short / ~245 code, ~178 at 101k tok/s (0.5.7 was ~144 / ~154 / ~102)
  'qwen3.8-27b-heretic':{role:'Uncensored · Heretic ara-v1, 256k + MTP',speed:81}, // 18 Nov 2026: symmetrisch heretic-ara-v1 (stock 27B abliterated, 8/100 refusals, KL 0.083), own IQ4_XS with Unsloth UD3.1's per-tensor layout + grafted Unsloth MTP head, on :8092: short 81, 124k write ~40 tok/s
- 'qwen4-35b-a3b':{role:'Qwen4 · mainline llama.cpp, 262k + MTP2',speed:85}, // 4 Dec 2026: UD-Q4_K_XL + Q8_0 engram on mainline llama.cpp b12977 (:8094), 262,144 ctx q8 KV, MoE cache 6400 MiB @ 0.75 CPU share, -ub 1024, draft MTP n-max 2: decode median ~85 tok/s (code ~90, 32k ~63), prefill ~963 (4k) / ~1,200 (14k) tok/s; /mnt/share/ai/qwen4-35b-20261204
+ 'qwen4-35b-a3b':{role:'Qwen4 · Basalt, 262k',speed:270}, // 5 Dec 2026: NVFP4 on Basalt (:8095, task Basalt-Qwen4), 262,144 ctx fp16 KV: decode ~269 tok/s, 93k prompt read in 14 s; the 4 Dec mainline llama.cpp b12977 build (:8094) is retired, kept stopped; /mnt/share/ai/basalt-qwen4-20261205
 };
 function inlineMd(text,key){
  // Bold may hold code or a link (a model writes **Unraid (`sda`)**); links only for http(s) addresses.
@@ -364,15 +364,15 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
  const web=ai?.webui||{},pc=ai?.desktop||{},live=sourceFresh(pc),webLive=sourceFresh(web);
  // KV-streaming llama-server (:8092, 18 Nov 2026) serves the 27B; Basalt (:8093, 25 Nov 2026, a /health API) serves Inkling 2 Mini.
  const kvs=ai?.kv||{},kvLive=sourceFresh(kvs),kvItems=(kvs.models||[]).map(m=>({...m,engine:'kvllama'}));
- // Mainline llama.cpp b12977 router (:8094, 4 Dec 2026) serves qwen4-35b-a3b; the same /models + /slots API as the KV router.
- const q4s=ai?.qwen4||{},q4Live=sourceFresh(q4s),q4Items=(q4s.models||[]).map(m=>({...m,engine:'qwen4llama'}));
+ // Qwen4-35B-A3B on Basalt (:8095, task Basalt-Qwen4, 5 Dec 2026): one model, the same /health shape as Inkling.
+ const q4s=ai?.qwen4||{},q4Live=sourceFresh(q4s),q4Items=ai?.qwen4?[{id:q4s.model||'qwen4-35b-a3b',engine:'q4basalt',state:q4Live?(q4s.loaded?'loaded':'unloaded'):'unknown',context_tokens:q4s.context_tokens??null}]:[];
  const inks=ai?.ink||{},inkLive=sourceFresh(inks),inkItems=ai?.ink?[{id:inks.model||'inkling-2-mini',engine:'inkbasalt',state:inkLive?(inks.loaded?'loaded':'unloaded'):'unknown',context_tokens:inks.context_tokens??null}]:[];
  // Flash Smart (:8090, 30 Nov 2026): Basalt's second server, one model, the same /health shape as Inkling. A
  // missing source gives no row; a stale one keeps its row and the Unavailable badge (spec C1).
  const flas=ai?.flash||{},flLive=sourceFresh(flas),flItems=ai?.flash?[{id:flas.model||FLASH_SMART,engine:'basalt',state:flLive?(flas.loaded?'loaded':'unloaded'):'unknown',context_tokens:flas.context_tokens??null}]:[];
  const llamaItems=(pc.models||(live?[]:Object.keys(modelProfiles).filter(id=>!FLASH_IDS.includes(id)).map(id=>({id,state:'unknown',context_tokens:null})))).filter(m=>!kvItems.some(k=>k.id===m.id)&&!q4Items.some(k=>k.id===m.id)&&!inkItems.some(k=>k.id===m.id)&&!flItems.some(k=>k.id===m.id));
  const items=[...llamaItems,...kvItems,...q4Items,...inkItems,...flItems];
- const fresh=m=>m.engine==='kvllama'?kvLive:m.engine==='qwen4llama'?q4Live:m.engine==='inkbasalt'?inkLive:m.engine==='basalt'?flLive:live,canChat=m=>fresh(m)&&webLive&&m.state!=='failed';
+ const fresh=m=>m.engine==='kvllama'?kvLive:m.engine==='q4basalt'?q4Live:m.engine==='inkbasalt'?inkLive:m.engine==='basalt'?flLive:live,canChat=m=>fresh(m)&&webLive&&m.state!=='failed';
  // "PC unavailable" must not be driven by llama-server alone: the KV router and the Basalt servers are separate
  // servers on the same PC that can be up while llama-server is down (game-watch, the llm-router stopped).
  // Reachable = any engine answers fresh.
@@ -430,7 +430,7 @@ const clockReasonText=v=>{if(!valid(v))return null;const n=Math.trunc(Number(v))
  const known=gpuClockReasons.reduce((mask,[bit])=>mask|bit,0),other=n&~known;
  return words.join(' · ')+(other?` · 0x${other.toString(16)}`:'')};
 // Request history (30 Oct 2026): one row per generation request through the GPU broker, speeds from the engines' own timings.
-const engineName={llama:'NInfer · Gemma',kvllama:'llama-server · KV streaming',qwen4llama:'llama-server · Qwen4',inkbasalt:'Basalt · Inkling',basalt:'Flash Smart'},swapName={'unload-inkbasalt':'Unloaded Inkling','load-inkbasalt':'Loaded Inkling','unload-basalt':'Unloaded Flash Smart','load-basalt':'Loaded Flash Smart','unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded Gemma + 27B','unload-llama':'Unloaded Gemma','game':'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
+const engineName={llama:'NInfer · Gemma',kvllama:'llama-server · KV streaming',q4basalt:'Basalt · Qwen4',inkbasalt:'Basalt · Inkling',basalt:'Flash Smart'},swapName={'unload-q4basalt':'Unloaded Qwen4','load-q4basalt':'Loaded Qwen4','unload-inkbasalt':'Unloaded Inkling','load-inkbasalt':'Loaded Inkling','unload-basalt':'Unloaded Flash Smart','load-basalt':'Loaded Flash Smart','unload-kvllama':'Unloaded 27B','unload-llama+unload-kvllama':'Unloaded Gemma + 27B','unload-llama':'Unloaded Gemma','game':'Refused: game running',failed:'Switch failed',loop:'Stopped by loop guard'};
 // Sideways-scrolling table (18 Nov 2026): fades an edge only while there is more to scroll that way. Measured, so it
 // works on any card colour (the old CSS cover gradients assumed one background and showed as bands on the others).
 function TableScroll({children}){
@@ -451,9 +451,9 @@ const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60
 // sessions (same model, no gap over 10 min; built by ai_history.sessions_of), each a disclosure with its requests.
 // Combined swaps the table does not name ('unload-kvllama+load-basalt') read part by part.
 const swapLabel=w=>swapName[w]||String(w).split('+').map(p=>swapName[p]||p.replace(/^(un)?load-/,(x,u)=>u?'Unloaded ':'Loaded ').replace(/Loaded (\S+)$/,(x,e)=>'Loaded '+(ENGINE_INFO[e]?.[0]||e)).replace(/Unloaded (\S+)$/,(x,e)=>'Unloaded '+(ENGINE_INFO[e]?.[0]||e))).join(' · ');
-const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],qwen4llama:['Qwen4 35B','mainline llama.cpp · UD-Q4_K_XL · 262k + MTP2 · since 4 Dec'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Flash Smart','UD-IQ4_XS · MTP2 · 131k · since 30 Nov'],llama:['Gemma 4 26B','NInfer · QAT Q4_0 · MTP2 · 131k · since 2 Dec']};
+const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],q4basalt:['Qwen4 35B','Basalt · NVFP4 · 262k · ~270 tok/s · since 5 Dec'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Flash Smart','UD-IQ4_XS · MTP2 · 131k · since 30 Nov'],llama:['Gemma 4 26B','NInfer · QAT Q4_0 · MTP2 · 131k · since 2 Dec']};
 Object.assign(ENGINE_INFO,{strata:['Qwen3.8 Flash (Strata)','retired 27 Nov'],coder:['Qwen3.8 Coder (Strata)','retired 27 Nov'],inkllama:['Inkling 2 Mini (NInfer)','retired 25 Nov']});  // history keeps 90 days of retired engines
-const ENGINE_ORDER=['kvllama','qwen4llama','inkbasalt','llama','basalt'];
+const ENGINE_ORDER=['kvllama','q4basalt','inkbasalt','llama','basalt'];
 const clock=(ts,sec)=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',...(sec?{second:'2-digit'}:{})});
 const kTok=n=>fmtTokens(n)||'—';
 function sessionTime(g){const d=new Date(g.start*1000),today=new Date().toDateString()===d.toDateString();
@@ -1825,7 +1825,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
   if(view==='services')return known.length?`${displayed.length} ${displayed.length===1?'service':'services'} · ${online} of ${known.length} monitored online`:'Waiting for readings';
   if(view==='storage'){const drives=data.scrutiny?.drives||[],bad=drives.filter(d=>d.healthy===false);return[`${disks.length||4} pools`,drives.length?`${drives.length} drives`:null,sourceFresh(data.scrutiny)?(bad.length?`${bad.length} SMART ${bad.length===1?'warning':'warnings'}`:'all SMART OK'):'SMART unknown'].filter(Boolean).join(' · ')}
   if(view==='media'){const m=data.media||{};return[sourceFresh(m.jellyfin)?`${num(m.jellyfin.active_streams)} streaming`:null,sourceFresh(m.sabnzbd)?`${num(m.sabnzbd.queue)} in the SABnzbd queue`:null,sourceFresh(m.readarr)&&Number(m.readarr.queue)?`${num(m.readarr.queue)} books waiting`:null].filter(Boolean).join(' · ')||'Waiting for readings'}
-  if(view==='ai'){const a=storage?.ai||{},live=sourceFresh(a.desktop),kv=sourceFresh(a.kv),q4=sourceFresh(a.qwen4),ink=sourceFresh(a.ink),fl=sourceFresh(a.flash);if(!live&&!kv&&!q4&&!ink&&!fl)return'Waiting for engine status';const loaded=[live&&(a.desktop?.models||[]).some(m=>m.state==='loaded'),kv&&(a.kv?.models||[]).some(m=>m.state==='loaded'),q4&&(a.qwen4?.models||[]).some(m=>m.state==='loaded'),ink&&a.ink?.loaded,fl&&a.flash?.loaded].filter(Boolean).length;return loaded?`${loaded} model${loaded>1?'s':''} loaded`:'No model loaded'}
+  if(view==='ai'){const a=storage?.ai||{},live=sourceFresh(a.desktop),kv=sourceFresh(a.kv),q4=sourceFresh(a.qwen4),ink=sourceFresh(a.ink),fl=sourceFresh(a.flash);if(!live&&!kv&&!q4&&!ink&&!fl)return'Waiting for engine status';const loaded=[live&&(a.desktop?.models||[]).some(m=>m.state==='loaded'),kv&&(a.kv?.models||[]).some(m=>m.state==='loaded'),q4&&a.qwen4?.loaded,ink&&a.ink?.loaded,fl&&a.flash?.loaded].filter(Boolean).length;return loaded?`${loaded} model${loaded>1?'s':''} loaded`:'No model loaded'}
   if(view==='network')return[valid(speed.dl)&&valid(speed.ul)?`${num(speed.dl/1e3,2)} Gbps down · ${num(speed.ul)} Mbps up`:null,dnsFresh?`DNS ${dnsLabel.toLowerCase()}`:null].filter(Boolean).join(' · ')||'Waiting for readings';
   if(view==='fleet'){if(tab==='updates'){const n=typeof upd?.pending==='number'?upd.pending:null;return n==null?'Waiting for update status':n?`${n} update${n>1?'s':''} available`:'Up to date'}return hostList.length?`${hostList.filter(h=>h.online===true).length} running · ${hostList.filter(h=>h.online===false).length} stopped · ${hostList.length} guests`:'Waiting for host data'}
   if(view==='ops'){const cb=fleet?.cloud_backup;let age=null;if(cb?.last_success){const s=Date.now()/1e3-cb.last_success;age=`Backup ${fmtRelative(s)||'—'}`}return[age,sourceFresh(sys)?`${num(sys.errors_24h)} errors · ${num(sys.warnings_24h)} warnings (24 h)`:null].filter(Boolean).join(' · ')||'Waiting for status'}

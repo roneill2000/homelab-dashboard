@@ -79,6 +79,7 @@ class RouteTests(unittest.TestCase):
         reporting = {
             8090: {'service': 'basalt', 'loaded': True, 'model': 'Flash-Next 8B Q4'},
             8093: {'service': 'basalt', 'loaded': False, 'model': ''},
+            8095: {'service': 'basalt', 'loaded': False, 'model': ''},
         }
         with patch.object(gpu_broker.ai_monitor, 'basalt', side_effect=lambda port: reporting[port]):
             gpu_broker._names['at'] = 0.0  # force the refresh path in basalt_names()
@@ -93,13 +94,20 @@ class RouteTests(unittest.TestCase):
             gpu_broker._names['at'] = 0.0
             reporting[8090]['model'] = 'Flash-Next 8B Q4'
             self.assertEqual(gpu_broker.route('flash-next-coder-14b'), 'basalt')
-            self.assertEqual(gpu_broker.route('qwen4-35b-a3b'), 'qwen4llama')
+            # q4basalt reports its id: the exact-name match finds it (like inkbasalt):
+            gpu_broker._names['at'] = 0.0
+            reporting[8095]['model'] = 'qwen4-35b-a3b'
+            self.assertEqual(gpu_broker.route('qwen4-35b-a3b'), 'q4basalt')
+            # the id also routes by its QWEN4_MODELS set when the server reports no name:
+            gpu_broker._names['at'] = 0.0
+            reporting[8095]['model'] = ''
+            self.assertEqual(gpu_broker.route('qwen4-35b-a3b'), 'q4basalt')
         # Leave the cached-names global as the module initializes it: no leak into other tests.
-        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'inkbasalt': ''})
+        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'inkbasalt': '', 'q4basalt': ''})
 
 
 class BasaltHealthTests(unittest.TestCase):
-    """ai_monitor.basalt() reads the /health of both Basalt servers."""
+    """ai_monitor.basalt() reads the /health of the three Basalt servers."""
 
     def test_basalts_real_health_reply_is_accepted(self):
         # Captured from Basalt 0.5.0 on the PC, 20 Nov 2026.

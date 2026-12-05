@@ -246,65 +246,56 @@ class KvTests(unittest.TestCase):
   un.assert_called_once_with('http://192.168.0.12:8092','k','qwen3.8-27b')
 
 class Qwen4Tests(unittest.TestCase):
+ # 5 Dec 2026: Qwen4-35B-A3B moved from the mainline llama.cpp router (:8094, retired, kept stopped) to its own
+ # Basalt server (:8095, task Basalt-Qwen4) and is polled like ink() and flash().
  def setUp(self):
-  clean={'token_samples':[],'last_speed':None,'last_active_at':0,'last_active_model':None,'last_slot_check':0,'stuck':None,'watchdog':{}}
-  for name,val in (('_live_until',0),('_qwen4_state',clean)):
-   p=patch.object(a,name,val);p.start();self.addCleanup(p.stop)
- def cfg(self):
-  from unittest.mock import MagicMock
-  c=MagicMock();c.read_text.return_value=json.dumps({'url':'http://192.168.0.12:8080/v1','token':'k'});return c
- def test_qwen4_polls_8094_models_slots_speed_and_watchdog(self):
+  p=patch.object(a,'_live_until',0);p.start();self.addCleanup(p.stop)
+ def test_qwen4_polls_basalt_health_on_8095(self):
   seen=[]
-  slots=[{'id':0,'is_processing':True,'id_task':1,'next_token':[{'n_decoded':100}]}]
-  def fetch(url,token=None):
-   seen.append((url,token))
-   if url.endswith('/models'):return {'data':[{'id':'qwen4-35b-a3b','status':{'value':'loaded'}}]}
-   return slots
-  with patch.object(a,'CONFIG',self.cfg()),patch.object(a,'fetch',side_effect=fetch),patch('time.time',return_value=10000):
-   a.request_live(30)
-   r1=a.qwen4()
-  self.assertEqual(seen,[('http://192.168.0.12:8094/v1/models','k'),('http://192.168.0.12:8094/slots?model=qwen4-35b-a3b&autoload=false','k')])
-  self.assertEqual(r1['models'][0]['id'],'qwen4-35b-a3b');self.assertTrue(r1['is_active']);self.assertEqual(r1['active_model'],'qwen4-35b-a3b')
-  slots=[{'id':0,'is_processing':True,'id_task':1,'next_token':[{'n_decoded':180}]}]
-  with patch.object(a,'CONFIG',self.cfg()),patch.object(a,'fetch',side_effect=fetch),patch('time.time',return_value=10002):
-   r2=a.qwen4()
-  self.assertEqual(r2['active_speed'],40.0)
-  with patch.object(a,'CONFIG',self.cfg()),patch.object(a,'fetch',side_effect=fetch),patch.object(a,'unload') as un,patch('time.time',return_value=10363):
-   r3=a.qwen4()
-  un.assert_called_once_with('http://192.168.0.12:8094','k','qwen4-35b-a3b')
-  self.assertEqual(r3['watchdog']['action'],'unloaded')
- def test_qwen4_speed_feeds_desktop_after_kv(self):
-  res={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':False},'qwen4':{'online':True,'is_active':True,'active_speed':87.0,'is_recent':False,'active_model':'qwen4-35b-a3b'}}
-  a.apply_qwen4_speed(res)
-  self.assertEqual((res['desktop']['active_speed'],res['desktop']['active_model'],res['desktop']['active_engine']),(87.0,'qwen4-35b-a3b','qwen4llama'))
-  kvwin={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':True},'qwen4':{'online':True,'is_active':True,'active_speed':87.0}}
-  a.apply_qwen4_speed(kvwin);self.assertNotIn('active_speed',kvwin['desktop'])
-  idle={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':False},'qwen4':{'online':True,'is_active':False}}
-  a.apply_qwen4_speed(idle);self.assertNotIn('active_speed',idle['desktop'])
+  def fetch(url,token=None,timeout=None):
+   seen.append(url)
+   return {'status':'ok','max_context':262144,'model':'qwen4-35b-a3b','images':True,'loaded':True,'service':'basalt'}
+  with patch.object(a,'fetch',side_effect=fetch):
+   r=a.qwen4()
+  self.assertEqual(seen,['http://192.168.0.12:8095/health'])
+  self.assertEqual(r,dict(model='qwen4-35b-a3b',loaded=True,context_tokens=262144,images=True))
+  self.assertEqual(a.QWEN4_PORT,8095)
+ def test_loaded_qwen4_speed_goes_to_desktop(self):
+  result={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':False},
+          'qwen4':{'online':True,'loaded':True,'model':'qwen4-35b-a3b'}}
+  with patch.object(a,'_live_until',10**12),patch.object(a,'basalt_live',side_effect=lambda port,now:(269.0,False) if port==8095 else None):
+   a.apply_basalt_speed(result,1000)
+  self.assertEqual((result['desktop']['active_engine'],result['desktop']['active_speed'],result['desktop']['active_model']),
+                   ('q4basalt',269.0,'qwen4-35b-a3b'))
+ def test_qwen4_speed_wins_only_when_llama_and_kv_are_idle(self):
+  # collect() runs apply_kv_speed before apply_basalt_speed: a generating KV router marks the desktop active,
+  # so a stale loaded report from :8095 must not overwrite its speed fields (one GPU).
+  kvwin={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':True,'active_speed':150.0},
+         'qwen4':{'online':True,'loaded':True,'model':'qwen4-35b-a3b'}}
+  with patch.object(a,'_live_until',10**12),patch.object(a,'basalt_live',side_effect=lambda port,now:(269.0,False) if port==8095 else None):
+   a.apply_kv_speed(kvwin)
+   a.apply_basalt_speed(kvwin,1000)
+  self.assertEqual((kvwin['desktop']['active_speed'],kvwin['desktop']['active_engine']),(150.0,'kvllama'))
  def test_collect_reports_qwen4_key_independently_of_desktop(self):
   with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
        patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
        patch.object(a,'kv',return_value={'models':[]}), \
-       patch.object(a,'qwen4',return_value={'models':[{'id':'qwen4-35b-a3b','state':'loaded'}],'active_speed':87.0,'is_active':False,'is_recent':False,'active_model':None,'live':True,'watchdog':None}):
+       patch.object(a,'qwen4',return_value={'model':'qwen4-35b-a3b','loaded':True,'context_tokens':262144,'images':True}):
    a.collect(1000)
    snap=a.snapshot()
-  self.assertTrue(snap['qwen4']['online']);self.assertEqual(snap['qwen4']['models'][0]['id'],'qwen4-35b-a3b')
+  self.assertTrue(snap['qwen4']['online']);self.assertEqual(snap['qwen4']['model'],'qwen4-35b-a3b')
   with patch.object(a,'_latest',snap),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
        patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
        patch.object(a,'kv',side_effect=TimeoutError),patch.object(a,'qwen4',side_effect=TimeoutError):
    a.collect(1031)
    snap2=a.snapshot()
-  self.assertFalse(snap2['qwen4']['online']);self.assertEqual(snap2['qwen4']['models'][0]['id'],'qwen4-35b-a3b')
- def test_qwen4llama_is_a_monitor_engine_on_8094(self):
-  self.assertIn(('qwen4llama','qwen4'),a.MONITOR_ENGINES)
+  self.assertFalse(snap2['qwen4']['online']);self.assertEqual(snap2['qwen4']['model'],'qwen4-35b-a3b')
+ def test_q4basalt_is_a_monitor_engine_on_8095(self):
+  self.assertIn(('q4basalt','qwen4'),a.MONITOR_ENGINES)
   latest={'desktop':{'online':True,'models':[{'id':'gemma','state':'unloaded'}]},'kv':{'online':True,'models':[{'id':'qwen3.8-27b','state':'unloaded'}]}, \
-          'qwen4':{'online':True,'models':[{'id':'qwen4-35b-a3b','state':'loaded'}]},'flash':{'online':False},'ink':{'online':False}}
+          'qwen4':{'online':True,'model':'qwen4-35b-a3b','loaded':True},'flash':{'online':False},'ink':{'online':False}}
   key,st=a.monitor_engine(latest)
-  self.assertEqual(key,'qwen4llama');self.assertEqual(st['models'][0]['id'],'qwen4-35b-a3b')
- def test_unload_qwen4llama_targets_8094(self):
-  with patch.object(a,'CONFIG',self.cfg()),patch.object(a,'fetch',return_value={'data':[{'id':'qwen4-35b-a3b','status':{'value':'loaded'}}]}),patch.object(a,'unload') as un:
-   a.unload_qwen4llama()
-  un.assert_called_once_with('http://192.168.0.12:8094','k','qwen4-35b-a3b')
+  self.assertEqual(key,'q4basalt');self.assertEqual(st['model'],'qwen4-35b-a3b')
 
 class InkTests(unittest.TestCase):
  # 25 Nov 2026: Inkling 2 Mini runs on Basalt (:8093), polled like a Basalt server.
