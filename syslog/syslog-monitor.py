@@ -6,6 +6,7 @@ Runs on Proxmox VE (192.168.0.3:8999)
 
 import os
 import glob
+import html
 import re
 import json
 import time
@@ -48,6 +49,34 @@ file_positions = {}  # filepath: offset
 cleared_before_ts = 0.0
 acked_before_ts = 0.0   # alerts at/before this ts are acknowledged: kept in the feed, ignored for status
 snoozed_until = 0.0     # epoch seconds; while now < this the status reports Snoozed
+STATE_PATH = os.environ.get("SYSLOG_MONITOR_STATE", "/var/lib/syslog-monitor/state.json")
+
+
+def load_state():
+    """Restore acked_before_ts and snoozed_until so they survive a restart."""
+    global acked_before_ts, snoozed_until
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        acked_before_ts = float(data.get("acked_before_ts", 0.0))
+        snoozed_until = float(data.get("snoozed_until", 0.0))
+    except Exception:
+        pass
+
+
+def save_state():
+    """Atomic write of the ack/snooze state: temp file, then rename."""
+    try:
+        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+        tmp = STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"acked_before_ts": acked_before_ts, "snoozed_until": snoozed_until}, f)
+        os.replace(tmp, STATE_PATH)
+    except Exception:
+        pass
+
+
+load_state()
 
 ISO_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)")
 
@@ -64,6 +93,15 @@ def parse_line_ts(line, fallback_ts=None):
             return (fallback_ts or time.time()), raw[:19].replace("T", " ")
     now = fallback_ts or time.time()
     return now, datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def normalized_line(host, line):
+    """Dedup key: the message without transport timestamp, host prefix or PID.
+    Mirrors normalized() in backend/log_monitor.py."""
+    text = ISO_TS_RE.sub("", line, count=1).strip()
+    while host and text.casefold().startswith(host.casefold() + " "):
+        text = text[len(host) + 1:]
+    return re.sub(r"\b([\w.-]+)\[\d+\]:", r"\1:", text)
 
 
 def scan_initial_logs():
@@ -118,10 +156,12 @@ def check_line_for_alerts(host, line, cutoff_ts=None):
             "level": level,
             "msg": line,
             "ts": ts,
+            "key": normalized_line(host, line),
         }
         with lock:
             dup = next((a for a in alerts
-                        if a["host"] == host and a["level"] == level and a["msg"] == line), None)
+                        if a["host"] == host and a["level"] == level
+                        and a.get("key", normalized_line(host, a["msg"])) == alert_entry["key"]), None)
             if dup is not None:
                 dup["count"] = dup.get("count", 1) + 1
                 dup["ts"] = max(dup["ts"], ts)
@@ -210,8 +250,8 @@ def get_stats():
         status = "Critical"
     elif warn_count > 0:
         status = "Warning"
-    if now < snoozed_until:
-        status = "Snoozed"
+    if now < snoozed_until and crit_count == 0:
+        status = "Snoozed"   # snooze mutes warnings only; criticals always show Critical
 
     return {
         "status": status,
@@ -240,7 +280,10 @@ class SyslogHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body_bytes)))
-        self.send_header("Cache-Control", "no-store")
+        if status == 200 and content_type.startswith("font/"):
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        else:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Connection", "close")
@@ -275,6 +318,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
                 self._send_bytes(403, "application/json", b'{"error":"cross-origin request refused"}')
                 return
             acked_before_ts = time.time()
+            save_state()
             payload = json.dumps({"ok": True, "acked_before_ts": acked_before_ts}).encode("utf-8")
             self._send_bytes(200, "application/json; charset=utf-8", payload)
             return
@@ -288,6 +332,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
             except ValueError:
                 hours = 2.0
             snoozed_until = time.time() + hours * 3600
+            save_state()
             payload = json.dumps({"ok": True, "snoozed_until": snoozed_until}).encode("utf-8")
             self._send_bytes(200, "application/json; charset=utf-8", payload)
             return
@@ -374,7 +419,7 @@ class SyslogHandler(BaseHTTPRequestHandler):
                         f.seek(max(0, size - per_file_tail), os.SEEK_SET)
                         if f.tell() > 0:
                             f.readline()
-                        file_lines = f.readlines()[-limit:]
+                        file_lines = f.readlines()
                         for idx, raw_line in enumerate(file_lines):
                             line = raw_line.strip()
                             if not line:
@@ -407,8 +452,9 @@ class SyslogHandler(BaseHTTPRequestHandler):
             fp = _font_cache.get(name) if prefix else None
             if prefix and fp is None:
                 m = glob.glob(os.path.join(FONT_DIR, prefix + "*.woff2"))
-                fp = m[0] if m else ""
-                _font_cache[name] = fp
+                if m:
+                    fp = m[0]
+                    _font_cache[name] = fp  # cache hits only; a miss retries on the next request
             if fp and os.path.isfile(fp):
                 with open(fp, "rb") as fh:
                     self._send_bytes(200, "font/woff2", fh.read(), head_only)
@@ -426,7 +472,10 @@ class SyslogHandler(BaseHTTPRequestHandler):
     def render_dashboard(self):
         log_files = [f for f in glob.glob(os.path.join(LOG_DIR, "*.log")) if not os.path.islink(f)]
         hosts = sorted([os.path.basename(f).replace(".log", "") for f in log_files])
-        host_options = "".join([f'<option value="{h}">{h}</option>' for h in hosts])
+        safe_hosts = [h for h in hosts if re.fullmatch(r"[a-z0-9._-]+", h)]
+        host_options = "".join(
+            '<option value="%s">%s</option>' % (html.escape(h, quote=True), html.escape(h))
+            for h in safe_hosts)
 
         return f"""<!DOCTYPE html>
 <html lang="en" data-theme="dark">

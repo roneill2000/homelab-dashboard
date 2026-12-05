@@ -209,5 +209,137 @@ class GroupRecentEndpointTests(unittest.TestCase):
         self.assertEqual(r.status, 400)
 
 
+class AckSnoozeStateAndFilterTests(unittest.TestCase):
+    """Audit fixes: ack/snooze survive a restart, snooze never masks a critical,
+    the level filter runs before the limit, dedup ignores the line timestamp,
+    and host names in the select are validated and escaped."""
+
+    WARN = "systemd[1]: Failed to start fake-backup.service - test."
+    CRIT = "kernel: segfault at 0 ip 0000 sp dead"
+
+    def setUp(self):
+        self.base = tempfile.TemporaryDirectory()
+        self.addCleanup(self.base.cleanup)
+        self.state = os.path.join(self.base.name, "state", "state.json")
+        prev = os.environ.get("SYSLOG_MONITOR_STATE")
+        os.environ["SYSLOG_MONITOR_STATE"] = self.state
+
+        def restore():
+            if prev is None:
+                os.environ.pop("SYSLOG_MONITOR_STATE", None)
+            else:
+                os.environ["SYSLOG_MONITOR_STATE"] = prev
+        self.addCleanup(restore)
+
+        self.log_dir = os.path.join(self.base.name, "remote")
+        os.makedirs(self.log_dir)
+
+    def now_iso(self, minutes_ago=5):
+        from datetime import datetime, timedelta, timezone
+        return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def write_log(self, name, lines):
+        with open(os.path.join(self.log_dir, name), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def start(self):
+        ns = load_module()
+        ns["LOG_DIR"] = self.log_dir
+        ns["scan_initial_logs"]()  # main() does this before serving; tests must too
+        server = ns["ThreadedSyslogServer"](("127.0.0.1", 0), ns["SyslogHandler"])
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return ns, port
+
+    def request(self, port, method, path, **headers):
+        conn = http.client.HTTPConnection("127.0.0.1", port)
+        try:
+            conn.putrequest(method, path, skip_host=True)
+            conn.putheader("Host", "127.0.0.1:%d" % port)
+            for name, value in headers.items():
+                conn.putheader(name, value)
+            conn.endheaders()
+            r = conn.getresponse()
+            return r, r.read()
+        finally:
+            conn.close()
+
+    def status(self, port):
+        r, body = self.request(port, "GET", "/api/status")
+        self.assertEqual(r.status, 200)
+        return json.loads(body.decode("utf-8"))
+
+    def test_ack_neutralises_warning_status(self):
+        self.write_log("host1.log", ["%s host1 %s" % (self.now_iso(), self.WARN)])
+        _, port = self.start()
+        self.assertEqual(self.status(port)["status"], "Warning")
+        r, _ = self.request(port, "POST", "/api/ack")
+        self.assertEqual(r.status, 200)
+        d = self.status(port)
+        self.assertEqual(d["status"], "Healthy")
+        self.assertEqual(d["unacked_24h"], 0)
+        r, body = self.request(port, "GET", "/api/alerts")
+        self.assertTrue(json.loads(body.decode("utf-8"))[0]["acknowledged"])
+
+    def test_snooze_mutes_warning_status(self):
+        self.write_log("host1.log", ["%s host1 %s" % (self.now_iso(), self.WARN)])
+        _, port = self.start()
+        r, _ = self.request(port, "POST", "/api/snooze?hours=2")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.status(port)["status"], "Snoozed")
+
+    def test_snooze_does_not_mask_critical_status(self):
+        self.write_log("host1.log", ["%s host1 %s" % (self.now_iso(), self.WARN),
+                                     "%s host1 %s" % (self.now_iso(2), self.CRIT)])
+        _, port = self.start()
+        self.assertEqual(self.status(port)["status"], "Critical")
+        r, _ = self.request(port, "POST", "/api/snooze?hours=2")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.status(port)["status"], "Critical",
+                         "a critical alert must show Critical even while snoozed")
+
+    def test_ack_and_snooze_survive_restart(self):
+        self.write_log("host1.log", ["%s host1 %s" % (self.now_iso(), self.WARN)])
+        _, port = self.start()
+        self.request(port, "POST", "/api/ack")
+        self.assertEqual(self.status(port)["status"], "Healthy")
+        self.assertTrue(os.path.isfile(self.state), "the state file must be written on ack")
+        _, port2 = self.start()  # fresh module exec = fresh process globals, same state file
+        self.assertEqual(self.status(port2)["status"], "Healthy",
+                         "ack must survive a restart through the state file")
+
+    def test_level_filter_sees_lines_before_the_limit(self):
+        lines = ["%s host1 %s" % (self.now_iso(10), self.CRIT)]
+        lines += ["%s host1 kernel: routine info line %d" % (self.now_iso(9 - i % 9), i) for i in range(250)]
+        self.write_log("host1.log", lines)
+        _, port = self.start()
+        r, body = self.request(port, "GET", "/api/logs?level=crit&limit=200")
+        data = json.loads(body.decode("utf-8"))
+        self.assertEqual([x["level"] for x in data], ["crit"],
+                         "the crit line is first in a 251-line file; filtering must run before the limit")
+
+    def test_dedup_counts_same_message_at_different_times(self):
+        self.write_log("host1.log", ["%s host1 %s" % (self.now_iso(30), self.WARN),
+                                     "%s host1 %s" % (self.now_iso(5), self.WARN)])
+        _, port = self.start()
+        r, body = self.request(port, "GET", "/api/alerts")
+        data = json.loads(body.decode("utf-8"))
+        self.assertEqual(len(data), 1, "the same message at two times is one alert")
+        self.assertEqual(data[0]["count"], 2)
+
+    def test_host_option_is_validated_and_escaped(self):
+        self.write_log("host1.log", ["%s host1 %s" % (self.now_iso(), self.WARN)])
+        with open(os.path.join(self.log_dir, 'evil"><script>.log'), "w", encoding="utf-8") as f:
+            f.write("x\n")
+        _, port = self.start()
+        r, body = self.request(port, "GET", "/")
+        page = body.decode("utf-8")
+        self.assertNotIn('evil"><script>', page, "an invalid host name must not reach the page raw")
+        self.assertNotIn('value="evil', page)
+        self.assertIn('<option value="host1">host1</option>', page)
+
+
 if __name__ == "__main__":
     unittest.main()
