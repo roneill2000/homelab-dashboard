@@ -98,7 +98,8 @@ QUEUE_ENABLED = os.environ.get('QUEUE_ENABLED', '0').strip().lower() in ('1', 't
 LEASE_IDLE_S = 600       # no request from the holder for this long: idle, lease may pass (Phase 1 p99.9 was 316 s)
 ASK_GRACE_S = 180        # holder keeps the lease this long after an ask card, then the queue may take it (15 Nov, Ryan:
 # 600 -> 180; an open question held the GPU 6 min while another session waited)
-DONE_GRACE_S = 600       # holder keeps the lease this long after a finished reply (71% of Ryan's replies came within)
+DONE_GRACE_S = 180       # holder keeps the lease this long after a finished reply, only while someone waits (6 Dec,
+# Ryan: 600 -> 180; since 15 Nov 76 queue waits exceeded 5 min, 23.6 h in all, while a lost cache costs one re-read)
 FAIR_HOLD_S = 900        # Ryan's fairness: >15 min held with someone waiting -> handover (the holder re-queues; 15 Nov,
 # Ryan: 30 -> 15 min after a second session waited the full 30 min; a handover costs the holder one re-read)
 LEASE_MAX_S = 4 * 3600   # a lease with no progress (session died mid-turn) is cut after 4 h, queue or not

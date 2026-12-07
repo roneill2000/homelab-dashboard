@@ -498,7 +498,7 @@ class QueueIT(unittest.TestCase):
         patch.object(g, 'LEASE_MAX_S', 60.0).start()
         self.addCleanup(setattr, g, 'LEASE_MAX_S', 4 * 3600)
         patch.object(g, 'DONE_GRACE_S', 30.0).start()
-        self.addCleanup(setattr, g, 'DONE_GRACE_S', 600)
+        self.addCleanup(setattr, g, 'DONE_GRACE_S', 180)
         patch.object(g, 'QUEUE_KEEPALIVE_S', 2.0).start()
         self.addCleanup(setattr, g, 'QUEUE_KEEPALIVE_S', 15)
 
