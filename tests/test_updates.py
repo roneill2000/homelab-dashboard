@@ -585,10 +585,11 @@ class VersionCheckTests(unittest.TestCase):
     def test_check_versions_swallows_a_broken_probe_and_is_never_pending(self):
         run = SimpleNamespace(save=lambda: None, log=lambda t: None)
         with patch.object(u, 'check_proxmox_host', return_value=('current', 'PVE 9.3.1 · up to date')), \
-             patch.object(u, 'check_app', side_effect=RuntimeError('probe exploded')):
+             patch.object(u, 'check_app', side_effect=RuntimeError('probe exploded')), \
+             patch.object(u, 'check_dockerlxc_image', side_effect=RuntimeError('probe exploded')):
             items = u.check_versions(run)
         self.assertEqual(items[0]['id'], 'host:proxmox')
-        self.assertEqual(len(items), 1 + len(u.APP_CHECKS))
+        self.assertEqual(len(items), 1 + len(u.APP_CHECKS) + len(u.DOCKERLXC_CHECKS))
         for it in items[1:]:
             self.assertEqual(it['state'], 'unknown')
             self.assertIsNone(it['pending'])
@@ -596,11 +597,12 @@ class VersionCheckTests(unittest.TestCase):
     def test_run_check_appends_versions_and_run_update_never_queues_them(self):
         run = SimpleNamespace(state={'items': []}, save=lambda: None, log=lambda t: None)
         versions = [dict(id='host:proxmox', name='Proxmox host', kind='Host', state='outdated', detail='PVE 9.3.1 · 1 update: orb', pending=None),
-                    dict(id='app:memos', name='Memos', kind='App', state='outdated', detail='26.11.0 → 26.11.3', pending=None)]
+                    dict(id='app:memos', name='Memos', kind='App', state='outdated', detail='26.11.0 → 26.11.3', pending=None),
+                    dict(id='app:openspeedtest', name='OpenSpeedTest', kind='App', state='outdated', detail='Newer image on Docker Hub · update by hand (pull + recreate)', pending=None)]
         with patch.object(u, 'inventory', return_value=[]), patch.object(u, 'check_docker'), \
              patch.object(u, 'check_versions', return_value=versions):
             u.run_check(run)
-        self.assertEqual([i['id'] for i in run.state['items']], ['host:proxmox', 'app:memos'])
+        self.assertEqual([i['id'] for i in run.state['items']], ['host:proxmox', 'app:memos', 'app:openspeedtest'])
         with patch.object(u, 'busy_reasons', return_value=[]), patch.object(u, 'run_check'), \
              patch.object(u, 'update_lxc') as ul, patch.object(u, 'update_docker') as ud, patch.object(u, 'update_pi') as up:
             u.run_update(run)
@@ -636,6 +638,54 @@ class VersionCheckTests(unittest.TestCase):
              patch.object(u, 'github_latest', return_value='v0.13.5'):
             item = u.check_app(owu)
         self.assertEqual((item['state'], item['detail']), ('unknown', 'latest · not a version tag'))
+
+    def test_dockerlxc_verdict(self):
+        self.assertEqual(u.dockerlxc_verdict('sha256:aaa', 'sha256:aaa'),
+                         ('current', 'Up to date · matches Docker Hub latest'))
+        self.assertEqual(u.dockerlxc_verdict('sha256:aaa', 'sha256:bbb')[0], 'outdated')
+        self.assertEqual(u.dockerlxc_verdict(None, 'sha256:bbb'), ('unknown', 'Version check failed'))
+        self.assertEqual(u.dockerlxc_verdict('sha256:aaa', None), ('unknown', 'Docker Hub latest unknown'))
+
+    def test_running_image_digest_picks_the_repo(self):
+        j = '["openspeedtest/latest@sha256:aaa", "other/repo@sha256:bbb"]'
+        self.assertEqual(u.running_image_digest(j, 'openspeedtest/latest'), 'sha256:aaa')
+        self.assertIsNone(u.running_image_digest('["other/repo@sha256:bbb"]', 'openspeedtest/latest'))
+        self.assertIsNone(u.running_image_digest('not json', 'openspeedtest/latest'))
+        self.assertIsNone(u.running_image_digest(None, 'openspeedtest/latest'))
+
+    def test_dockerhub_latest_digest_parses(self):
+        # The API answers with indented JSON; a missing digest (Not Found) or a timeout reads None.
+        with patch.object(u, 'sh', return_value=(0, '{\n  "digest": "sha256:ba63",\n  "last_updated": "2026-11-21"\n}')):
+            self.assertEqual(u.dockerhub_latest_digest('openspeedtest/latest'), 'sha256:ba63')
+        with patch.object(u, 'sh', return_value=(0, '{"message":"Not Found"}')):
+            self.assertIsNone(u.dockerhub_latest_digest('x/y'))
+        with patch.object(u, 'sh', return_value=(124, 'timed out')):
+            self.assertIsNone(u.dockerhub_latest_digest('x/y'))
+
+    def test_check_dockerlxc_image_states(self):
+        cfg = next(c for c in u.DOCKERLXC_CHECKS if c['id'] == 'app:openspeedtest')
+        def running(vmid, cmd, timeout=120, check=False):
+            if 'RepoDigests' in cmd:
+                return (0, '["openspeedtest/latest@sha256:aaa"]')
+            return (0, 'sha256:imgid')
+        with patch.object(u, 'guest', side_effect=running), \
+             patch.object(u, 'dockerhub_latest_digest', return_value='sha256:aaa'):
+            item = u.check_dockerlxc_image(cfg)
+        self.assertEqual((item['kind'], item['state'], item['pending']), ('App', 'current', None))
+        with patch.object(u, 'guest', side_effect=running), \
+             patch.object(u, 'dockerhub_latest_digest', return_value='sha256:bbb'):
+            self.assertEqual(u.check_dockerlxc_image(cfg)['state'], 'outdated')
+        def missing(vmid, cmd, timeout=120, check=False):
+            return (1, 'No such object')
+        with patch.object(u, 'guest', side_effect=missing), \
+             patch.object(u, 'dockerhub_latest_digest', return_value='sha256:aaa'):
+            item = u.check_dockerlxc_image(cfg)
+        self.assertEqual((item['state'], item['detail']), ('unknown', 'Version check failed'))
+
+    def test_openspeedtest_is_tracked(self):
+        cfg = next(c for c in u.DOCKERLXC_CHECKS if c['id'] == 'app:openspeedtest')
+        self.assertEqual((cfg['vmid'], cfg['container'], cfg['hub']),
+                         (102, 'openspeedtest', 'openspeedtest/latest'))
 
 
 if __name__ == '__main__':

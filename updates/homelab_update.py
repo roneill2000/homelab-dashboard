@@ -496,6 +496,16 @@ APP_CHECKS = [
          cmd='curl -s --max-time 10 http://localhost:13378/status', pattern=r'"serverVersion":\s*"([^"]+)"'),
 ]
 
+# Docker containers that live inside an LXC but that Docker Hub versions by a floating `latest` tag.
+# The local tag goes stale the moment it is pulled once and never re-pulled, so a version or tag
+# probe cannot see the drift — this is how openspeedtest sat on a Jan-2024 image while "latest"
+# moved on. Compare the running container's image RepoDigest to Docker Hub's current `latest`
+# digest instead. Detection only — never `pending`; the update is by hand (pull + recreate).
+DOCKERLXC_CHECKS = [
+    dict(id='app:openspeedtest', name='OpenSpeedTest', vmid=102, container='openspeedtest',
+         hub='openspeedtest/latest'),
+]
+
 
 def parse_version(text):
     """Numeric core of a version string as a tuple of ints, or None. 'v2.38.0' -> (2, 38, 0)."""
@@ -565,6 +575,63 @@ def check_app(app):
     return dict(id=app['id'], name=app['name'], kind='App', state=state, detail=detail, pending=None)
 
 
+def running_image_digest(repo_digests_json, repo):
+    """The running image's manifest digest ('sha256:<hex>') for `repo`, picked out of
+    `docker image inspect -f '{{json .RepoDigests}}'` output like ["openspeedtest/latest@sha256:…"];
+    None when that image carries no digest for the repo (built locally, or pulled by digest only)."""
+    try:
+        digests = json.loads(repo_digests_json)
+    except (ValueError, TypeError):
+        return None
+    at = repo + '@'
+    for d in digests:
+        if isinstance(d, str) and d.startswith(at):
+            return d[len(at):]
+    return None
+
+
+def dockerhub_latest_digest(repo):
+    """Docker Hub's current `latest` tag digest ('sha256:<hex>') for 'owner/name', or None."""
+    code, out = sh(['curl', '-s', '--max-time', '12',
+                    f'https://hub.docker.com/v2/repositories/{repo}/tags/latest'], timeout=20)
+    if code != 0 or not out.strip():
+        return None
+    try:
+        digest = json.loads(out).get('digest')
+    except (ValueError, TypeError):
+        return None
+    return digest if isinstance(digest, str) and digest else None
+
+
+def dockerlxc_verdict(running, hub):
+    """(state, detail) for a Docker-in-LXC image: running digest vs Docker Hub `latest`. Detection
+    only — 'unknown' when either side is unreadable, never a green 'current' on a failed probe."""
+    if running is None:
+        return 'unknown', 'Version check failed'
+    if hub is None:
+        return 'unknown', 'Docker Hub latest unknown'
+    if running == hub:
+        return 'current', 'Up to date · matches Docker Hub latest'
+    return 'outdated', 'Newer image on Docker Hub · update by hand (pull + recreate)'
+
+
+def check_dockerlxc_image(cfg):
+    """One Docker-in-LXC image item: the running container's image digest vs Docker Hub `latest`.
+    Two reads — the container's image ID, then that image's RepoDigests — because a stale container
+    runs an image the floating tag has already moved past. Detection only; never `pending`."""
+    vmid, name, repo = cfg['vmid'], cfg['container'], cfg['hub']
+    code, img_id = guest(vmid, f"docker inspect -f '{{{{.Image}}}}' {shlex.quote(name)}", timeout=30)
+    running = None
+    if code == 0 and img_id.strip():
+        code2, digests = guest(vmid,
+                               f"docker image inspect -f '{{{{json .RepoDigests}}}}' {shlex.quote(img_id.strip())}",
+                               timeout=30)
+        if code2 == 0:
+            running = running_image_digest(digests, repo)
+    state, detail = dockerlxc_verdict(running, dockerhub_latest_digest(repo))
+    return dict(id=cfg['id'], name=cfg['name'], kind='App', state=state, detail=detail, pending=None)
+
+
 def check_proxmox_host():
     """(state, detail) for the hypervisor itself: its PVE version and any apt upgrade waiting.
     Uses the package index apt-daily already keeps; it does not run `apt-get update` on the host."""
@@ -586,7 +653,8 @@ def check_proxmox_host():
 
 
 def check_versions(run):
-    """Detection-only items for the Proxmox host and the app layer. Never `pending` (see APP_CHECKS)."""
+    """Detection-only items for the Proxmox host, the app layer and Docker-in-LXC images. Never
+    `pending` (see APP_CHECKS and DOCKERLXC_CHECKS)."""
     items = []
     state, detail = check_proxmox_host()
     items.append(dict(id='host:proxmox', name='Proxmox host', kind='Host', state=state, detail=detail, pending=None))
@@ -596,6 +664,14 @@ def check_versions(run):
             item = check_app(app)
         except Exception as exc:  # a broken probe must not sink the whole check
             item = dict(id=app['id'], name=app['name'], kind='App', state='unknown',
+                        detail=f'Check failed: {exc}'[:200], pending=None)
+        items.append(item)
+        run.log(f'{item["id"]}: {item["detail"]}')
+    for cfg in DOCKERLXC_CHECKS:
+        try:
+            item = check_dockerlxc_image(cfg)
+        except Exception as exc:  # a broken probe must not sink the whole check
+            item = dict(id=cfg['id'], name=cfg['name'], kind='App', state='unknown',
                         detail=f'Check failed: {exc}'[:200], pending=None)
         items.append(item)
         run.log(f'{item["id"]}: {item["detail"]}')
