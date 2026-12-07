@@ -1293,6 +1293,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if entry is None:
                     entry = {'key': key, 'client': client_ip(self.client_address[0]), 'first': time.time()}
                     queue_add(entry)
+                    # Joining can itself free the lease (the holder's turn already ended, or it sits idle): the
+                    # check above ran before this entry existed. Without this a newcomer slept one full keepalive
+                    # tick (15 s) behind a holder that was already done (7 Dec 2026, measured live).
+                    lease_update(time.time(), locked=True)
+                    if _lease['key'] == key:
+                        continue  # granted on joining: the holder branch takes it on the next pass
                 entry.pop('expire', None)  # a retry inside QUEUE_HOLD_S: the place is kept, the ghost clock stops
                 if not streaming and time.time() - t0 >= QUEUE_HOLD_S:
                     entry['expire'] = time.time() + QUEUE_HOLD_S

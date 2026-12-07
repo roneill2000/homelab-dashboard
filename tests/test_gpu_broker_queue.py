@@ -177,6 +177,18 @@ class QueueIT(unittest.TestCase):
         self.assertIn(b'hi B', body)
         self.assertEqual(StubEngine.seen, ['A', 'B'])
 
+    def test_newcomer_behind_a_finished_holder_starts_at_once(self):
+        # 7 Dec 2026: with no done grace, a new session must not sleep a keepalive tick behind a holder whose turn
+        # already ended (measured live: 15 s per new session before the re-check on joining).
+        with patch.object(g, 'DONE_GRACE_S', 0), patch.object(g, 'QUEUE_KEEPALIVE_S', 5.0):
+            with closing(self.conn()) as c:
+                self.assertEqual(send_recv(c, 'A')[0], 200)  # holder A, turn done
+            t0 = time.time()
+            with closing(self.conn()) as c:
+                self.assertEqual(send_recv(c, 'B')[0], 200)
+            self.assertLess(time.time() - t0, 2.0)  # well under one 5 s tick
+        self.assertEqual(g.lease_snapshot()['holder']['session'], 'B')
+
     def test_empty_queue_lease_stays_past_idle(self):
         with closing(self.conn()) as c:
             self.assertEqual(send_recv(c, 'T')[0], 200)  # working holder (bash tool call)
