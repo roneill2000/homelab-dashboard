@@ -21,7 +21,11 @@ for(const [width,height] of [[360,800],[412,915],[448,998],[998,448],[1440,1000]
   }
   // Scope the click to the nav containers: a page card (e.g. the Overview 'Storage' row while its
   // supporting text is still a skeleton) can share the exact name and make the locator ambiguous.
-  await page.locator('.m3-nav-drawer,.m3-nav-bar,.m3-nav-rail,.m3-xrail').getByRole('button',typeof view==='string'?{name:view,exact:true}:{name:view}).first().click();
+  // The nav button's accessible name is not the bare label: src/app.jsx appends a pending-update badge to the fleet
+  // item (`Hosts & containers 4 pending`, railItem/xrailItem aria-label and the drawer badge) and a service count to
+  // Services, so exact:true stops matching as soon as a badge appears. Match the label plus an optional badge.
+  const navName=view instanceof RegExp?view:new RegExp(`^${view.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}(?: \\d+ pending)?$`);
+  await page.locator('.m3-nav-drawer,.m3-nav-bar,.m3-nav-rail,.m3-xrail').getByRole('button',{name:navName}).first().click();
   await page.evaluate(()=>document.fonts.ready);
   const overflow=await page.evaluate(()=>{
    const bad=[...document.querySelectorAll('.panel,.service-card,.fleet-row,.summary-stat')].filter(e=>e.scrollWidth>e.clientWidth+2).map(e=>({class:e.className,width:e.clientWidth,scroll:e.scrollWidth}));
