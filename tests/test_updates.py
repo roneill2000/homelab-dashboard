@@ -614,6 +614,29 @@ class VersionCheckTests(unittest.TestCase):
         self.assertEqual(s['outdated'], [dict(name='Memos', kind='App', detail='26.11.0 → 26.11.3')])
         self.assertEqual(len(s['pending']), 1)
 
+    def test_check_proxmox_host_apt_failure_is_unknown_not_current(self):
+        # A broken or timed-out apt index must not read as a green "up to date" — the failure-masking this ends.
+        def fake(args, timeout=120, check=False):
+            if args[:1] == ['pveversion']:
+                return 0, 'pve-manager/9.3.1/x (running kernel: y)'
+            return 124, 'timed out'
+        with patch.object(u, 'sh', side_effect=fake):
+            state, detail = u.check_proxmox_host()
+        self.assertEqual(state, 'unknown')
+        self.assertIn('apt check failed', detail)
+
+    def test_check_app_rejects_digest_and_latest_tags(self):
+        owu = next(a for a in u.APP_CHECKS if a['id'] == 'app:open-webui')
+        digest = 'ghcr.io/open-webui/open-webui@sha256:' + '0123456789abcdef' * 4  # 64 hex chars
+        with patch.object(u, '_run_where', return_value=(0, digest + '\n')), patch.object(u, 'github_latest', return_value='v0.13.5'):
+            item = u.check_app(owu)
+        self.assertEqual(item['state'], 'unknown')
+        self.assertIn('not a version tag', item['detail'])
+        with patch.object(u, '_run_where', return_value=(0, 'ghcr.io/open-webui/open-webui:latest\n')), \
+             patch.object(u, 'github_latest', return_value='v0.13.5'):
+            item = u.check_app(owu)
+        self.assertEqual((item['state'], item['detail']), ('unknown', 'latest · not a version tag'))
+
 
 if __name__ == '__main__':
     unittest.main()

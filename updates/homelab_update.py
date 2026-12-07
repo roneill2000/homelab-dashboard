@@ -482,7 +482,9 @@ def check_docker(items):
 # an apt upgrade on the hypervisor); the check only reports drift so a stale service stops being
 # called "up to date". Adding an app is one line here plus a probe that reads its version safely.
 # (The *arr stack is deliberately absent: their binaries have no read-only `-version` flag —
-# running one starts a second instance — and they have no `releases/latest`, so they stay manual.)
+# running one starts a second instance — so there is no safe probe for the installed version.
+# Prowlarr and Radarr do publish `releases/latest`, but with nothing installed to compare the row
+# could say only "unknown"; reading their version safely needs the stored API key. They stay manual.)
 APP_CHECKS = [
     dict(id='app:memos', name='Memos', where='lxc:113', repo='usememos/memos',
          cmd='/usr/local/bin/memos --version', pattern=r'([0-9]+(?:\.[0-9]+)+)'),
@@ -539,23 +541,27 @@ def _run_where(where, cmd, timeout=30):
 
 
 def check_app(app):
-    """One app-layer item. Reads the installed version with a safe probe, compares it to GitHub's latest tag."""
+    """One app-layer item. Reads the installed version with a safe probe, compares it to GitHub's latest tag.
+    A token that is not a version — a bare `latest` tag, or a sha256 digest — must not read as "up to date"."""
     code, out = _run_where(app['where'], app['cmd'])
-    installed = None
+    raw = None
     if code == 0:
         match = re.search(app['pattern'], out.strip())
         if match:
-            installed = match.group(1).strip()
+            raw = match.group(1).strip()
+    comparable = (raw is not None and parse_version(raw) is not None
+                  and not re.fullmatch(r'[0-9a-fA-F]{40,}', raw))
     latest = github_latest(app['repo'])
-    state = version_state(installed, latest)
-    if installed is None:
+    if raw is None:
         state, detail = 'unknown', 'Version check failed'
+    elif not comparable:
+        state, detail = 'unknown', f'{raw} · not a version tag'
     elif latest is None:
-        state, detail = 'unknown', f'{installed} · newest version unknown'
-    elif state == 'outdated':
-        detail = f'{installed} → {latest}'
+        state, detail = 'unknown', f'{raw} · newest version unknown'
+    elif version_state(raw, latest) == 'outdated':
+        state, detail = 'outdated', f'{raw} → {latest}'
     else:
-        detail = installed
+        state, detail = 'current', raw
     return dict(id=app['id'], name=app['name'], kind='App', state=state, detail=detail, pending=None)
 
 
@@ -571,7 +577,8 @@ def check_proxmox_host():
     code2, up = sh(['apt', 'list', '--upgradable'], timeout=60)
     pkgs = [line.split('/', 1)[0].strip() for line in (up or '').splitlines() if 'upgradable' in line] if code2 == 0 else []
     if code2 != 0:
-        return ('current', f'PVE {pve} · apt check failed') if pve != 'unknown' else ('unknown', 'Check failed')
+        # A failed or timed-out apt index is unknown, never a green "up to date".
+        return 'unknown', (f'PVE {pve} · apt check failed' if pve != 'unknown' else 'Check failed')
     if pkgs:
         names = ', '.join(pkgs[:3]) + ('…' if len(pkgs) > 3 else '')
         return 'outdated', f'PVE {pve} · {len(pkgs)} update{"s" if len(pkgs) != 1 else ""}: {names}'

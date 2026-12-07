@@ -25,11 +25,11 @@ try{for(const width of [360,448,1920]){
  await expect(panel).toContainText('kasm');await expect(panel).toContainText('No Unraid template');
  await expect(p.getByRole('button',{name:'Update 2'})).toBeEnabled();
  expect(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
- await p.screenshot({path:`.preview/updates-${width}.png`,fullPage:true});
  // Detection-only app/host drift: its own collapsed group, correct row subtitles, and it must not inflate the Update N button.
  await expect(panel).toContainText('App & OS versions');
  const appGrp=p.locator('.update-group').filter({hasText:'App & OS versions'});await appGrp.locator('summary').click();
  await expect(appGrp).toContainText('Memos');await expect(appGrp).toContainText('App version');await expect(appGrp).toContainText('Proxmox host');
+ await p.screenshot({path:`.preview/updates-${width}.png`,fullPage:true});
  await p.getByRole('button',{name:'Update 2'}).click();await expect(p.getByRole('dialog')).toContainText('Jellyfin, kasm');
  await p.getByRole('button',{name:'Update 2 guests'}).click();await p.waitForTimeout(300);
  fixture={...fixture,checked_at:now-7200};await p.getByRole('button',{name:'Check for updates'}).click();await p.waitForTimeout(1500);
