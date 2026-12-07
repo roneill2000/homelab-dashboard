@@ -95,13 +95,17 @@ def client_allowed(address):
 # until Ryan sets Environment=QUEUE_ENABLED=1 on homelab-gpu-broker.service (systemctl edit) and restarts it;
 # with the flag off nothing below changes behaviour (the new history columns stay None).
 QUEUE_ENABLED = os.environ.get('QUEUE_ENABLED', '0').strip().lower() in ('1', 'true', 'on', 'yes')
-LEASE_IDLE_S = 600       # no request from the holder for this long: idle, lease may pass (Phase 1 p99.9 was 316 s)
-ASK_GRACE_S = 180        # holder keeps the lease this long after an ask card, then the queue may take it (15 Nov, Ryan:
-# 600 -> 180; an open question held the GPU 6 min while another session waited)
-DONE_GRACE_S = 180       # holder keeps the lease this long after a finished reply, only while someone waits (6 Dec,
-# Ryan: 600 -> 180; since 15 Nov 76 queue waits exceeded 5 min, 23.6 h in all, while a lost cache costs one re-read)
-FAIR_HOLD_S = 900        # Ryan's fairness: >15 min held with someone waiting -> handover (the holder re-queues; 15 Nov,
-# Ryan: 30 -> 15 min after a second session waited the full 30 min; a handover costs the holder one re-read)
+# 7 Dec 2026 (Ryan: "allow new sessions to just work"): a holder keeps the GPU only while it is using it. A waiting
+# session gets the lease as soon as the holder's turn ends (no grace), when the holder has had no request in
+# flight for LEASE_IDLE_S mid-turn (a long tool run), or after FAIR_HOLD_S of continuous holding. Losing the lease
+# costs the old session one re-read of its history when it comes back (27B ~1,550 tok/s, Qwen4 ~7,900 tok/s).
+# History: grace was 600 s (done) / 180 s (ask), idle 600 s from request start, fairness 15 min.
+LEASE_IDLE_S = 60        # holder mid-turn with nothing in flight for this long while someone waits: lease passes
+ASK_GRACE_S = 0          # after an ask card the lease passes at once if someone waits
+DONE_GRACE_S = 0         # after a finished reply the lease passes at once if someone waits
+FAIR_HOLD_S = 300        # >5 min held with someone waiting -> handover (the holder re-queues and pays one re-read)
+LOAD_ATTEMPTS = 3        # a Basalt load cut off by a server restart (the PC's resume task) is asked again
+LOAD_RESTART_WAIT_S = 90  # how long to wait for a restarting Basalt server to answer before the next attempt
 LEASE_MAX_S = 4 * 3600   # a lease with no progress (session died mid-turn) is cut after 4 h, queue or not
 QUEUE_HOLD_S = 120       # a non-streaming request waits at most this long, then 503 + Retry-After
 QUEUE_KEEPALIVE_S = 15   # SSE comment every 15 s while queued: undici (pi family) kills a silent stream at 300 s
@@ -174,7 +178,7 @@ def session_key(headers, body, ip):
 # its last response was: working (tool calls came back = the turn continues), waiting (an ask card opened for
 # a person), done (the reply ended with no tool calls). Pass-through requests never read or write this.
 _lease = {'engine': None, 'key': None, 'client': None, 'since': 0.0, 'last_req': 0.0, 'release_at': float('inf'), 'state': None,
-          'entered': False}  # entered=True: lease was granted from the queue head; no request has landed for it yet
+          'entered': False, 'busy': 0}  # busy: holder requests in flight; entered=True: lease was granted from the queue head; no request has landed for it yet
 _queue = []  # FIFO sessions: [{'key': str, 'client': str, 'first': float, 'expire': float?}]
 # 'expire' is set only by a non-streaming 503: the entry keeps its place only while that session could still
 # return inside QUEUE_HOLD_S; past that it is a ghost and the next lease_update drops it. A waiter whose socket
@@ -230,7 +234,7 @@ def lease_release(now):
         return 'unused'  # granted head never sent a request: dead lease, pass it to the live line
     if now >= _lease['release_at'] and _queue:
         return 'grace'
-    if now - _lease['last_req'] >= LEASE_IDLE_S and _queue:
+    if not _lease.get('busy') and now - _lease['last_req'] >= LEASE_IDLE_S and _queue:
         return 'idle'
     if now - _lease['since'] >= FAIR_HOLD_S and _queue:
         return 'fairness'
@@ -262,11 +266,12 @@ def _lease_update(now):
     old, old_client = _lease['key'], _lease['client']
     if reason == 'fairness':
         _queue.append({'key': old, 'client': old_client, 'first': now})
-    _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None, entered=False)
+    _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None, entered=False,
+                  busy=0)
     if _queue:
         head = _queue.pop(0)
         _lease.update(engine=None, key=head['key'], client=head['client'], since=now, last_req=now, release_at=float('inf'),
-                      state='working', entered=True)
+                      state='working', entered=True, busy=0)
     log(f"queue: lease {(old or 'none')[:24]} ({old_client}) -> {_lease['key'][:24] if _lease['key'] else 'free'} "
         f"({reason})")
     _lease_cv.notify_all()
@@ -278,7 +283,7 @@ def lease_grant(key, client, now):
         if _lease['key']:  # raced: someone else took it a moment earlier
             return
         _lease.update(engine=None, key=key, client=client, since=now, last_req=now, release_at=float('inf'), state='working',
-                      entered=False)  # a live request took the lease itself
+                      entered=False, busy=0)  # a live request took the lease itself
         log(f'queue: lease to {client} ({key[:24]})')
         _lease_cv.notify_all()
 
@@ -305,7 +310,25 @@ def lease_end(now, state, key):
         else:
             _lease['state'] = 'working'
             _lease['release_at'] = float('inf')
+        _lease_update(now)  # grace 0: a waiting session gets the GPU now, not at the next waiter tick
         _lease_cv.notify_all()
+
+
+def lease_finish(now, key, counted, ok, tail):
+    """A request that ran under the lease ended (any way: reply, error, refusal, hang-up). counted: it was one of the
+    holder's in-flight requests (lease_wait counted it). A failed request ends its session's hold at once, like a
+    finished turn: 7 Dec 2026 a Qwen4 load cut off by the PC's resume restart left its lease 'working' for 10 min while
+    Ryan's next session waited. The session's retry simply takes the lease again or queues."""
+    with _lease_cv:
+        if _lease['key'] != key:
+            return  # hand-over, pass-through or release moved the lease meanwhile
+        if counted:
+            _lease['busy'] = max(0, _lease.get('busy', 0) - 1)
+            _lease['last_req'] = now  # idle is measured from the end of the last request
+    if ok:
+        lease_end(now, finish_state(tail), key)
+    else:
+        lease_end(now, 'done', key)
 
 
 def lease_snapshot():
@@ -607,14 +630,38 @@ def _switch(engine, model=None):
             raise GamePaused()
         log(f'{engine} request: loading it')
         did.append('load-' + engine)
-        if (engine == 'basalt' and model == FLASH_MODEL) or (engine == 'q4basalt' and model in QWEN4_MODELS):
-            # Cold start: name the model, because a bare /load takes the last one this server used.
-            ai_monitor.basalt_post('/v1/load', port=BASALT[engine], body={'model': model})
-        else:
-            ai_monitor.basalt_post('/load', port=BASALT[engine])
-        if not ai_monitor.wait_basalt(True, port=BASALT[engine]):
-            raise RuntimeError(f'{engine} did not load')
+        load_basalt(engine, model)
     return did
+
+
+def load_basalt(engine, model, sleep=time.sleep):
+    """Load a Basalt server; a load cut off by the server restarting (7 Dec 2026: the PC's resume task restarts Qwen4
+    right after a wake, 9 s into the broker's load: connection reset, 'switch failed') waits for the new server to
+    answer and asks again, up to LOAD_ATTEMPTS times. The load call itself blocks until the model is in."""
+    port = BASALT[engine]
+    for attempt in range(1, LOAD_ATTEMPTS + 1):
+        try:
+            if (engine == 'basalt' and model == FLASH_MODEL) or (engine == 'q4basalt' and model in QWEN4_MODELS):
+                # Cold start: name the model, because a bare /load takes the last one this server used.
+                ai_monitor.basalt_post('/v1/load', port=port, body={'model': model})
+            else:
+                ai_monitor.basalt_post('/load', port=port)
+            if ai_monitor.wait_basalt(True, port=port):
+                return
+            raise RuntimeError(f'{engine} did not load')
+        except Exception as exc:
+            if attempt == LOAD_ATTEMPTS:
+                raise
+            log(f'{engine} load attempt {attempt} failed ({exc.__class__.__name__}: {exc}); waiting for the server, '
+                'then asking again')
+            until = time.time() + LOAD_RESTART_WAIT_S
+            sleep(2)  # let a dying server go before the first probe
+            while time.time() < until:
+                try:
+                    ai_monitor.basalt(port)
+                    break
+                except Exception:
+                    sleep(1)
 
 
 def basalt_names(max_age=60.0):
@@ -945,6 +992,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def forward(self):
+        """Every way out of a request that ran under the lease (reply, error, refusal, early return) reports to
+        lease_finish, so a failed request can never keep its lease 'working' (see lease_finish)."""
+        self._lease_counted, self._lease_run = False, None  # _lease_run: [key, ok, tail] once the lease is granted
+        try:
+            return self._forward()
+        finally:
+            run = self._lease_run
+            if run:
+                lease_finish(time.time(), run[0], self._lease_counted, run[1], run[2])
+
+    def _forward(self):
         engine, (host, port) = self.server.engine, self.server.upstream
         if not client_allowed(self.client_address[0]):
             return self.fail(403, 'This machine may not use the GPU broker')
@@ -1040,6 +1098,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             client=client_ip(self.client_address[0])))
                 return self.fail(503, f'The GPU is held by another session; this non-streaming request waited its '
                                       f'{QUEUE_HOLD_S} s queue hold and may try again', max(10, int(QUEUE_HOLD_S)))
+        if lease_key:
+            self._lease_run = [lease_key, False, b'']
         if waited is not None:
             row['queued_s'] = waited
         # A granted but already-committed stream must stay non-silent: undici drops a stream quiet for 300 s, and
@@ -1148,10 +1208,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if held:
                 release(engine)
             if generate:
-                if lease_key and row.get('ok'):
+                if self._lease_run:
                     # done/waiting signal for the lease from the reply's own tail (finish_reason / ask tool call);
-                    # lease_end ignores it unless this session is still the holder.
-                    lease_end(time.time(), finish_state(tail), lease_key)
+                    # forward() reports it (or the failure) through lease_finish once this request has ended.
+                    self._lease_run[1:] = [bool(row.get('ok')), tail]
                 remember(dict(row, ttfb_s=first - t1 if first else None, wall_s=time.time() - t0, **(ai_history.timings(tail) if row['ok'] else {})))
 
     do_GET = do_POST = do_PUT = do_DELETE = do_OPTIONS = forward
@@ -1180,7 +1240,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                       'done/idle rules release it')
             old = _lease['key']
             _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None,
-                          entered=False)
+                          entered=False, busy=0)
             lease_update(time.time(), locked=True)  # hand the freed lease to the queue head at once
             _lease_cv.notify_all()
             new = _lease['key']
@@ -1207,10 +1267,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _lease['last_req'] = time.time()
                     _lease['entered'] = False  # the request for a queue-head grant actually landed
                     _lease['engine'] = engine
+                    # a new request from the holder: its turn is on again, so an old done/ask grace no longer applies
+                    _lease['state'], _lease['release_at'] = 'working', float('inf')
+                    _lease['busy'] = _lease.get('busy', 0) + 1
+                    self._lease_counted = True
                     return True, max(0.0, time.time() - t0)
                 if not _lease['key']:
                     lease_grant(key, client_ip(self.client_address[0]), time.time())
                     _lease['engine'] = engine
+                    _lease['busy'] = 1
+                    self._lease_counted = True
                     _lease_cv.notify_all()
                     return True, max(0.0, time.time() - t0)
                 rider = side_rider(key, client_ip(self.client_address[0]), engine)

@@ -83,6 +83,14 @@ once evict each other on every turn: each turn re-reads the whole conversation (
   on the homelab provider in `/root/.pi/agent/models.json`, Ryan approved; stable across compaction), else the hash
   fallback. Broker history gains `client` and `queued_s` columns.
 - **`LEASE_IDLE_S = 600`**, `DONE_GRACE_S = 180` (was 600; 6 Dec, Ryan), `ASK_GRACE_S = 180` (was 600; 15 Nov, Ryan).
+- **7 Dec 2026 (Ryan: "allow new sessions to just work"):** the holder keeps the GPU only while it uses it.
+  `DONE_GRACE_S = 0` and `ASK_GRACE_S = 0` (a waiting session starts as soon as the holder's turn ends);
+  `LEASE_IDLE_S = 60`, now counted from the end of the holder's last request and only while none is in flight
+  (it used to run from request start, so a long reply could be handed over mid-stream); `FAIR_HOLD_S = 300`
+  (was 900). A holder's new request resets its state to working. Any request that fails under the lease
+  (switch failed, wake failed, upstream error) ends its hold at once (`lease_finish`): a failed Qwen4 load
+  had kept its lease 'working' for 10 min. A Basalt load cut off by a server restart (the PC's resume task)
+  waits for the server and is asked again (`load_basalt`, 3 attempts).
 - **Fairness (`FAIR_HOLD_S = 900`, was 1800 until 15 Nov):** when the holder has held the lease longer than 15 min **and** someone is
   waiting, the holder's next request hands the lease to the head of the queue and itself queues at the back (it
   pays one re-read later). With nobody waiting a holder keeps the lease indefinitely.

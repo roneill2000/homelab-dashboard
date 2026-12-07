@@ -92,7 +92,7 @@ class QueueIT(unittest.TestCase):
     def setUp(self):
         StubEngine.seen = []
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0)):
             g._lease[k] = v
         del g._queue[:]
         self.rows = []
@@ -587,7 +587,7 @@ class LeaseClock(unittest.TestCase):
     """The real 600/600/600/1800/4h rules at their exact boundaries, driven by an explicit now."""
     def setUp(self):
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0)):
             g._lease[k] = v
         del g._queue[:]
 
@@ -624,11 +624,34 @@ class LeaseClock(unittest.TestCase):
         g.lease_end(30, 'done', 'fb:one')
         self.assertEqual(g._lease['key'], 'fb:one')  # nobody waits: nothing to hand over
 
-    def test_session_holder_still_gets_its_done_grace(self):
+    def test_session_holder_hands_on_when_its_turn_ends(self):
         g.lease_grant('A', 'x', 0)
         g._queue.append({'key': 'B', 'client': 'x', 'first': 1})
         g.lease_end(30, 'done', 'A')
+        self.assertEqual(g._lease['key'], 'B')  # 7 Dec: no done grace, a waiting session starts at once
+
+    def test_failed_request_releases_its_lease_at_once(self):
+        g.lease_grant('fb:one', 'x', 0)
+        g._lease['busy'] = 1
+        g._queue.append({'key': 'B', 'client': 'x', 'first': 1})
+        g.lease_finish(9, 'fb:one', True, False, b'')  # switch failed: no reply, ok=False
+        self.assertEqual(g._lease['key'], 'B')
+        g._queue.append({'key': 'D', 'client': 'x', 'first': 21})
+        g.lease_finish(22, 'B', True, False, b'')  # a session's failed request ends its hold too
+        self.assertEqual(g._lease['key'], 'D')
+        g.lease_finish(23, 'B', True, False, b'')  # a late report from a former holder changes nothing
+        self.assertEqual(g._lease['key'], 'D')
+
+    def test_holder_request_landing_clears_an_old_grace(self):
+        g.lease_grant('A', 'x', 0)
+        g.lease_end(10, 'done', 'A')
+        g._lease.update(state='working', release_at=float('inf'), busy=1)  # what lease_wait does when A's next request lands
+        g._queue.append({'key': 'B', 'client': 'x', 'first': 11})
+        self.assertIsNone(g.lease_release(200))  # A's reply is streaming: no grace, no idle while it is in flight
+        g.lease_finish(201, 'A', True, True, b'')  # reply ended with tool calls (working): idle clock starts now
         self.assertEqual(g._lease['key'], 'A')
+        self.assertIsNone(g.lease_release(201 + g.LEASE_IDLE_S - 1))
+        self.assertEqual(g.lease_release(201 + g.LEASE_IDLE_S), 'idle')
 
     def test_ask_grace_600(self):
         g.lease_grant('A', 'x', 0)
@@ -645,12 +668,16 @@ class LeaseClock(unittest.TestCase):
         g._queue.append({'key': 'B', 'client': 'x', 'first': 1800})
         self.assertEqual(g.lease_release(1800), 'idle')  # 1800 s of no request: idle (600) beats fairness (1800)
 
-    def test_idle_600_with_a_waiter_releases_at_the_second(self):
+    def test_idle_with_a_waiter_releases_at_the_second(self):
         g.lease_grant('A', 'x', 0)
-        g._queue.append({'key': 'B', 'client': 'x', 'first': 599})
-        self.assertIsNone(g.lease_release(599))
-        self.assertEqual(g.lease_release(600), 'idle')
-        g.lease_update(600)
+        idle = g.LEASE_IDLE_S
+        g._queue.append({'key': 'B', 'client': 'x', 'first': idle - 1})
+        self.assertIsNone(g.lease_release(idle - 1))
+        self.assertEqual(g.lease_release(idle), 'idle')
+        g._lease['busy'] = 1
+        self.assertIsNone(g.lease_release(g.FAIR_HOLD_S - 1))  # a request in flight is never idle (fairness still applies)
+        g._lease['busy'] = 0
+        g.lease_update(idle)
         self.assertEqual(g._lease['key'], 'B')
 
     def test_fairness_handover_puts_the_demoted_holder_last_in_line(self):
@@ -680,7 +707,7 @@ class GhostRules(unittest.TestCase):
     fail; none of these may cost the next waiter more than ~GRANTED_UNUSED_S."""
     def setUp(self):
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0)):
             g._lease[k] = v
         del g._queue[:]
         self.patches = [patch.object(g, 'QUEUE_ENABLED', True), patch.object(g, 'QUEUE_KEEPALIVE_S', 0.05),
