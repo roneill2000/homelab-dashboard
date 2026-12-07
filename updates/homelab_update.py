@@ -352,6 +352,7 @@ def update_summary(state):
                 job={k: job.get(k) for k in ('kind', 'status', 'finished_at', 'error')} if job else None,
                 pending=[dict(name=i['name'], kind=i['kind'], detail=i.get('detail')) for i in items if i.get('state') == 'pending'],
                 failed=[dict(name=i['name'], kind=i['kind'], detail=i.get('detail'), rollback=i.get('rollback')) for i in items if i.get('state') == 'failed'],
+                outdated=[dict(name=i['name'], kind=i['kind'], detail=i.get('detail')) for i in items if i.get('state') == 'outdated'],
                 manual=[dict(name=i['name'], detail=i.get('detail')) for i in items if i.get('state') in ('skipped', 'unknown') and 'hand' in (i.get('detail') or '')])
 
 
@@ -473,6 +474,127 @@ def check_docker(items):
                         detail='New image available' if pending else 'Up to date')
 
 
+# ---------- app & host version checks (detection only) ----------
+# The guest checks above cover apt packages and Unraid images. These cover the app layer the
+# guest checks cannot see: native binaries, compose stacks and the Proxmox host itself. They are
+# detection only — an item here is never `pending`, so run_update will not queue it and the nav
+# badge will not count it. An app or host update is by hand (a *arr major jump, a compose pull,
+# an apt upgrade on the hypervisor); the check only reports drift so a stale service stops being
+# called "up to date". Adding an app is one line here plus a probe that reads its version safely.
+# (The *arr stack is deliberately absent: their binaries have no read-only `-version` flag —
+# running one starts a second instance — and they have no `releases/latest`, so they stay manual.)
+APP_CHECKS = [
+    dict(id='app:memos', name='Memos', where='lxc:113', repo='usememos/memos',
+         cmd='/usr/local/bin/memos --version', pattern=r'([0-9]+(?:\.[0-9]+)+)'),
+    dict(id='app:open-webui', name='Open WebUI', where='lxc:112', repo='open-webui/open-webui',
+         cmd="docker inspect -f '{{.Config.Image}}' open-webui", pattern=r':([A-Za-z0-9._-]+)$'),
+    dict(id='app:jellyfin', name='Jellyfin', where='unraid', repo='jellyfin/jellyfin',
+         cmd='curl -s --max-time 10 http://192.168.0.17:8096/System/Info/Public', pattern=r'"Version":\s*"([^"]+)"'),
+    dict(id='app:audiobookshelf', name='Audiobookshelf', where='unraid', repo='advplyr/audiobookshelf',
+         cmd='curl -s --max-time 10 http://localhost:13378/status', pattern=r'"serverVersion":\s*"([^"]+)"'),
+]
+
+
+def parse_version(text):
+    """Numeric core of a version string as a tuple of ints, or None. 'v2.38.0' -> (2, 38, 0)."""
+    if not text:
+        return None
+    nums = re.findall(r'\d+', str(text))
+    return tuple(int(n) for n in nums) if nums else None
+
+
+def version_state(installed, latest):
+    """'outdated' when installed sorts below latest, else 'current'; 'unknown' if either is unreadable.
+    Tuples are zero-padded so Jellyfin's '12.4.0' equals its release tag 'v12.4'."""
+    a, b = parse_version(installed), parse_version(latest)
+    if a is None or b is None:
+        return 'unknown'
+    width = max(len(a), len(b))
+    a += (0,) * (width - len(a))
+    b += (0,) * (width - len(b))
+    return 'outdated' if a < b else 'current'
+
+
+def github_latest(repo):
+    """Latest GitHub release tag for 'owner/repo', or None. The JSON is pretty-printed, so parse it — do not grep."""
+    url = f'https://api.github.com/repos/{repo}/releases/latest'
+    code, out = sh(['curl', '-s', '--max-time', '12', '-H', 'Accept: application/vnd.github+json', url], timeout=20)
+    if code != 0 or not out.strip():
+        return None
+    try:
+        tag = json.loads(out).get('tag_name')
+    except ValueError:
+        return None
+    return tag.strip() if isinstance(tag, str) and tag else None
+
+
+def _run_where(where, cmd, timeout=30):
+    if where.startswith('lxc:'):
+        return guest(int(where.split(':', 1)[1]), cmd, timeout=timeout)
+    if where == 'unraid':
+        return unraid(cmd, timeout=timeout)
+    if where == 'pi':
+        return pi(cmd, timeout=timeout)
+    return 1, ''
+
+
+def check_app(app):
+    """One app-layer item. Reads the installed version with a safe probe, compares it to GitHub's latest tag."""
+    code, out = _run_where(app['where'], app['cmd'])
+    installed = None
+    if code == 0:
+        match = re.search(app['pattern'], out.strip())
+        if match:
+            installed = match.group(1).strip()
+    latest = github_latest(app['repo'])
+    state = version_state(installed, latest)
+    if installed is None:
+        state, detail = 'unknown', 'Version check failed'
+    elif latest is None:
+        state, detail = 'unknown', f'{installed} · newest version unknown'
+    elif state == 'outdated':
+        detail = f'{installed} → {latest}'
+    else:
+        detail = installed
+    return dict(id=app['id'], name=app['name'], kind='App', state=state, detail=detail, pending=None)
+
+
+def check_proxmox_host():
+    """(state, detail) for the hypervisor itself: its PVE version and any apt upgrade waiting.
+    Uses the package index apt-daily already keeps; it does not run `apt-get update` on the host."""
+    code, out = sh(['pveversion'], timeout=20)
+    pve = 'unknown'
+    if code == 0:
+        match = re.search(r'pve-manager/([0-9.]+)', out)
+        if match:
+            pve = match.group(1)
+    code2, up = sh(['apt', 'list', '--upgradable'], timeout=60)
+    pkgs = [line.split('/', 1)[0].strip() for line in (up or '').splitlines() if 'upgradable' in line] if code2 == 0 else []
+    if code2 != 0:
+        return ('current', f'PVE {pve} · apt check failed') if pve != 'unknown' else ('unknown', 'Check failed')
+    if pkgs:
+        names = ', '.join(pkgs[:3]) + ('…' if len(pkgs) > 3 else '')
+        return 'outdated', f'PVE {pve} · {len(pkgs)} update{"s" if len(pkgs) != 1 else ""}: {names}'
+    return 'current', f'PVE {pve} · up to date'
+
+
+def check_versions(run):
+    """Detection-only items for the Proxmox host and the app layer. Never `pending` (see APP_CHECKS)."""
+    items = []
+    state, detail = check_proxmox_host()
+    items.append(dict(id='host:proxmox', name='Proxmox host', kind='Host', state=state, detail=detail, pending=None))
+    run.log(f'host:proxmox: {detail}')
+    for app in APP_CHECKS:
+        try:
+            item = check_app(app)
+        except Exception as exc:  # a broken probe must not sink the whole check
+            item = dict(id=app['id'], name=app['name'], kind='App', state='unknown',
+                        detail=f'Check failed: {exc}'[:200], pending=None)
+        items.append(item)
+        run.log(f'{item["id"]}: {item["detail"]}')
+    return items
+
+
 def run_check(run):
     items = inventory()
     run.state['items'] = items
@@ -485,7 +607,12 @@ def run_check(run):
             run.log(f'{item["id"]}: {item["detail"]}')
             run.save()
     check_docker(items)
+    # Detection-only app/host versions last; they never become `pending`, so run_update skips them.
+    for item in check_versions(run):
+        run.state['items'].append(item)
+        run.save()
     run.state['checked_at'] = int(time.time())
+    run.save()
 
 
 # ---------- gates ----------

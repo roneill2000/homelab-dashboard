@@ -6,7 +6,10 @@ const now=Math.floor(Date.now()/1000);
 const items=[{id:'docker:Jellyfin',name:'Jellyfin',kind:'Docker',state:'pending',detail:'New image available'},
  {id:'lxc:103',vmid:103,name:'kasm',kind:'LXC',state:'pending',detail:'12 packages'},
  {id:'lxc:113',vmid:113,name:'memos',kind:'LXC',state:'current',detail:'Up to date'},
- {id:'docker:zurg',name:'zurg',kind:'Docker',state:'skipped',detail:'No Unraid template; update it by hand'}];
+ {id:'docker:zurg',name:'zurg',kind:'Docker',state:'skipped',detail:'No Unraid template; update it by hand'},
+ {id:'app:memos',name:'Memos',kind:'App',state:'outdated',detail:'26.11.0 → 26.11.3'},
+ {id:'host:proxmox',name:'Proxmox host',kind:'Host',state:'outdated',detail:'PVE 9.3.1 · 1 update: orb'},
+ {id:'app:audiobookshelf',name:'Audiobookshelf',kind:'App',state:'current',detail:'2.38.0'}];
 let fixture={job:{kind:'check',status:'complete',started_at:now-60,finished_at:now-30},checked_at:now-30,items};
 const posts=[];
 try{for(const width of [360,448,1920]){
@@ -23,6 +26,10 @@ try{for(const width of [360,448,1920]){
  await expect(p.getByRole('button',{name:'Update 2'})).toBeEnabled();
  expect(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await p.screenshot({path:`.preview/updates-${width}.png`,fullPage:true});
+ // Detection-only app/host drift: its own collapsed group, correct row subtitles, and it must not inflate the Update N button.
+ await expect(panel).toContainText('App & OS versions');
+ const appGrp=p.locator('.update-group').filter({hasText:'App & OS versions'});await appGrp.locator('summary').click();
+ await expect(appGrp).toContainText('Memos');await expect(appGrp).toContainText('App version');await expect(appGrp).toContainText('Proxmox host');
  await p.getByRole('button',{name:'Update 2'}).click();await expect(p.getByRole('dialog')).toContainText('Jellyfin, kasm');
  await p.getByRole('button',{name:'Update 2 guests'}).click();await p.waitForTimeout(300);
  fixture={...fixture,checked_at:now-7200};await p.getByRole('button',{name:'Check for updates'}).click();await p.waitForTimeout(1500);

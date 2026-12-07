@@ -512,5 +512,108 @@ class WeeklyTests(unittest.TestCase):
             run_update.assert_not_called()
 
 
+class VersionCheckTests(unittest.TestCase):
+    """Detection-only app/host version checks: they surface drift and are never queued by run_update."""
+
+    def test_parse_and_compare(self):
+        self.assertEqual(u.parse_version('v2.38.0'), (2, 38, 0))
+        self.assertIsNone(u.parse_version('abc'))
+        self.assertEqual(u.version_state('2.5.8', '2.5.13'), 'outdated')
+        self.assertEqual(u.version_state('12.4.0', 'v12.4'), 'current')        # zero-padded: 12.4.0 == 12.4
+        self.assertEqual(u.version_state('2.39.0', 'v2.38.0'), 'current')      # ahead of latest is still current
+        self.assertEqual(u.version_state(None, 'v1'), 'unknown')
+        self.assertEqual(u.version_state('1.0', None), 'unknown')
+
+    def test_github_latest_parses_pretty_printed_json(self):
+        # The API returns indented JSON ("tag_name": "…" with a space); a no-space grep would miss it.
+        with patch.object(u, 'sh', return_value=(0, '{\n  "tag_name": "26.11.3",\n  "prerelease": false\n}')):
+            self.assertEqual(u.github_latest('usememos/memos'), '26.11.3')
+        with patch.object(u, 'sh', return_value=(0, '{"message":"Not Found"}')):
+            self.assertIsNone(u.github_latest('x/y'))
+        with patch.object(u, 'sh', return_value=(124, 'timed out')):
+            self.assertIsNone(u.github_latest('x/y'))
+
+    def test_run_where_dispatch(self):
+        with patch.object(u, 'guest', return_value=(0, 'x')) as g, patch.object(u, 'unraid', return_value=(0, 'y')) as un, \
+             patch.object(u, 'pi', return_value=(0, 'z')) as p:
+            self.assertEqual(u._run_where('lxc:113', 'cmd'), (0, 'x'))
+            g.assert_called_once_with(113, 'cmd', timeout=30)
+            self.assertEqual(u._run_where('unraid', 'cmd'), (0, 'y'))
+            self.assertEqual(u._run_where('pi', 'cmd'), (0, 'z'))
+            self.assertEqual(u._run_where('bogus', 'cmd'), (1, ''))
+
+    def test_check_app_states(self):
+        memos = next(a for a in u.APP_CHECKS if a['id'] == 'app:memos')
+        with patch.object(u, '_run_where', return_value=(0, '26.11.3\n')), patch.object(u, 'github_latest', return_value='26.11.3'):
+            item = u.check_app(memos)
+        self.assertEqual((item['kind'], item['state'], item['detail'], item['pending']), ('App', 'current', '26.11.3', None))
+        with patch.object(u, '_run_where', return_value=(0, '2.5.8')), patch.object(u, 'github_latest', return_value='2.5.13'):
+            item = u.check_app(memos)
+        self.assertEqual((item['state'], item['detail']), ('outdated', '2.5.8 → 2.5.13'))
+        with patch.object(u, '_run_where', return_value=(1, 'boom')), patch.object(u, 'github_latest', return_value='26.11.3'):
+            item = u.check_app(memos)
+        self.assertEqual((item['state'], item['detail']), ('unknown', 'Version check failed'))
+        with patch.object(u, '_run_where', return_value=(0, '26.11.3')), patch.object(u, 'github_latest', return_value=None):
+            item = u.check_app(memos)
+        self.assertEqual((item['state'], item['detail']), ('unknown', '26.11.3 · newest version unknown'))
+
+    def test_open_webui_reads_the_image_tag(self):
+        owu = next(a for a in u.APP_CHECKS if a['id'] == 'app:open-webui')
+        with patch.object(u, '_run_where', return_value=(0, 'ghcr.io/open-webui/open-webui:v0.13.5\n')), \
+             patch.object(u, 'github_latest', return_value='v0.13.5'):
+            item = u.check_app(owu)
+        self.assertEqual((item['state'], item['detail']), ('current', 'v0.13.5'))
+
+    def test_check_proxmox_host(self):
+        def fake(args, timeout=120, check=False):
+            if args[:1] == ['pveversion']:
+                return 0, 'pve-manager/9.3.1/4cbab754a7da645d (running kernel: 7.0.14-31-pve)'
+            return 0, 'Listing...\norb/stable 1.7.1-1~bookworm amd64 [upgradable from: 1.7.0-1]\n'
+        with patch.object(u, 'sh', side_effect=fake):
+            state, detail = u.check_proxmox_host()
+        self.assertEqual(state, 'outdated')
+        self.assertIn('orb', detail)
+        self.assertIn('PVE 9.3.1', detail)
+
+        def clean(args, timeout=120, check=False):
+            if args[:1] == ['pveversion']:
+                return 0, 'pve-manager/9.3.1/x (running kernel: y)'
+            return 0, 'Listing...\n'
+        with patch.object(u, 'sh', side_effect=clean):
+            self.assertEqual(u.check_proxmox_host(), ('current', 'PVE 9.3.1 · up to date'))
+
+    def test_check_versions_swallows_a_broken_probe_and_is_never_pending(self):
+        run = SimpleNamespace(save=lambda: None, log=lambda t: None)
+        with patch.object(u, 'check_proxmox_host', return_value=('current', 'PVE 9.3.1 · up to date')), \
+             patch.object(u, 'check_app', side_effect=RuntimeError('probe exploded')):
+            items = u.check_versions(run)
+        self.assertEqual(items[0]['id'], 'host:proxmox')
+        self.assertEqual(len(items), 1 + len(u.APP_CHECKS))
+        for it in items[1:]:
+            self.assertEqual(it['state'], 'unknown')
+            self.assertIsNone(it['pending'])
+
+    def test_run_check_appends_versions_and_run_update_never_queues_them(self):
+        run = SimpleNamespace(state={'items': []}, save=lambda: None, log=lambda t: None)
+        versions = [dict(id='host:proxmox', name='Proxmox host', kind='Host', state='outdated', detail='PVE 9.3.1 · 1 update: orb', pending=None),
+                    dict(id='app:memos', name='Memos', kind='App', state='outdated', detail='26.11.0 → 26.11.3', pending=None)]
+        with patch.object(u, 'inventory', return_value=[]), patch.object(u, 'check_docker'), \
+             patch.object(u, 'check_versions', return_value=versions):
+            u.run_check(run)
+        self.assertEqual([i['id'] for i in run.state['items']], ['host:proxmox', 'app:memos'])
+        with patch.object(u, 'busy_reasons', return_value=[]), patch.object(u, 'run_check'), \
+             patch.object(u, 'update_lxc') as ul, patch.object(u, 'update_docker') as ud, patch.object(u, 'update_pi') as up:
+            u.run_update(run)
+        ul.assert_not_called(); ud.assert_not_called(); up.assert_not_called()   # detection-only: nothing queued
+
+    def test_update_summary_lists_outdated(self):
+        state = {'items': [dict(name='Memos', kind='App', state='outdated', detail='26.11.0 → 26.11.3'),
+                           dict(name='kasm', kind='LXC', state='pending', detail='2 packages'),
+                           dict(name='x', kind='Docker', state='current', detail='1.0')]}
+        s = u.update_summary(state)
+        self.assertEqual(s['outdated'], [dict(name='Memos', kind='App', detail='26.11.0 → 26.11.3')])
+        self.assertEqual(len(s['pending']), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
