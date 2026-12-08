@@ -1187,3 +1187,23 @@ body :is(.ov-hero .summary-grid,.summary-grid)>.summary-stat strong.text-value{o
  .sr-stats__label{grid-column:1/-1}
  .sr-stats__row strong{font-size:19px}
 }
+
+/* Search Router card, round 2 (SPEC 2026-12-08): actions, test search, recent queries. */
+.sr-test{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 14px}
+.sr-test__field{display:flex;align-items:center;gap:8px;flex:1 1 180px;min-width:0;padding:9px 12px;border-radius:999px;border:1px solid var(--md-sys-color-outline-variant);color:var(--md-sys-color-on-surface-variant)}
+.sr-test__field input{flex:1;min-width:0;border:0;background:none;font:inherit;font-size:14px;color:var(--md-sys-color-on-surface);outline:none}
+.sr-test__error{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--md-sys-color-error);margin:0 0 12px}
+.sr-test__result{margin:0 0 14px;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--md-sys-color-on-surface) 4%,transparent)}
+.sr-badges{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.sr-chip{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:14px;background:color-mix(in srgb,var(--md-sys-color-on-surface) 7%,transparent);color:var(--md-sys-color-on-surface-variant)}
+.sr-chip.is-hit{background:color-mix(in srgb,var(--md-sys-color-primary) 12%,transparent);color:var(--md-sys-color-primary)}
+.sr-chip.is-miss{background:color-mix(in srgb,var(--md-custom-amber) 12%,transparent);color:var(--md-custom-amber)}
+.sr-test__result ul{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.sr-test__result li{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sr-test__result a{color:var(--md-sys-color-primary);text-decoration:none}
+.sr-test__result a:hover{text-decoration:underline}
+.sr-breaker .m3-btn{margin-left:auto;flex-shrink:0}
+.sr-recent{margin-top:4px}
+.sr-recent__list{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:8px}
+.sr-recent__list li{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;color:var(--md-sys-color-on-surface-variant)}
+.sr-recent__q{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--md-sys-color-on-surface)}
