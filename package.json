@@ -5,6 +5,7 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "node checks/run-checks.mjs",
+    "check:fast": "node checks/run-checks.mjs --fast",
     "check:all": "node checks/run-checks.mjs --all",
     "test": "python3 -m unittest discover -s tests -t . -p 'test_*.py' && python3 -m unittest discover -s syslog -p 'test_*.py'",
     "deploy": "python3 scripts/deploy.py",

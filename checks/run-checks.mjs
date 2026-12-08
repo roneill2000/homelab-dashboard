@@ -1,10 +1,13 @@
 // Runs every Playwright check against a local preview and prints one summary line per script.
 // Usage: npm run check            the GATE scripts (must always pass); starts preview.py on 127.0.0.1:8799
+//        npm run check:fast       core 8-script smoke/layout/a11y gate (~35 s)
 //        npm run check:all        every script, including ones that fail on stale live data
 //        node run-checks.mjs ui-smoke responsive-check   only these scripts
+//        CHECK_JOBS=2 npm run check                      override parallel worker count (default min(3, cpus))
 // Exit code 0 only when every script exited 0 with no FAIL line and no timeout.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 
 const URL = process.env.DASHBOARD_URL || 'http://127.0.0.1:8799/';
 const LOCK_FILE = '/tmp/homelab-dashboard-check.lock';
@@ -20,11 +23,18 @@ const SKIP = new Set(['memos-check', 'nightly-live-check']);  // need live servi
 const GATE = ['biometric-gate-check', 'accessibility-check', 'ai-controls-check', 'ask-history-check', 'activity-check', 'android-bridge-check', 'cache-forecast-check', 'content-check', 'fonts-check', 'menu-check', 'nightly-check', 'nightly-fine-check', 'redteam-ui-check',
   'overlay-check', 'qwen-check', 'request-rate-check', 'gpu-hardware-check', 'engine-monitor-check', 'icons-check', 'nav-bounce-check', 'featured-contrast-check', 'timeline-cls-check', 'services-pin-focus-check', 'service-state-check', 'focus-drops-check', 'colour-dialog-check', 'ai-asleep-check', 'vram-hint-check', 'panel-failure-check', 'stale-metric-check', 'responsive-check', 'ui-audit-check', 'ui-smoke', 'updates-check', 'updates-error-check', 'ai-poll-check', 'idle-poll-check', 'quick-actions-check', 'confirm-rule-check', 'moment-surfaces-check',
   'flash-smart-check'];
-const args = process.argv.slice(2), all = args.includes('--all');
-const wanted = args.filter(a => a !== '--all');
-if (!all && !wanted.length) wanted.push(...GATE);
+const FAST = ['ui-smoke', 'accessibility-check', 'responsive-check', 'ui-audit-check', 'content-check', 'service-state-check', 'menu-check'];
+// Longest scripts first so parallel workers don't sit idle waiting on a single slow tail script.
+const SLOW_FIRST = ['request-rate-check', 'overlay-check', 'ai-controls-check', 'ask-history-check', 'redteam-ui-check', 'gpu-hardware-check', 'flash-smart-check', 'panel-failure-check', 'featured-contrast-check', 'qwen-check'];
+const args = process.argv.slice(2), all = args.includes('--all'), fast = args.includes('--fast');
+const wanted = args.filter(a => a !== '--all' && a !== '--fast');
+if (!all && !wanted.length) wanted.push(...(fast ? FAST : GATE));
+const rank = n => { const i = SLOW_FIRST.indexOf(n); return i === -1 ? SLOW_FIRST.length : i; };
 const scripts = readdirSync('checks').filter(f => /^(ui-smoke|.*-check)\.mjs$/.test(f)).map(f => f.slice(0, -4))
-  .filter(n => !SKIP.has(n) && (!wanted.length || wanted.includes(n))).sort();
+  .filter(n => !SKIP.has(n) && (!wanted.length || wanted.includes(n)))
+  .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+const defaultJobs = Math.max(1, Math.min(3, availableParallelism ? availableParallelism() : 3));
+const JOBS = Math.max(1, Math.min(scripts.length || 1, Number(process.env.CHECK_JOBS) || defaultJobs));
 
 const run = (cmd, args, ms) => new Promise(resolve => {
   const p = spawn(cmd, args, { env: { ...process.env, DASHBOARD_URL: URL } });
@@ -80,8 +90,8 @@ const startedAt = Date.now();
 const total = scripts.length;
 const padN = String(total).length;
 const fmtIdx = i => `[${String(i).padStart(padN, '0')}/${total}]`;
-writeStatus({ started_at: startedAt, index: 0, total, current: 'build', ok: 0, bad: 0 });
-console.log(`START dashboard checks (${total} script${total === 1 ? '' : 's'}, pid ${process.pid})`);
+writeStatus({ started_at: startedAt, index: 0, total, current: 'build', ok: 0, bad: 0, jobs: JOBS });
+console.log(`START dashboard checks (${total} script${total === 1 ? '' : 's'}, ${JOBS} parallel worker${JOBS === 1 ? '' : 's'}, pid ${process.pid})`);
 
 // The committed index.html must be exactly what build.mjs produces from the committed sources: a bundle built from
 // uncommitted or machine-specific files once deployed colour tokens the source could not reproduce (27 Oct 2026).
@@ -110,34 +120,46 @@ const fmtBar = (done, tot, w = 16) => {
   return `[${'#'.repeat(n)}${'.'.repeat(Math.max(0, w - n))}]`;
 };
 mkdirSync('.preview', { recursive: true });
-let bad = 0, passedScripts = 0; const log = [];
-for (let idx = 0; idx < scripts.length; idx++) {
-  const name = scripts[idx];
-  const tag = fmtIdx(idx + 1);
-  const t0 = Date.now();
-  const elapsedS = (t0 - startedAt) / 1000;
-  const pct = Math.round((idx / total) * 100);
-  const etaS = idx > 0 ? Math.round((elapsedS / idx) * (total - idx)) : null;
-  writeStatus({ started_at: startedAt, index: idx + 1, total, pct, eta_s: etaS, current: name, ok: passedScripts, bad });
-  console.log(`${fmtBar(idx, total)} ${tag} ${String(pct).padStart(2)}%${etaS !== null ? ` · ~${fmtEta(etaS)} left` : ''} · ${name}`);
-  // Some checks read live telemetry through the preview and can flake (e.g. identical chart samples).
-  // A failed script is retried once; only a script that fails twice in a row counts as BAD.
-  let { code, out } = await run('node', [`checks/${name}.mjs`], 300000);
-  let retried = false;
-  const failed = () => code !== 0 || /^FAIL/m.test(out) || out.includes('TIMEOUT');
-  if (failed()) { retried = true; ({ code, out } = await run('node', [`checks/${name}.mjs`], 300000)); }
-  const pass = (out.match(/^PASS/gm) || []).length, fail = (out.match(/^FAIL.*$/gm) || []);
-  const ok = !failed();
-  if (ok) passedScripts++; else bad++;
-  const dur = Math.round((Date.now() - t0) / 1000);
-  console.log(`${ok ? 'OK  ' : 'BAD '} ${tag} ${name.padEnd(22)} pass=${pass} fail=${fail.length} exit=${code} (${dur}s)${out.includes('TIMEOUT') ? ' TIMEOUT' : ''}${retried ? (ok ? ' (passed on retry)' : ' (failed twice)') : ''}`);
-  for (const f of fail) console.log('       ' + f.slice(0, 300));
-  if (!ok && !fail.length) console.log('       ' + out.trim().split('\n').slice(-3).join(' | ').slice(0, 300));
-  log.push(`### ${name}\n${out}`);
-}
-writeFileSync('.preview/check-output.txt', log.join('\n\n'));
+let bad = 0, passedScripts = 0, doneCount = 0, nextIdx = 0;
+const log = new Array(scripts.length);
+const running = new Set();
+
+const worker = async () => {
+  while (true) {
+    const idx = nextIdx++;
+    if (idx >= scripts.length) return;
+    const name = scripts[idx];
+    const t0 = Date.now();
+    running.add(name);
+    writeStatus({ started_at: startedAt, index: doneCount, total, pct: Math.round((doneCount / total) * 100), current: [...running].join(', '), ok: passedScripts, bad, jobs: JOBS });
+    // Some checks read live telemetry through the preview and can flake (e.g. identical chart samples).
+    // A failed script is retried once; only a script that fails twice in a row counts as BAD.
+    let { code, out } = await run('node', [`checks/${name}.mjs`], 300000);
+    let retried = false;
+    const failed = () => code !== 0 || /^FAIL/m.test(out) || out.includes('TIMEOUT');
+    if (failed()) { retried = true; ({ code, out } = await run('node', [`checks/${name}.mjs`], 300000)); }
+    const pass = (out.match(/^PASS/gm) || []).length, fail = (out.match(/^FAIL.*$/gm) || []);
+    const ok = !failed();
+    running.delete(name);
+    doneCount++;
+    if (ok) passedScripts++; else bad++;
+    const dur = Math.round((Date.now() - t0) / 1000);
+    const elapsedS = (Date.now() - startedAt) / 1000;
+    const pct = Math.round((doneCount / total) * 100);
+    const etaS = doneCount < total ? Math.round((elapsedS / doneCount) * (total - doneCount)) : 0;
+    const tag = fmtIdx(doneCount);
+    writeStatus({ started_at: startedAt, index: doneCount, total, pct, eta_s: etaS, current: [...running].join(', ') || 'finishing', ok: passedScripts, bad, jobs: JOBS });
+    console.log(`${ok ? 'OK  ' : 'BAD '} ${fmtBar(doneCount, total)} ${tag} ${String(pct).padStart(3)}%${etaS > 0 ? ` · ~${fmtEta(etaS)} left` : ''} · ${name} (${dur}s, pass=${pass}${fail.length ? ` fail=${fail.length}` : ''}${retried ? (ok ? ', retried' : ', failed twice') : ''})`);
+    for (const f of fail) console.log('       ' + f.slice(0, 300));
+    if (!ok && !fail.length) console.log('       ' + out.trim().split('\n').slice(-3).join(' | ').slice(0, 300));
+    log[idx] = `### ${name}\n${out}`;
+  }
+};
+
+await Promise.all(Array.from({ length: JOBS }, () => worker()));
+writeFileSync('.preview/check-output.txt', log.filter(Boolean).join('\n\n'));
 if (preview) preview.kill();
 releaseLock();
 const totalS = Math.round((Date.now() - startedAt) / 1000);
-console.log(bad ? `\n${bad} script(s) not OK (${totalS}s). Full output: .preview/check-output.txt` : `\nALL CHECKS OK (${total} scripts, ${totalS}s)`);
+console.log(bad ? `\n${bad} script(s) not OK (${fmtEta(totalS)}). Full output: .preview/check-output.txt` : `\nALL CHECKS OK (${total} scripts, ${fmtEta(totalS)}, ${JOBS} workers)`);
 process.exit(bad ? 1 : 0);
