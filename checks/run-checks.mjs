@@ -4,12 +4,13 @@
 //        node run-checks.mjs ui-smoke responsive-check   only these scripts
 // Exit code 0 only when every script exited 0 with no FAIL line and no timeout.
 import { spawn } from 'node:child_process';
-import { readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 
 const URL = process.env.DASHBOARD_URL || 'http://127.0.0.1:8799/';
+const LOCK_FILE = '/tmp/homelab-dashboard-check.lock';
+const STATUS_FILE = '/tmp/homelab-dashboard-check.json';
 // Checks prefer Google Chrome; where it is not installed (e.g. the Proxmox host) they use Playwright's bundled
 // Chromium instead (npx playwright install chromium-headless-shell).
-import { existsSync } from 'node:fs';
 const CHROME = ['/opt/google/chrome/chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:/Program Files/Google/Chrome/Application/chrome.exe'].some(p => existsSync(p));
 if (!CHROME) process.env.PW_NO_CHROME = '1';
@@ -32,6 +33,56 @@ const run = (cmd, args, ms) => new Promise(resolve => {
   p.on('close', code => { clearTimeout(t); resolve({ code, out }); });
 });
 
+const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+let hasLock = false;
+const releaseLock = () => {
+  if (!hasLock) return;
+  hasLock = false;
+  try { unlinkSync(LOCK_FILE); } catch {}
+  try { unlinkSync(STATUS_FILE); } catch {}
+};
+const writeStatus = (st) => {
+  try { writeFileSync(STATUS_FILE, JSON.stringify({ pid: process.pid, ...st }) + '\n'); } catch {}
+};
+
+// Prevent two sessions from running Playwright/preview.py concurrently on the same host (thrashing CPU & port 8799).
+for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    const fd = openSync(LOCK_FILE, 'wx');
+    writeFileSync(fd, String(process.pid) + '\n');
+    closeSync(fd);
+    hasLock = true;
+    break;
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    const holder = Number((existsSync(LOCK_FILE) ? readFileSync(LOCK_FILE, 'utf8') : '').trim());
+    if (holder && holder !== process.pid && pidAlive(holder)) {
+      let detail = `pid ${holder}`;
+      try {
+        const st = JSON.parse(readFileSync(STATUS_FILE, 'utf8'));
+        const elapsed = Math.max(0, Math.round((Date.now() - (st.started_at || Date.now())) / 1000));
+        if (st.current) detail += `, [${st.index}/${st.total}] ${st.current}, elapsed ${elapsed}s`;
+      } catch {}
+      console.log(`BUSY another check run is active (${detail}) — wait for it to finish`);
+      process.exit(1);
+    }
+    try { unlinkSync(LOCK_FILE); } catch {}
+  }
+}
+
+let preview = null;
+const cleanup = (sig) => { if (preview) preview.kill(); releaseLock(); if (sig) process.exit(130); };
+process.on('exit', () => cleanup());
+process.on('SIGINT', () => cleanup('SIGINT'));
+process.on('SIGTERM', () => cleanup('SIGTERM'));
+
+const startedAt = Date.now();
+const total = scripts.length;
+const padN = String(total).length;
+const fmtIdx = i => `[${String(i).padStart(padN, '0')}/${total}]`;
+writeStatus({ started_at: startedAt, index: 0, total, current: 'build', ok: 0, bad: 0 });
+console.log(`START dashboard checks (${total} script${total === 1 ? '' : 's'}, pid ${process.pid})`);
+
 // The committed index.html must be exactly what build.mjs produces from the committed sources: a bundle built from
 // uncommitted or machine-specific files once deployed colour tokens the source could not reproduce (27 Oct 2026).
 {
@@ -43,7 +94,6 @@ const run = (cmd, args, ms) => new Promise(resolve => {
   console.log('OK   build                  index.html matches a fresh build');
 }
 
-let preview = null;
 if (!process.env.DASHBOARD_URL) {
   // Refuse to run if something already serves the preview port: the checks would test that server's build, not this one.
   let busy = false; try { await fetch(URL); busy = true; } catch {}
@@ -55,8 +105,13 @@ if (!process.env.DASHBOARD_URL) {
   }
 }
 mkdirSync('.preview', { recursive: true });
-let bad = 0; const log = [];
-for (const name of scripts) {
+let bad = 0, passedScripts = 0; const log = [];
+for (let idx = 0; idx < scripts.length; idx++) {
+  const name = scripts[idx];
+  const tag = fmtIdx(idx + 1);
+  const t0 = Date.now();
+  writeStatus({ started_at: startedAt, index: idx + 1, total, current: name, ok: passedScripts, bad });
+  console.log(`RUN  ${tag} ${name}`);
   // Some checks read live telemetry through the preview and can flake (e.g. identical chart samples).
   // A failed script is retried once; only a script that fails twice in a row counts as BAD.
   let { code, out } = await run('node', [`checks/${name}.mjs`], 300000);
@@ -65,13 +120,16 @@ for (const name of scripts) {
   if (failed()) { retried = true; ({ code, out } = await run('node', [`checks/${name}.mjs`], 300000)); }
   const pass = (out.match(/^PASS/gm) || []).length, fail = (out.match(/^FAIL.*$/gm) || []);
   const ok = !failed();
-  if (!ok) bad++;
-  console.log(`${ok ? 'OK  ' : 'BAD '} ${name.padEnd(22)} pass=${pass} fail=${fail.length} exit=${code}${out.includes('TIMEOUT') ? ' TIMEOUT' : ''}${retried ? (ok ? ' (passed on retry)' : ' (failed twice)') : ''}`);
+  if (ok) passedScripts++; else bad++;
+  const dur = Math.round((Date.now() - t0) / 1000);
+  console.log(`${ok ? 'OK  ' : 'BAD '} ${tag} ${name.padEnd(22)} pass=${pass} fail=${fail.length} exit=${code} (${dur}s)${out.includes('TIMEOUT') ? ' TIMEOUT' : ''}${retried ? (ok ? ' (passed on retry)' : ' (failed twice)') : ''}`);
   for (const f of fail) console.log('       ' + f.slice(0, 300));
   if (!ok && !fail.length) console.log('       ' + out.trim().split('\n').slice(-3).join(' | ').slice(0, 300));
   log.push(`### ${name}\n${out}`);
 }
 writeFileSync('.preview/check-output.txt', log.join('\n\n'));
 if (preview) preview.kill();
-console.log(bad ? `\n${bad} script(s) not OK. Full output: .preview/check-output.txt` : '\nALL CHECKS OK');
+releaseLock();
+const totalS = Math.round((Date.now() - startedAt) / 1000);
+console.log(bad ? `\n${bad} script(s) not OK (${totalS}s). Full output: .preview/check-output.txt` : `\nALL CHECKS OK (${total} scripts, ${totalS}s)`);
 process.exit(bad ? 1 : 0);
