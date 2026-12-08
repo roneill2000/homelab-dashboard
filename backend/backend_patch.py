@@ -1002,6 +1002,13 @@ def _dashboard_search_router_sanitize(data):
                              'tier': str(item.get('tier', ''))[:24],
                              'results': results if isinstance(results, int) and not isinstance(results, bool) else 0})
     out['recent'] = logs
+    capped = data.get('capped')
+    marks = []
+    if isinstance(capped, list):
+        for item in capped[:8]:
+            if isinstance(item, dict):
+                marks.append({'provider': str(item.get('provider', ''))[:32], 'reason': str(item.get('reason', ''))[:120]})
+    out['capped'] = marks
     return out
 
 def _dashboard_search_router():
@@ -1077,6 +1084,13 @@ SEARCH_ROUTER_STATS_BLOCK = """    out['tripped_breakers'] = tripped
                              'tier': str(item.get('tier', ''))[:24],
                              'results': results if isinstance(results, int) and not isinstance(results, bool) else 0})
     out['recent'] = logs
+    capped = data.get('capped')
+    marks = []
+    if isinstance(capped, list):
+        for item in capped[:8]:
+            if isinstance(item, dict):
+                marks.append({'provider': str(item.get('provider', ''))[:32], 'reason': str(item.get('reason', ''))[:120]})
+    out['capped'] = marks
 """
 
 
@@ -1092,6 +1106,34 @@ def patch_search_router_stats(source):
         raise ValueError('search_router sanitize not found; stats patch not applied')
     if "out['cache_entries']" not in source:
         source = source.replace(SEARCH_ROUTER_STATS_ANCHOR, SEARCH_ROUTER_STATS_BLOCK, 1)
+    source += '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
+def patch_search_router_capped(source):
+    """SPEC 2026-12-08 round 3: the router records cap hits durably (a 402 stays visible after a
+    breaker reset clears the breakers table) and exposes them as this month's `capped` list. The
+    provider meters only count successful router calls, so a cap hit is the honest signal. This
+    whitelists `capped` into telemetry.search_router. Applied after patch_search_router_stats.
+    Idempotent."""
+    marker = '# HOMELAB_SEARCH_ROUTER_CAPPED_V1'
+    if marker in source:
+        return source
+    if "out['capped']" not in source:
+        anchor = "    out['recent'] = logs\n    return out\n"
+        if source.count(anchor) != 1:
+            raise ValueError('search_router sanitize anchor not found; capped patch not applied')
+        source = source.replace(anchor, anchor.replace(
+            '    return out\n',
+            "    capped = data.get('capped')\n"
+            "    marks = []\n"
+            "    if isinstance(capped, list):\n"
+            "        for item in capped[:8]:\n"
+            "            if isinstance(item, dict):\n"
+            "                marks.append({'provider': str(item.get('provider', ''))[:32], 'reason': str(item.get('reason', ''))[:120]})\n"
+            "    out['capped'] = marks\n"
+            '    return out\n', 1))
     source += '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source

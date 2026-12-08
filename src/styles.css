@@ -1207,3 +1207,5 @@ body :is(.ov-hero .summary-grid,.summary-grid)>.summary-stat strong.text-value{o
 .sr-recent__list{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:8px}
 .sr-recent__list li{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;color:var(--md-sys-color-on-surface-variant)}
 .sr-recent__q{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--md-sys-color-on-surface)}
+.sr-chip.is-capped{background:color-mix(in srgb,var(--md-sys-color-error) 10%,transparent);color:var(--md-sys-color-error)}
+.sr-chip.is-capped svg{flex-shrink:0}

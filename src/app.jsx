@@ -289,6 +289,7 @@ function srReset(until){const t=Date.parse(until||'');if(!Number.isFinite(t))ret
 function SearchRouterCard({sr,notify}){
  const [busy,setBusy]=useState(''),[test,setTest]=useState({q:'',loading:false,result:null,error:''});
  const fresh=sourceFresh(sr||{}),month=fresh?sr.month||{}:{},providers=fresh?sr.providers_configured||[]:[],breakers=fresh?sr.tripped_breakers||[]:[],recent=fresh?sr.recent||[]:[];
+ const capped={};(fresh?sr.capped||[]:[]).forEach(c=>{if(c&&c.provider)capped[c.provider]=c});
  const stats=p=>{const hit=p._cache_hit||0,miss=p._cache_miss||0,total=hit+miss;
   return{rate:total?Math.round(hit/total*100):null,hit,miss,tier0:p.tier0||0,metered:SR_METERED.reduce((n,k)=>n+(p[k]||0),0)}};
  const rows=[['Today',stats(fresh?sr.today||{}:{})],['Month',stats(month)]];
@@ -306,9 +307,10 @@ function SearchRouterCard({sr,notify}){
     <div><small>Cache hit rate</small><strong>{s.rate===null?'—':`${s.rate}%`}</strong><em>{num(s.hit)} hit · {num(s.miss)} miss</em></div>
     <div><small>Free Tier-0</small><strong>{num(s.tier0)}</strong><em>searches</em></div>
     <div><small>Metered API</small><strong>{num(s.metered)}</strong><em>calls this period</em></div></div>)}</div>
-   {providers.length>0&&<div className="sr-providers" aria-label="Provider monthly usage">{providers.map(p=>{const used=month[p]||0;return <div className="sr-provider" key={p}>
-    {SR_BUDGETS[p]?<Meter value={used/SR_BUDGETS[p]*100} label={p} detail={`${num(used)} / ${num(SR_BUDGETS[p])} this month`} color={used>=SR_BUDGETS[p]?'var(--md-sys-color-error)':used>=SR_BUDGETS[p]*0.8?'var(--md-custom-amber)':undefined}/>
-     :<div className="sr-provider__plain"><span>{p}</span><span className="mono">{num(used)} this month · no fixed cap</span></div>}
+   {providers.length>0&&<div className="sr-providers" aria-label="Provider monthly usage">{providers.map(p=>{const used=month[p]||0,hit=capped[p];return <div className="sr-provider" key={p}>
+    {hit?<div className="sr-provider__plain"><span>{p}</span><span className="sr-chip is-capped"><Icon name="bolt" size={14}/>cap hit{hit.reason?` · ${hit.reason}`:''}{used>0?` · ${num(used)} this month`:''}</span></div>
+     :SR_BUDGETS[p]?<Meter value={used/SR_BUDGETS[p]*100} label={p} detail={`${num(used)} / ${num(SR_BUDGETS[p])} this month`} color={used>=SR_BUDGETS[p]?'var(--md-sys-color-error)':used>=SR_BUDGETS[p]*0.8?'var(--md-custom-amber)':undefined}/>
+      :<div className="sr-provider__plain"><span>{p}</span><span className="mono">{num(used)} this month · no fixed cap</span></div>}
    </div>})}</div>}
    <form className="sr-test" onSubmit={runTest}><label className="sr-test__field"><Icon name="search" size={16}/><input aria-label="Test search query" placeholder="Test a search…" maxLength={200} value={test.q} onChange={ev=>setTest(t=>({...t,q:ev.target.value}))}/></label>
     <button className="m3-btn m3-btn--filled m3-state" type="submit" disabled={test.loading||!test.q.trim()}>{test.loading?'Searching…':'Test'}</button>
@@ -321,7 +323,7 @@ function SearchRouterCard({sr,notify}){
    {breakers.length>0?breakers.map((b,i)=><div className="sr-breaker" role="status" key={`${b.provider}-${i}`}><Icon name="bolt" size={18}/>
     <div><strong>{b.provider||'Provider'} breaker tripped</strong><p>{b.reason}{srReset(b.until)?` · ${srReset(b.until)}`:''}</p></div>
     <button className="m3-btn m3-btn--text m3-state" type="button" disabled={busy==='reset'} onClick={()=>act('reset','/api/action/search-breaker-reset',{provider:b.provider},()=>`${b.provider||'Provider'} breaker reset.`)}>{busy==='reset'?'Resetting…':'Reset'}</button></div>)
-    :<p className="sr-note"><i className="tiny-dot"/>All providers ready</p>}
+    :Object.keys(capped).length===0&&<p className="sr-note"><i className="tiny-dot"/>All providers ready</p>}
    {recent.length>0&&<details className="m3-disclosure sr-recent"><summary><Icon name="history" size={18}/><span>Recent queries</span><span className="count">{recent.length}</span><Icon name="down" size={18} className="m3-disclosure__chevron"/></summary>
     <ul className="sr-recent__list">{recent.map((r,i)=><li key={i}><time className="mono">{new Date(r.ts*1000).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time>
      <span className="sr-recent__q">{r.query}</span><span className={'sr-chip '+(r.cache==='hit'?'is-hit':'is-miss')}>{r.cache==='hit'?'hit':'miss'}</span>

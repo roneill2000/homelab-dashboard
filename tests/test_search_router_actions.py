@@ -7,7 +7,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from backend_patch import patch_search_router, patch_search_router_stats, patch_search_router_actions
+from backend_patch import (patch_search_router, patch_search_router_stats, patch_search_router_actions,
+                           patch_search_router_capped)
 
 ROUTER_FIXTURE = '''
 import time, threading, json
@@ -73,6 +74,7 @@ STATS = {
     'tripped_breakers': [],
     'providers_configured': ['exa'],
     'cache_entries': 9,
+    'capped': [{'provider': 'brave', 'reason': 'HTTP 402 (credit exhausted)'}],
     'recent': [
         {'ts': 1796766049.2, 'query': 'proxmox lxc backup', 'cache': 'hit', 'tier': 'cache', 'results': 8},
         {'ts': 1796766000.0, 'query': 'q', 'cache': 'miss', 'tier': 'api:exa', 'results': 10},
@@ -138,6 +140,27 @@ class SearchRouterStatsTests(unittest.TestCase):
     def test_missing_sanitize_raises(self):
         with self.assertRaises(ValueError):
             patch_search_router_stats(ROUTER_FIXTURE)
+
+    def test_capped_patch_is_idempotent_and_whitelists(self):
+        source = patch_search_router_capped(patch_search_router_stats(patch_search_router(ROUTER_FIXTURE)))
+        self.assertEqual(source.count("out['capped']"), 1)
+        self.assertIn('# HOMELAB_SEARCH_ROUTER_CAPPED_V1', source)
+        self.assertEqual(patch_search_router_capped(source), source)
+        ns = self.context(source)
+        with patch('urllib.request.urlopen', return_value=_FakeResponse(json.dumps(STATS))):
+            ns['_dashboard_search_router']()
+        sr = ns['TELEMETRY']['search_router']
+        self.assertEqual(sr['capped'], [{'provider': 'brave', 'reason': 'HTTP 402 (credit exhausted)'}])
+        # Junk in the capped list is dropped, never crashes.
+        dirty = dict(STATS, capped=['brave', {'provider': 'x' * 90, 'reason': 5}, 7])
+        with patch('urllib.request.urlopen', return_value=_FakeResponse(json.dumps(dirty))):
+            ns['_dashboard_search_router']()
+        sr = ns['TELEMETRY']['search_router']
+        self.assertEqual(sr['capped'], [{'provider': 'x' * 32, 'reason': '5'}])
+
+    def test_capped_patch_needs_the_sanitize_anchor(self):
+        with self.assertRaises(ValueError):
+            patch_search_router_capped(ROUTER_FIXTURE)
 
 
 class SearchRouterActionTests(unittest.TestCase):
