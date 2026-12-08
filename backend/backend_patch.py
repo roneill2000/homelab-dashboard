@@ -966,6 +966,87 @@ def patch_opi_services(source):
     return source
 
 
+SEARCH_ROUTER_HELPER = '''
+def _dashboard_search_router_sanitize(data):
+    out = {'online': True}
+    secret = ('key', 'token', 'secret', 'password', 'api')
+    for period in ('today', 'month'):
+        src = data.get(period)
+        counters = {}
+        if isinstance(src, dict):
+            for key, value in src.items():
+                if isinstance(key, str) and isinstance(value, (int, float)) and not isinstance(value, bool) \
+                        and not any(word in key.lower() for word in secret):
+                    counters[key[:32]] = value
+        out[period] = counters
+    providers = data.get('providers_configured')
+    out['providers_configured'] = [p[:32] for p in providers[:8] if isinstance(p, str)] if isinstance(providers, list) else []
+    breakers = data.get('tripped_breakers')
+    tripped = []
+    if isinstance(breakers, list):
+        for item in breakers[:8]:
+            if isinstance(item, dict):
+                tripped.append({'provider': str(item.get('provider', ''))[:32], 'until': str(item.get('until', ''))[:40], 'reason': str(item.get('reason', ''))[:120]})
+    out['tripped_breakers'] = tripped
+    return out
+
+def _dashboard_search_router():
+    payload = {'online': False}
+    try:
+        import json as _sr_json
+        import urllib.request as _sr_ur
+        request = _sr_ur.Request('http://192.168.0.13:8888/stats')
+        with _sr_ur.urlopen(request, timeout=2.0) as response:
+            raw = response.read().decode('utf-8', errors='replace')
+        data = _sr_json.loads(raw) if raw.strip() else None
+        if isinstance(data, dict):
+            payload = _dashboard_search_router_sanitize(data)
+    except Exception:
+        payload = {'online': False}
+    with STATE_LOCK:
+        TELEMETRY['search_router'] = _dashboard_observed('search_router', payload, payload.get('online') is True)
+'''
+
+
+def patch_search_router(source):
+    """SPEC 2026-12-08: poll the search-router's own /stats endpoint (LXC 102, http://192.168.0.13:8888/stats)
+    in the background collector and expose a whitelisted snapshot as TELEMETRY['search_router'] so the
+    Services view can render a SearchRouterCard. /stats itself is left untouched (plain JSON, no keys). An
+    unreachable endpoint or malformed JSON degrades to {'online': False} via _dashboard_observed without
+    affecting any other telemetry slice. Idempotent (marker + function presence)."""
+    marker = '# HOMELAB_SEARCH_ROUTER_V1'
+    if marker in source:
+        return source
+    tree = ast.parse(source)
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'update_all'), None)
+    if fn is None:
+        raise ValueError('update_all not found; search_router patch not applied')
+    lines = source.splitlines(keepends=True)
+    if 'def _dashboard_search_router(' not in source:
+        lines[fn.lineno - 1:fn.lineno - 1] = [SEARCH_ROUTER_HELPER + '\n']
+        source = ''.join(lines)
+        tree = ast.parse(source)
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'update_all')
+    added = False
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                and node.targets[0].id == 'futs' and isinstance(node.value, ast.List):
+            submitted = {e.args[0].id for e in node.value.elts
+                         if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute)
+                         and e.func.attr == 'submit' and e.args and isinstance(e.args[0], ast.Name)}
+            if '_dashboard_search_router' not in submitted:
+                node.value.elts.append(expression('pool.submit(_dashboard_search_router)'))
+                added = True
+    if added:
+        ast.fix_missing_locations(fn)
+        lines = source.splitlines(keepends=True)
+        lines[fn.lineno - 1:fn.end_lineno] = [ast.unparse(fn) + '\n']
+        source = ''.join(lines)
+    source += '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
 # Same mark as brand-icon.svg (dark-theme primary-container / on-primary-container). Keep the two in sync.
 # Dark-theme surface (generated, seed #1f4d45, Fidelity, spec 2025): manifest theme/background colour.
 BRAND_SURFACE = '#091613'

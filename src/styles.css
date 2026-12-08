@@ -1159,3 +1159,31 @@ body :is(.ov-hero .summary-grid,.summary-grid)>.summary-stat strong.text-value{o
 .ai-sess__older{margin-top:6px}
 .ai-sess__flag{display:flex;justify-content:flex-end;min-width:0}
 @media(max-width:599px){.ai-sess>summary{grid-template-columns:1fr auto auto;grid-template-areas:"time flag chev" "model model model" "facts facts facts"}.ai-sess__time{grid-area:time}.ai-sess__model{grid-area:model}.ai-sess__facts{grid-area:facts}.ai-sess__flag{grid-area:flag}.ai-sess__chevron{grid-area:chev}.ai-sess__items{padding:4px 12px 12px}.ai-sess__items li{gap:4px 10px}}
+
+/* Search Router card (SPEC 2026-12-08): stats snapshot from the LXC 102 router probe. */
+.sr-card{margin-bottom:20px}
+.sr-head{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.sr-links{display:flex;gap:14px;flex-wrap:wrap;justify-content:flex-end}
+.sr-links a{display:inline-flex;align-items:center;gap:3px;font-size:14px;font-weight:600;color:var(--md-sys-color-primary);text-decoration:none}
+.sr-links a:hover{text-decoration:underline}
+.sr-stats{display:grid;gap:12px;margin-bottom:16px}
+.sr-stats__row{display:grid;grid-template-columns:64px repeat(3,minmax(0,1fr));gap:10px;align-items:baseline;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--md-sys-color-on-surface) 4%,transparent)}
+.sr-stats__label{font-size:14px;font-weight:600;color:var(--md-sys-color-on-surface-variant)}
+.sr-stats__row small{display:block;font-size:14px;color:var(--md-sys-color-on-surface-variant);margin-bottom:3px}
+.sr-stats__row strong{font-family:var(--md-ref-typeface-brand);font-size:21px;font-weight:600;letter-spacing:-.6px;font-variant-numeric:tabular-nums}
+.sr-stats__row em{font-size:14px;font-style:normal;color:var(--md-sys-color-on-surface-variant);font-weight:500;margin-left:5px}
+.sr-providers{display:grid;gap:14px;margin-bottom:14px}
+.sr-provider__plain{display:flex;justify-content:space-between;align-items:baseline;gap:9px;font-size:14px;color:var(--md-sys-color-on-surface-variant)}
+.sr-breaker{display:flex;align-items:center;gap:10px;padding:10px 12px;margin-bottom:8px;border-radius:12px;border:1px solid color-mix(in srgb,var(--md-custom-amber) 25%,transparent);background:color-mix(in srgb,var(--md-custom-amber) 6%,transparent);color:var(--md-custom-amber)}
+.sr-breaker strong{font-size:14px}
+.sr-breaker p{font-size:14px;margin-top:2px}
+.sr-note{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--md-sys-color-on-surface-variant);margin:0}
+@media(max-width:540px){
+ .sr-card .panel-header{flex-wrap:wrap}
+ .sr-card .panel-title{flex:1 1 100%}
+ .sr-head{align-items:flex-start}
+ .sr-links{justify-content:flex-start}
+ .sr-stats__row{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ .sr-stats__label{grid-column:1/-1}
+ .sr-stats__row strong{font-size:19px}
+}
