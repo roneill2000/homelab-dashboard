@@ -6,7 +6,7 @@ import urllib.request
 
 HOSTS = (  # id, name, source url, kind
     ('proxmox', 'Proxmox', 'http://192.168.0.3:61209/', 'counters'),
-    ('unraid', 'Unraid', 'http://192.168.0.4:61208/api/4/network', 'glances'),
+    ('unraid', 'Unraid', 'http://192.168.0.4:61208/api/5/network', 'glances'),  # Glances 5 since 7 Dec 2026
     ('orangepi', 'Orange Pi', 'http://192.168.0.10:61209/', 'counters'),
 )
 _lock = threading.Lock()
@@ -23,11 +23,16 @@ def initialize(connect):
 def read(url, kind):
     with urllib.request.urlopen(url, timeout=3) as r:
         data = json.loads(r.read(65536))
-    if kind == 'glances':  # list of interfaces; Unraid's uplink is eth0
-        row = next((x for x in data if isinstance(x, dict) and x.get('interface_name') == 'eth0'), {})
-        speed = row.get('speed')
+    if kind == 'glances':  # Glances 4: bare list; Glances 5: {"data": [...]} with *_cumul counters
+        rows = data.get('data') if isinstance(data, dict) else data
+        # Unraid's uplink is eth0
+        row = next((x for x in rows if isinstance(x, dict) and x.get('interface_name') == 'eth0'), {})
+        rx = row.get('bytes_recv_gauge', row.get('bytes_recv_cumul'))
+        tx = row.get('bytes_sent_gauge', row.get('bytes_sent_cumul'))
         # Glances v4: bytes_sent/recv are per-refresh deltas; the *_gauge fields are the cumulative counters.
-        return dict(rx=row.get('bytes_recv_gauge'), tx=row.get('bytes_sent_gauge'), speed_mbps=int(speed / 1048576) if speed else None)
+        # Glances 5 has no per-interface link-speed field, so speed stays unknown there.
+        speed = row.get('speed')
+        return dict(rx=rx, tx=tx, speed_mbps=int(speed / 1048576) if isinstance(speed, (int, float)) and speed else None)
     return dict(rx=data.get('rx_bytes'), tx=data.get('tx_bytes'), speed_mbps=data.get('speed_mbps'))
 
 

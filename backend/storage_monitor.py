@@ -11,6 +11,7 @@ import os
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.request
 
 DB = os.environ.get('HOMELAB_METRICS_DB', '/var/lib/homelab-dashboard/metrics.sqlite3')
@@ -60,14 +61,48 @@ def rates(previous, current, seconds):
             latency = (dt[0] + dt[1]) / (dt[2] + dt[3])
     return delta[0] / seconds, delta[1] / seconds, latency
 
+# Glances 5 (Unraid upgraded 7 Dec 2026) wraps answers in {"data": [...]} and renames the
+# cumulative counters (*_cumul). Map them back to the v4 gauge names the consumers below
+# already use. (v5 read_time/write_time are unreliable zeros, and v4 never had them, so
+# latency stays as it was.)
+_V5_RENAME = {
+    'read_bytes_cumul': 'read_bytes_gauge',
+    'write_bytes_cumul': 'write_bytes_gauge',
+    'read_count_cumul': 'read_count_gauge',
+    'write_count_cumul': 'write_count_gauge',
+    'bytes_recv_cumul': 'bytes_recv_gauge',
+    'bytes_sent_cumul': 'bytes_sent_gauge',
+}
+
+
+def _glances_rows(payload):
+    """Normalise a Glances 4 (bare list) or Glances 5 ({"data": [...]}) answer to a list
+    of dicts with v4 field names."""
+    if isinstance(payload, dict) and isinstance(payload.get('data'), list):
+        payload = payload['data']
+    if not isinstance(payload, list):
+        return payload
+    return [{_V5_RENAME.get(k, k): v for k, v in row.items()} if isinstance(row, dict) else row
+            for row in payload]
+
+
+def _glances_get(host, endpoint):
+    try:
+        with urllib.request.urlopen('http://' + host + ':61208/api/4/' + endpoint, timeout=4) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError:
+        # Glances 5 (e.g. Unraid since 7 Dec 2026) serves the plugins under /api/5/.
+        with urllib.request.urlopen('http://' + host + ':61208/api/5/' + endpoint, timeout=4) as response:
+            data = json.load(response)
+    return _glances_rows(data)
+
+
 def fetch(host):
     out = {}
     for endpoint in ('diskio', 'fs'):
-        with urllib.request.urlopen('http://' + host + ':61208/api/4/' + endpoint, timeout=4) as response:
-            out[endpoint] = json.load(response)
+        out[endpoint] = _glances_get(host, endpoint)
     try:
-        with urllib.request.urlopen('http://' + host + ':61208/api/4/amps', timeout=4) as response:
-            out['amps'] = json.load(response)
+        out['amps'] = _glances_get(host, 'amps')
     except Exception:
         out['amps'] = []
     return out
