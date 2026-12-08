@@ -773,6 +773,12 @@ def _reasoning(n=58):   # varied like real thinking; ends on a normal line (a sh
     return '\n\n'.join(lines)
 
 
+def _opening(n=58):
+    """What a filler-looped block keeps: its reasoning up to the first short line that repeats (8 Dec: cutab.py)."""
+    text = _reasoning(n)
+    return text[:min(i for i in (text.find('\n\nGood.'), text.find('\n\nLet me check.')) if i >= 0)]
+
+
 FILLER = ['OK.', 'Here.', 'Let me write it.', 'Making the call.', "I'll make the tool call."]
 
 
@@ -801,7 +807,7 @@ class ThinkingTrimTest(unittest.TestCase):
             sent, n = g.trim_looped_thinking(json.dumps({'model': 'm', 'messages': _chat(_looped(), field)}).encode())
             msgs = json.loads(sent)['messages']
             self.assertEqual(n, 1)
-            self.assertEqual(msgs[2][field], _reasoning())               # real reasoning kept whole, filler gone
+            self.assertEqual(msgs[2][field], _opening())                 # the opening kept, the loop gone
             self.assertEqual(msgs[2]['tool_calls'], _chat('')[2]['tool_calls'])
             self.assertEqual([m for i, m in enumerate(msgs) if i != 2], [m for i, m in enumerate(_chat('')) if i != 2])
 
@@ -830,7 +836,7 @@ class ThinkingTrimTest(unittest.TestCase):
     def test_reasoning_sent_as_parts(self):
         parts = [{'type': 'text', 'text': _reasoning()}, {'type': 'text', 'text': '\n\n' + '\n\n'.join(FILLER * 48)}]
         sent, n = g.trim_looped_thinking(json.dumps({'messages': _chat(parts)}).encode())
-        self.assertEqual((n, json.loads(sent)['messages'][2]['reasoning_content']), (1, _reasoning()))
+        self.assertEqual((n, json.loads(sent)['messages'][2]['reasoning_content']), (1, _opening()))
 
     def test_trimming_is_stable_so_the_prompt_cache_survives(self):
         once = g.trim_looped_thinking(json.dumps({'messages': _chat(_looped())}).encode())[0]
@@ -871,7 +877,7 @@ class ThinkingTrimTest(unittest.TestCase):
                 c.request('POST', '/v1/chat/completions', headers={'Content-Type': 'application/json'},
                           body=json.dumps({'model': 'qwen3.8-27b', 'messages': _chat(_looped())}).encode())
                 self.assertEqual(c.getresponse().status, 200)
-                self.assertEqual(json.loads(FakePC.seen[-1][3])['messages'][2]['reasoning_content'], _reasoning())
+                self.assertEqual(json.loads(FakePC.seen[-1][3])['messages'][2]['reasoning_content'], _opening())
                 self.assertTrue(any('thinking trim' in str(a) for a in log.call_args_list))
         finally:
             for s in (broker, pc):

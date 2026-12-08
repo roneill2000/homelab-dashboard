@@ -881,16 +881,20 @@ def thinking_looped(text):
 
 
 def trim_thinking(text):
-    """text cut where it went bad: at the first run of filler lines (RUN_WINDOW non-empty lines, RUN_SHARE of them short
-    lines occurring 3+ times in the block), else at the line start before the first INLINE_WIN-char window that fails
-    (b)/(c). The text unchanged when neither is found."""
+    """text cut where it went bad: when it holds a run of filler lines (RUN_WINDOW non-empty lines, RUN_SHARE of them
+    short lines occurring 3+ times in the block), at the first such short repeated line; else at the line start before
+    the first INLINE_WIN-char window that fails (b)/(c). The text unchanged when neither is found."""
     raw = text.split('\n')
     _, counts = _filler_lines(text)
     idx = [i for i, l in enumerate(raw) if l.strip()]
     rep = [len(raw[i].strip()) <= FILLER_SHORT and counts[raw[i].strip()] >= 3 for i in idx]
     for k in range(0, max(len(idx) - RUN_WINDOW + 1, 0)):
         if rep[k] and sum(rep[k:k + RUN_WINDOW]) >= RUN_SHARE * RUN_WINDOW:
-            return '\n'.join(raw[:idx[k]]).rstrip()
+            # a dense run proves the loop; cut at its first short repeated line, which comes well before the run: these
+            # loops creep in ('Let me write it.' between real lines for thousands of chars). Replay of 86458 turns 96/98
+            # (cutab.py, new build): cut at the run 2/8 loops, cut here 0/8, thinking dropped 0/8 but 3/8 then skipped
+            # thinking altogether.
+            return '\n'.join(raw[:idx[rep.index(True)]]).rstrip()
     for at in range(0, max(len(text) - INLINE_WIN, 0) + 1, INLINE_STEP):
         if _inline_bad(text[at:at + INLINE_WIN]):
             return text[:text.rfind('\n', 0, at) + 1].rstrip() if at else ''
