@@ -82,7 +82,9 @@ PAGES = set()
 # Only these machines may use the broker (7 Nov 2026 audit: any phone/TV/IoT device on the main Wi-Fi could otherwise
 # drive the GPU with a plain script, which sends no Origin). Dashboard itself, Proxmox (alerts, benchmarks), Unraid
 # (Ask box / nightly), Open WebUI, Caddy, Hermes.
-CLIENTS = {'127.0.0.1', '192.168.0.2', '192.168.0.3', '192.168.0.4', '192.168.0.16', '192.168.0.20', '192.168.0.21'}
+# 192.168.0.20 is the Caddy VIP (floats between LXC 115 and the Orange Pi); .29 is LXC 115's
+# base IP since the 8 Dec 2026 Caddy HA move — keep both allowed.
+CLIENTS = {'127.0.0.1', '192.168.0.2', '192.168.0.3', '192.168.0.4', '192.168.0.16', '192.168.0.20', '192.168.0.21', '192.168.0.29'}
 
 
 def client_allowed(address):

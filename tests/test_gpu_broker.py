@@ -299,7 +299,7 @@ class EnsureTests(unittest.TestCase):
         self.assertEqual(self.run_ensure('basalt', {'basalt': True}, False, game=True), [])
 
     def test_only_known_clients_may_use_the_broker(self):
-        for ip in ('127.0.0.1', '192.168.0.16', '192.168.0.21', '192.168.0.20', '192.168.0.4', '::ffff:192.168.0.3'):
+        for ip in ('127.0.0.1', '192.168.0.16', '192.168.0.21', '192.168.0.20', '192.168.0.29', '192.168.0.4', '::ffff:192.168.0.3'):
             self.assertTrue(g.client_allowed(ip), ip)
         for ip in ('192.168.0.55', '192.168.0.12', '10.0.0.5', '', None):
             self.assertFalse(g.client_allowed(ip), ip)

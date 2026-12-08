@@ -897,6 +897,37 @@ class TestGamingPcProbe(unittest.TestCase):
             patch_gaming_pc_probe("def poll_network_and_matrix():\n    checks = {}\n    port_targets = {}\n    known = {1: ('x', 'y', None, False)}\n")
 
 
+class TestCaddyVipAndOpiServices(unittest.TestCase):
+    """Spec 8 Dec 2026: 192.168.0.20 became a VRRP floating VIP (CADDY_VIP between LXC 115 .29 and
+    the Orange Pi .10), so the hardcoded-False matrix row has to grow a real TCP probe; SmokePing
+    and the Lifeboat terminal on .10 get probes too."""
+
+    def test_vip_row_probed_and_primary_host_added(self):
+        from backend_patch import patch_network_map_rows, patch_caddy_vip
+        out = patch_caddy_vip(patch_network_map_rows(MAP_FIXTURE))
+        self.assertIn("'caddy_vip': ('192.168.0.20', 443)", out)
+        self.assertIn("'proxy115': ('192.168.0.29', 443)", out)
+        self.assertIn("('Caddy proxy VIP', 'VRRP Floating IP', 'https://proxy.lan', checks.get('caddy_vip', False))", out)
+        self.assertIn("('Caddy proxy (LXC 115)', 'Primary proxy', 'https://proxy.lan', checks.get('proxy115', False))", out)
+        self.assertNotIn("('Caddy proxy', 'LXC 115', 'https://proxy.lan', False)", out)
+        self.assertIn(", 20, 29,", out)  # .29 sits next to the VIP in the matrix loop
+        self.assertEqual(out, patch_caddy_vip(out))  # idempotent
+
+    def test_smokeping_and_lifeboat_probes(self):
+        from backend_patch import patch_opi_services
+        out = patch_opi_services(MAP_FIXTURE)
+        self.assertIn("'smokeping': ('192.168.0.10', 8080)", out)
+        self.assertIn("'lifeboat': ('192.168.0.10', 7681)", out)
+        self.assertEqual(out, patch_opi_services(out))  # idempotent
+
+    def test_missing_poll_function_raises(self):
+        from backend_patch import patch_caddy_vip, patch_opi_services
+        with self.assertRaises(ValueError):
+            patch_caddy_vip("checks = {}\n")
+        with self.assertRaises(ValueError):
+            patch_opi_services("checks = {}\n")
+
+
 # Spec 19 Nov 2026 item 5: "This is fine" on a nightly finding. This fixture is the same shape
 # tests/test_action_guard.py uses, plus the /api/storage route the deployed file already has, so
 # patch_nightly_fine is applied exactly as scripts/deploy.py applies it: after patch_actions.

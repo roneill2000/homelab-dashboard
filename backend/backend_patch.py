@@ -885,6 +885,87 @@ def patch_pihole_vip(source):
     return source
 
 
+def _patch_port_targets(source, marker, targets):
+    """Shared helper: add missing (name, (ip, port)) entries to port_targets inside
+    poll_network_and_matrix. Returns (source, added_names). Idempotent per entry."""
+    tree = ast.parse(source)
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'poll_network_and_matrix'), None)
+    if fn is None:
+        raise ValueError('poll_network_and_matrix not found')
+    found = False
+    added = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id == 'port_targets' and isinstance(node.value, ast.Dict):
+                found = True
+                existing = {getattr(k, 'value', None) for k in node.value.keys}
+                for name, target in targets:
+                    if name not in existing:
+                        node.value.keys.append(ast.Constant(name))
+                        node.value.values.append(expression(repr(target)))
+                        added.append(name)
+    if not found:
+        raise ValueError('port_targets not found')
+    if added:
+        lines = source.splitlines(keepends=True)
+        lines[fn.lineno-1:fn.end_lineno] = [ast.unparse(ast.fix_missing_locations(fn)) + '\n']
+        source = ''.join(lines)
+    if marker not in source:
+        source += '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source, added
+
+
+def patch_caddy_vip(source):
+    """The Caddy *.lan VIP (192.168.0.20) is a VRRP floating IP (CADDY_VIP id 20) between LXC 115
+    (base IP 192.168.0.29, MASTER) and the Orange Pi (.10, BACKUP) since 8 Dec 2026. The matrix row
+    for .20 was a hardcoded False, so telemetry reported the VIP offline; give it a real TCP probe
+    on :443 and add the .29 primary-proxy row next to it."""
+    marker = '# HOMELAB_CADDY_VIP_V1'
+    if marker in source:
+        return source
+    source, _ = _patch_port_targets(source, '', [('caddy_vip', ('192.168.0.20', 443)), ('proxy115', ('192.168.0.29', 443))])
+    tree = ast.parse(source)
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'poll_network_and_matrix'), None)
+    if fn is not None:
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                name = node.targets[0].id
+                if name == 'known' and isinstance(node.value, ast.Dict):
+                    keys = [getattr(k, 'value', None) for k in node.value.keys]
+                    if 20 in keys:
+                        idx = keys.index(20)
+                        node.value.values[idx] = expression("('Caddy proxy VIP', 'VRRP Floating IP', 'https://proxy.lan', checks.get('caddy_vip', False))")
+                    else:
+                        node.value.keys.append(ast.Constant(20))
+                        node.value.values.append(expression("('Caddy proxy VIP', 'VRRP Floating IP', 'https://proxy.lan', checks.get('caddy_vip', False))"))
+                    if 29 not in keys:
+                        node.value.keys.append(ast.Constant(29))
+                        node.value.values.append(expression("('Caddy proxy (LXC 115)', 'Primary proxy', 'https://proxy.lan', checks.get('proxy115', False))"))
+            if isinstance(node, ast.For) and isinstance(node.target, ast.Name) and node.target.id == 'i' and isinstance(node.iter, ast.List):
+                vals = [getattr(e, 'value', None) for e in node.iter.elts]
+                if 20 in vals and 29 not in vals:
+                    node.iter.elts.insert(vals.index(20) + 1, ast.Constant(29))
+        lines = source.splitlines(keepends=True)
+        lines[fn.lineno-1:fn.end_lineno] = [ast.unparse(ast.fix_missing_locations(fn)) + '\n']
+        source = ''.join(lines)
+    source += '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
+def patch_opi_services(source):
+    """SmokePing (smoke.lan, .10:8080) and the Lifeboat break-glass terminal (lifeboat.lan,
+    .10:7681) get real TCP probes in port_targets so the services tile can see them."""
+    marker = '# HOMELAB_OPI_SERVICES_V1'
+    if marker in source:
+        return source
+    source, _ = _patch_port_targets(source, '', [('smokeping', ('192.168.0.10', 8080)), ('lifeboat', ('192.168.0.10', 7681))])
+    source += '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
 # Same mark as brand-icon.svg (dark-theme primary-container / on-primary-container). Keep the two in sync.
 # Dark-theme surface (generated, seed #1f4d45, Fidelity, spec 2025): manifest theme/background colour.
 BRAND_SURFACE = '#091613'
