@@ -1732,5 +1732,58 @@ def poll_unraid_and_scrutiny():
             patch_glances_v5(self.FIXTURE.replace('api/4/fs', 'api/4/fstype'))
 
 
+class UnraidUptimeTests(unittest.TestCase):
+    """Glances 5 returns /uptime as {'seconds': N}, so the Unraid card showed 'up Online'. The patch formats
+    the seconds like Proxmox's uptime ('5d 4h'); strings and missing values keep the old behaviour."""
+
+    HELPERS = '''
+import re
+def compact_uptime(raw_str):
+    if not raw_str:
+        return "Online"
+    m_dh = re.search(r'(\\d+)\\s*d(?:ays?)?\\s*(\\d+)\\s*h', str(raw_str))
+    return m_dh.group(0) if m_dh else str(raw_str)[:16]
+def format_seconds_uptime(seconds):
+    seconds = int(seconds or 0)
+    days = seconds // 86400
+    hours = (seconds % 86400) // 3600
+    mins = (seconds % 3600) // 60
+    if days > 0:
+        return f"{days}d {hours}h"
+    if hours > 0:
+        return f"{hours}h {mins}m"
+    return f"{mins}m"
+'''
+
+    LINE = "return compact_uptime(uptime if isinstance(uptime, str) else 'Online')"
+
+    def fixture(self):
+        from backend_patch import patch_unraid_uptime
+        source = self.HELPERS + '\ndef map_uptime(uptime):\n    ' + self.LINE + '\n'
+        return patch_unraid_uptime(source)
+
+    def evaluate(self, uptime):
+        env = {}
+        exec(compile(self.fixture(), '<out>', 'exec'), env)
+        return env['map_uptime'](uptime)
+
+    def test_formats_glances5_seconds(self):
+        self.assertEqual(self.evaluate({'seconds': 449610, 'time_since_update': 2.0}), '5d 4h')
+        self.assertEqual(self.evaluate({'seconds': 7300}), '2h 1m')
+
+    def test_keeps_string_and_missing_behaviour(self):
+        self.assertEqual(self.evaluate('13 days, 4:23'), '13 days, 4:23')
+        self.assertEqual(self.evaluate(None), 'Online')
+        self.assertEqual(self.evaluate({}), 'Online')
+        self.assertEqual(self.evaluate({'seconds': 0}), 'Online')
+
+    def test_idempotent_and_guarded(self):
+        from backend_patch import patch_unraid_uptime
+        once = patch_unraid_uptime(self.HELPERS + '\ndef map_uptime(uptime):\n    ' + self.LINE + '\n')
+        self.assertEqual(patch_unraid_uptime(once), once)
+        with self.assertRaises(ValueError):
+            patch_unraid_uptime(self.HELPERS)
+
+
 if __name__ == '__main__':
     unittest.main()

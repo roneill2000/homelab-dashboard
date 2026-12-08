@@ -35,6 +35,7 @@ patch_namespace = {}
 exec(compile(payload['backend_patch.py'], 'backend_patch.py', 'exec'), patch_namespace)
 updated = patch_namespace['patch_backend'](updated)
 updated = patch_namespace['patch_glances_v5'](updated)
+updated = patch_namespace['patch_unraid_uptime'](updated)
 updated = patch_namespace['patch_log_details'](updated)
 updated = patch_namespace['patch_log_groups'](updated)
 updated = patch_namespace['patch_qwen'](updated)

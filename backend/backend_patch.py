@@ -2442,3 +2442,19 @@ def patch_glances_v5(source):
     result = ''.join(lines)
     compile(result, '<dashboard>', 'exec')
     return result
+
+
+def patch_unraid_uptime(source):
+    """Glances 5 returns /uptime as {'seconds': N}, not a string, so the Unraid card's uptime fell back to
+    the literal 'Online' and showed 'up Online'. Format the seconds the same way Proxmox's uptime is
+    formatted ('5d 4h'). String and missing-uptime behaviour is unchanged. Idempotent."""
+    marker = '# HOMELAB_UNRAID_UPTIME_V1'
+    if marker in source:
+        return source
+    old = "compact_uptime(uptime if isinstance(uptime, str) else 'Online')"
+    if source.count(old) != 1:
+        raise ValueError('Expected one Unraid uptime mapping, found %d' % source.count(old))
+    source = source.replace(old, "(format_seconds_uptime(uptime['seconds']) if isinstance(uptime, dict) and uptime.get('seconds') else compact_uptime(uptime if isinstance(uptime, str) else 'Online'))")
+    source = source + '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
