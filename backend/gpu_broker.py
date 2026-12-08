@@ -820,19 +820,26 @@ def rewrite_kv_model(body):
 
 # Thinking-loop trim (8 Dec 2026, Ryan: "How can we stop loops permanently. I should be able to work thru a few
 # compactions without everything degenerating"). Qwen4 keeps every earlier turn's thinking in its prompt
-# (preserve_thinking; after a compaction all later turns count as one agent turn), so one turn whose thinking ran into
-# filler ("OK. / Here. / Let me write it.") primes the same loop in every later request: chat 86458 looped 20 times in a
-# row on 7 Dec. Replaying that chat (/mnt/share/ai/basalt-main-qwen4-20261208, levers.py): points whose history holds a
-# looped turn looped 8/8; with the looped thinking taken out 0/8; presence_penalty 1.0 4/8; effort high 8/8. So the
-# broker cuts a looped thinking block in an EARLIER assistant turn back to the reasoning before the filler started.
-# Detector: in the last 4,000 chars, >= half of the non-empty lines are short (<= 40 chars) and occur 3+ times there.
-# Checked on every Pocket thinking block >= 3k chars (all models, ~5,400): trims all 20 Qwen4 loops of 7 Dec and
-# nothing else. Deterministic, so
-# the cached prompt prefix stays the same on every later request. Off: THINK_TRIM = False.
+# (preserve_thinking, on by default), so a turn whose thinking degenerated primes the same thing in every later request.
+# Two kinds seen: filler loops ("OK. / Here. / Let me write it.", Pocket chat 86458, 7 Dec: 20 in a row) and an inline
+# tic that grew turn by turn ("Hmm, \u2713 hmm: hmm, hmm, hmm", chat 89848, 8 Dec, across five of Ryan's messages).
+# Replay of 86458 (/mnt/share/ai/basalt-main-qwen4-20261208, levers.py): history with a looped turn loops 8/8; with the
+# looped thinking taken out 0/8; presence_penalty 1.0 (Basalt's default 64-token window) 5/8; effort high 8/8.
+# So the broker cuts a degenerated thinking block in an EARLIER assistant turn back to the reasoning before it went
+# bad. Tests, on the last 4,000 chars of a block of 3,000+ chars: (a) half or more of the lines are short and occur 3+
+# times; (b) under half of the 4-word sequences are distinct; (c) one word outside a short function-word list is 30%+
+# of the words. Over every Pocket thinking block (~5,400, all models) these flag the 20 loops of 86458, the 10 worst
+# turns of 89848 and one Inkling block where no bad region is found (so it is left alone). The milder early turns of
+# 89848's tic are not caught: no statistic separates them from hex dumps or code-heavy reasoning.
+# Deterministic, so the cached prompt prefix holds after the first cut. Off: THINK_TRIM = False.
 THINK_TRIM = True
 THINK_FIELDS = ('reasoning_content', 'reasoning')
 FILLER_TAIL, FILLER_SHORT, FILLER_SHARE = 4000, 40, 0.5
 RUN_WINDOW, RUN_SHARE = 12, 0.75
+INLINE_UNIQ, INLINE_TOP, INLINE_WIN, INLINE_STEP = 0.5, 0.3, 1500, 250
+_WORD = re.compile(r"[A-Za-z']+|[\u2713\u2717]")
+_FUNCTION_WORDS = frozenset('the a an to of and or in on at for is it i me my we you be this that with as by from but not '
+                            'if so then let s t can do no yes ok'.split())
 
 
 def _filler_lines(text):
@@ -844,20 +851,39 @@ def _filler_lines(text):
     return lines, counts
 
 
-def thinking_looped(text):
-    """True when the tail of a thinking block is mostly the same few short lines over and over."""
-    if not isinstance(text, str) or len(text) < 3000:   # shorter: a 2k code block of '...' lines tripped it
-        return False
+def _filler_tail(text):
     lines, counts = _filler_lines(text[-FILLER_TAIL:])
     if len(lines) < 10:
         return False
-    rep = sum(1 for l in lines if len(l) <= FILLER_SHORT and counts[l] >= 3)
-    return rep / len(lines) >= FILLER_SHARE
+    return sum(1 for l in lines if len(l) <= FILLER_SHORT and counts[l] >= 3) / len(lines) >= FILLER_SHARE
+
+
+def _inline_bad(text):
+    """(b) or (c) on this stretch of text; False when it has under 200 words."""
+    w = [t.lower() for t in _WORD.findall(text)]
+    if len(w) < 200:
+        return False
+    grams = [tuple(w[i:i + 4]) for i in range(len(w) - 3)]
+    if len(set(grams)) / len(grams) < INLINE_UNIQ:
+        return True
+    counts = {}
+    for t in w:
+        if t not in _FUNCTION_WORDS:
+            counts[t] = counts.get(t, 0) + 1
+    return bool(counts) and max(counts.values()) / len(w) >= INLINE_TOP
+
+
+def thinking_looped(text):
+    """True when the tail of a thinking block degenerated (filler loop or inline repetition)."""
+    if not isinstance(text, str) or len(text) < 3000:   # shorter: a 2k code block of '...' lines tripped (a)
+        return False
+    return _filler_tail(text) or _inline_bad(text[-FILLER_TAIL:])
 
 
 def trim_thinking(text):
-    """text cut where the filler run starts: the first window of RUN_WINDOW non-empty lines in which at least RUN_SHARE
-    are short lines occurring 3+ times in the whole block. '' when the filler starts at once."""
+    """text cut where it went bad: at the first run of filler lines (RUN_WINDOW non-empty lines, RUN_SHARE of them short
+    lines occurring 3+ times in the block), else at the line start before the first INLINE_WIN-char window that fails
+    (b)/(c). The text unchanged when neither is found."""
     raw = text.split('\n')
     _, counts = _filler_lines(text)
     idx = [i for i, l in enumerate(raw) if l.strip()]
@@ -865,12 +891,25 @@ def trim_thinking(text):
     for k in range(0, max(len(idx) - RUN_WINDOW + 1, 0)):
         if rep[k] and sum(rep[k:k + RUN_WINDOW]) >= RUN_SHARE * RUN_WINDOW:
             return '\n'.join(raw[:idx[k]]).rstrip()
+    for at in range(0, max(len(text) - INLINE_WIN, 0) + 1, INLINE_STEP):
+        if _inline_bad(text[at:at + INLINE_WIN]):
+            return text[:text.rfind('\n', 0, at) + 1].rstrip() if at else ''
     return text
 
 
+def _thinking_text(v):
+    """A reasoning field as text: a string, or a list of {'text': ...} parts joined (Basalt accepts both)."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, list) and all(isinstance(p, dict) and isinstance(p.get('text'), str) for p in v):
+        return ''.join(p['text'] for p in v)
+    return None
+
+
 def trim_looped_thinking(body):
-    """(body, n): earlier assistant turns' looped thinking cut back (see above); n = turns trimmed. The last message is
-    never touched (it may be a prefill the client continues). Anything unparsable passes unchanged."""
+    """(body, n): earlier assistant turns' degenerated thinking cut back (see above); n = turns changed. A block cut to
+    nothing loses the field (renders as empty thinking). The last message is never touched (it may be a prefill the
+    client continues). Anything unparsable passes unchanged."""
     if not THINK_TRIM or not body:
         return body, 0
     try:
@@ -885,10 +924,17 @@ def trim_looped_thinking(body):
         if not isinstance(m, dict) or m.get('role') != 'assistant':
             continue
         for f in THINK_FIELDS:
-            if thinking_looped(m.get(f)):
-                cut = trim_thinking(m[f])
-                if cut != m[f]:   # flagged but no filler run found (2 Inkling blocks): leave it, don't count it
-                    m[f] = cut; n += 1
+            text = _thinking_text(m.get(f))
+            if not thinking_looped(text):
+                continue
+            cut = trim_thinking(text)
+            if cut == text:   # flagged but no bad region found (one Inkling block): leave it, don't count it
+                continue
+            if cut:
+                m[f] = cut
+            else:
+                m.pop(f)
+            n += 1
     return (json.dumps(data).encode(), n) if n else (body, 0)
 
 

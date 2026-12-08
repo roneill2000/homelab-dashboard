@@ -754,10 +754,20 @@ class LoopGuardTests(unittest.TestCase):
             self.assertNotIn(word, message.lower())
 
 
-def _reasoning(n=58):   # ends on a normal line: a short line right before the filler is cut with it (correct)
+_VOCAB = ('container image digest registry version tag pull rollback compose volume network bridge port mapping '
+          'healthcheck backup snapshot restic retention schedule cron timer journal unit service socket kernel module '
+          'firmware partition sector offset checksum boot loader device tree overlay driver memory cache queue lease '
+          'session broker engine prompt token window draft expert layer context budget sampler penalty template').split()
+
+
+def _reasoning(n=58):   # varied like real thinking; ends on a normal line (a short line right before filler is cut too)
+    import random
+    rnd = random.Random(n)
     lines = []
     for i in range(n):   # real reasoning repeats a few short lines too ('Good.', 'Let me check.'): never a cut point
-        lines.append(f'Step {i}: check container {i} image digest against the registry and note version {i}.{i * 7 % 13}.')
+        words = rnd.sample(_VOCAB, 9)
+        lines.append(f'Step {i}: the {words[0]} and {words[1]} look fine, but the {words[2]} {words[3]} needs a check '
+                     f'against the {words[4]} {words[5]} before the {words[6]}, {words[7]} or {words[8]} change.')
         if i % 6 == 5:
             lines.append(('Good.', 'Let me check.')[i % 2])
     return '\n\n'.join(lines)
@@ -794,6 +804,33 @@ class ThinkingTrimTest(unittest.TestCase):
             self.assertEqual(msgs[2][field], _reasoning())               # real reasoning kept whole, filler gone
             self.assertEqual(msgs[2]['tool_calls'], _chat('')[2]['tool_calls'])
             self.assertEqual([m for i, m in enumerate(msgs) if i != 2], [m for i, m in enumerate(_chat('')) if i != 2])
+
+    def test_an_inline_tic_is_cut_back_too(self):
+        tic = ' '.join(('hmm, hmm, hmm: hmm \u2713',) * 400)            # chat 89848, 8 Dec: no short lines at all
+        self.assertTrue(g.thinking_looped(_reasoning() + '\n\n' + tic))
+        sent, n = g.trim_looped_thinking(json.dumps({'messages': _chat(_reasoning() + '\n\n' + tic)}).encode())
+        kept = json.loads(sent)['messages'][2]['reasoning_content']
+        self.assertEqual(n, 1)
+        self.assertTrue(_reasoning().startswith(kept))                 # unaltered reasoning, none of the tic
+        self.assertGreater(len(kept), len(_reasoning()) - g.INLINE_WIN - g.INLINE_STEP)   # loses at most a window
+        self.assertEqual(_reasoning()[len(kept):len(kept) + 2], '\n\n')   # cut at a line start, never mid-line
+        sent, n = g.trim_looped_thinking(json.dumps({'messages': _chat(tic)}).encode())   # all tic: thinking dropped
+        self.assertEqual(n, 1)
+        self.assertNotIn('reasoning_content', json.loads(sent)['messages'][2])
+
+    def test_flagged_without_a_bad_region_is_left_alone(self):
+        # half the tail is repeated filler, but never 9 of 12 lines in a row (one Inkling block, 1 Dec): nothing to cut
+        mixed = _reasoning() + '\n\n' + '\n\n'.join(f'{FILLER[i % 5]}\n\n{line}' for i, line in
+                                                    enumerate(_reasoning(40).split('\n\n')))
+        self.assertTrue(g.thinking_looped(mixed))
+        self.assertEqual(g.trim_thinking(mixed), mixed)
+        body = json.dumps({'messages': _chat(mixed)}).encode()
+        self.assertEqual(g.trim_looped_thinking(body), (body, 0))
+
+    def test_reasoning_sent_as_parts(self):
+        parts = [{'type': 'text', 'text': _reasoning()}, {'type': 'text', 'text': '\n\n' + '\n\n'.join(FILLER * 48)}]
+        sent, n = g.trim_looped_thinking(json.dumps({'messages': _chat(parts)}).encode())
+        self.assertEqual((n, json.loads(sent)['messages'][2]['reasoning_content']), (1, _reasoning()))
 
     def test_trimming_is_stable_so_the_prompt_cache_survives(self):
         once = g.trim_looped_thinking(json.dumps({'messages': _chat(_looped())}).encode())[0]
