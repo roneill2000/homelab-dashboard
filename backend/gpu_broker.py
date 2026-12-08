@@ -236,7 +236,7 @@ def lease_release(now):
         return 'grace'
     if not _lease.get('busy') and now - _lease['last_req'] >= LEASE_IDLE_S and _queue:
         return 'idle'
-    if now - _lease['since'] >= FAIR_HOLD_S and _queue:
+    if not _lease.get('busy') and now - _lease['since'] >= FAIR_HOLD_S and _queue:
         return 'fairness'
     return None
 

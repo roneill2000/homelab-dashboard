@@ -687,10 +687,24 @@ class LeaseClock(unittest.TestCase):
         self.assertIsNone(g.lease_release(idle - 1))
         self.assertEqual(g.lease_release(idle), 'idle')
         g._lease['busy'] = 1
-        self.assertIsNone(g.lease_release(g.FAIR_HOLD_S - 1))  # a request in flight is never idle (fairness still applies)
+        self.assertIsNone(g.lease_release(g.FAIR_HOLD_S - 1))  # a request in flight is never idle
         g._lease['busy'] = 0
         g.lease_update(idle)
         self.assertEqual(g._lease['key'], 'B')
+
+    def test_fairness_waits_for_in_flight_request_to_finish(self):
+        g.lease_grant('A', 'x', 0)
+        g._lease['busy'] = 1
+        g._lease['last_req'] = g.FAIR_HOLD_S
+        g._queue.append({'key': 'B', 'client': 'x', 'first': g.FAIR_HOLD_S})
+        # Past FAIR_HOLD_S, but A has a request in flight: do not preempt mid-generation.
+        self.assertIsNone(g.lease_release(g.FAIR_HOLD_S + 10))
+        g.lease_update(g.FAIR_HOLD_S + 10)
+        self.assertEqual(g._lease['key'], 'A')
+        # The moment A's generation ends (even mid-turn / working), fairness hands over at once.
+        g.lease_finish(g.FAIR_HOLD_S + 12, 'A', True, True, b'')
+        self.assertEqual(g._lease['key'], 'B')
+        self.assertEqual([q['key'] for q in g._queue], ['A'])
 
     def test_fairness_handover_puts_the_demoted_holder_last_in_line(self):
         g.lease_grant('A', 'x', 0)
