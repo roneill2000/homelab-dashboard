@@ -43,6 +43,10 @@ def setUpModule():
         p = patch.object(dp, const, path)
         p.start()
         _SAFE_KEYS.append(p)
+    # Never hit the live SearXNG / search-router (192.168.0.13:8888) from unit tests.
+    p = patch.object(dp, 'searxng_results', return_value=[])
+    p.start()
+    _SAFE_KEYS.append(p)
     dp.TORBOX_KEY = None
     dp.TORBOX_KEY_AT = 0
     dp.RD_KEY = None
