@@ -104,14 +104,22 @@ if (!process.env.DASHBOARD_URL) {
     await new Promise(r => setTimeout(r, 1000));
   }
 }
+const fmtEta = s => s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+const fmtBar = (done, tot, w = 16) => {
+  const n = tot ? Math.round((done / tot) * w) : 0;
+  return `[${'#'.repeat(n)}${'.'.repeat(Math.max(0, w - n))}]`;
+};
 mkdirSync('.preview', { recursive: true });
 let bad = 0, passedScripts = 0; const log = [];
 for (let idx = 0; idx < scripts.length; idx++) {
   const name = scripts[idx];
   const tag = fmtIdx(idx + 1);
   const t0 = Date.now();
-  writeStatus({ started_at: startedAt, index: idx + 1, total, current: name, ok: passedScripts, bad });
-  console.log(`RUN  ${tag} ${name}`);
+  const elapsedS = (t0 - startedAt) / 1000;
+  const pct = Math.round((idx / total) * 100);
+  const etaS = idx > 0 ? Math.round((elapsedS / idx) * (total - idx)) : null;
+  writeStatus({ started_at: startedAt, index: idx + 1, total, pct, eta_s: etaS, current: name, ok: passedScripts, bad });
+  console.log(`${fmtBar(idx, total)} ${tag} ${String(pct).padStart(2)}%${etaS !== null ? ` · ~${fmtEta(etaS)} left` : ''} · ${name}`);
   // Some checks read live telemetry through the preview and can flake (e.g. identical chart samples).
   // A failed script is retried once; only a script that fails twice in a row counts as BAD.
   let { code, out } = await run('node', [`checks/${name}.mjs`], 300000);
