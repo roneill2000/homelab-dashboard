@@ -251,6 +251,12 @@
 }
 .ov-favorites>.section-heading{margin-top:0}
 .ov-favorites .service-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr))}
+@media (min-width:600px){
+  .ov-favorites .service-link{padding:16px 46px 16px 16px;min-height:0}
+  .ov-favorites .service-address{margin-top:6px}
+  .ov-favorites .pin-button{top:6px;bottom:auto;right:6px;width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center;padding:0}
+  .ov-favorites .launch-arrow{top:auto;bottom:12px;right:14px}
+}
 .ov-side{display:grid;gap:16px}
 .ov-status{background:var(--md-sys-color-surface-container);border-radius:var(--md-sys-shape-corner-large-increased);padding:16px 8px 8px}
 /* Same warm tone as the attention hero above it; the chip and the failing row keep the red. */
