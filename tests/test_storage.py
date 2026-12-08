@@ -7,6 +7,19 @@ from unittest.mock import patch
 
 import storage_monitor as monitor
 
+_game_patch = None
+
+
+def setUpModule():
+    global _game_patch
+    _game_patch = patch.object(monitor.ai_monitor, 'game_paused_cached', return_value=False)
+    _game_patch.start()
+
+
+def tearDownModule():
+    if _game_patch is not None:
+        _game_patch.stop()
+
 class StorageTests(unittest.TestCase):
     def test_cumulative_rates_and_latency(self):
         a = dict(read_bytes_gauge=1000, write_bytes_gauge=3000, read_time_gauge=100, write_time_gauge=200, read_count_gauge=10, write_count_gauge=20)

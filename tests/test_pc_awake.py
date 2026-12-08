@@ -19,6 +19,19 @@ import storage_monitor
 NOW = 1_793_000_000
 ENGINE_KEYS = ('desktop', 'kv', 'qwen4', 'flash', 'ink')   # every source pc_awake_detail reads (4 Dec 2026: + qwen4)
 
+_game_patch = None
+
+
+def setUpModule():
+    global _game_patch
+    _game_patch = patch.object(a, 'game_paused_cached', return_value=False)
+    _game_patch.start()
+
+
+def tearDownModule():
+    if _game_patch is not None:
+        _game_patch.stop()
+
 
 def patched(latest=None, gpu_latest=None):
     latest = latest or {k: {'online': False} for k in ENGINE_KEYS}

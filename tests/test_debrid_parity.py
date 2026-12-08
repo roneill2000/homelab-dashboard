@@ -30,6 +30,9 @@ class SharedRoot(unittest.TestCase):
         os.symlink(self.movies, self.link)
         self.patches = [patch.object(dp, 'MOVIES_DIR', self.movies), patch.object(dp, 'SHOWS_DIR', self.shows),
                         patch.object(dp, 'DOWNLOADS_DIR', self.downloads),
+                        patch.object(dp, 'searxng_results', return_value=[]),
+                        patch.object(dp, '_content_length', return_value=None),
+                        patch.object(dp, '_discover_name', return_value=None),
                         patch.object(lib, 'SHARE_ROOT', root),
                         patch.object(lib, 'MOVIES_DIR', self.movies), patch.object(lib, 'SHOWS_DIR', self.shows),
                         patch.object(lib, 'DOWNLOADS_DIR', self.downloads)]

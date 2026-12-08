@@ -189,6 +189,9 @@ class ThroughHTTP(unittest.TestCase):
         rows = patch.object(g.ai_history, 'record', side_effect=lambda row: self.rows.append(row))
         rows.start()
         self.addCleanup(rows.stop)
+        ram = patch.object(g, 'pc_ram_free_mib', return_value=None)
+        ram.start()
+        self.addCleanup(ram.stop)
 
     def handler_for(self, engine, method, path, body):
         server = g.Server.__new__(g.Server)

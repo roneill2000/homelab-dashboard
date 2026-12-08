@@ -4,7 +4,17 @@ import unittest
 from unittest.mock import patch
 import ai_monitor as a
 
+_game_patch = None
+def setUpModule():
+ global _game_patch
+ _game_patch = patch.object(a, 'game_paused_cached', return_value=False); _game_patch.start()
+def tearDownModule():
+ if _game_patch is not None: _game_patch.stop()
+
 class AITests(unittest.TestCase):
+ def setUp(self):
+  for target, kw in (('qwen4', {'side_effect': TimeoutError}), ('game_paused_cached', {'return_value': False})):
+   p = patch.object(a, target, **kw); p.start(); self.addCleanup(p.stop)
  def test_context_is_runtime_or_configured_not_training_maximum(self):
   data={'data':[{'id':'large','context_length':262144,'status':{'value':'loaded','args':['--ctx-size','16384'],'preset':'private'},'meta':{'n_ctx':32768}}, {'id':'small','context_length':131072,'status':{'value':'unloaded','args':['--ctx-size','16384','--api-key','do-not-export']}}]}
   items=a.models(data)
@@ -47,6 +57,9 @@ class AITests(unittest.TestCase):
    a.collect(1000);r=a.snapshot();self.assertFalse(r['ink']['online']);self.assertTrue(r['desktop']['online'])
 
 class FlashTests(unittest.TestCase):
+ def setUp(self):
+  for target, kw in (('qwen4', {'side_effect': TimeoutError}), ('game_paused_cached', {'return_value': False})):
+   p = patch.object(a, target, **kw); p.start(); self.addCleanup(p.stop)
  # 30 Nov 2026: Flash Smart runs on Basalt (:8090) and is polled like the Inkling server
  # (SPEC-flash-smart-dashboard-20261130, B1). Every read below is a fake.
  def test_flash_polls_basalt_health_on_8090(self):

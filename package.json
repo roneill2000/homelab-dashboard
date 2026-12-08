@@ -7,7 +7,7 @@
     "check": "node checks/run-checks.mjs",
     "check:fast": "node checks/run-checks.mjs --fast",
     "check:all": "node checks/run-checks.mjs --all",
-    "test": "python3 -m unittest discover -s tests -t . -p 'test_*.py' && python3 -m unittest discover -s syslog -p 'test_*.py'",
+    "test": "python3 tests/run_tests.py",
     "deploy": "python3 scripts/deploy.py",
     "preview": "python3 scripts/preview.py"
   },

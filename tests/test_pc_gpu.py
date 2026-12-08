@@ -119,6 +119,9 @@ class CollectorIsolationTests(unittest.TestCase):
         p = patch.object(storage, 'DB', self.path)
         p.start()
         self.addCleanup(p.stop)
+        gp = patch.object(storage.ai_monitor, 'game_paused_cached', return_value=False)
+        gp.start()
+        self.addCleanup(gp.stop)
         storage.initialize()
 
     def test_energy_runs_when_pc_collect_raises(self):
@@ -127,6 +130,7 @@ class CollectorIsolationTests(unittest.TestCase):
             calls.append(pc_gpu)
         with patch.object(m, 'fetch', lambda: None), \
              patch.object(m, 'pc_collect', side_effect=RuntimeError('disk full')), \
+             patch.object(storage, 'fetch', side_effect=RuntimeError('glances offline')), \
              patch.object(storage.energy_monitor, 'fetch_pc', lambda: {'power_w': 20.0}), \
              patch.object(storage.energy_monitor, 'collect', energy_collect), \
              patch.object(storage.ai_monitor, 'collect', lambda: None), \

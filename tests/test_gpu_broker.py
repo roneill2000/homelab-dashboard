@@ -55,6 +55,9 @@ class BrokerTests(unittest.TestCase):
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'llama', ('127.0.0.1', self.pc.server_address[1])))
         self.port = self.broker.server_address[1]
+        self._llama_ids = patch.object(g, 'llama_ids', return_value=[])
+        self._llama_ids.start()
+        self.addCleanup(self._llama_ids.stop)
         # The wake fast path (broker wake-on-request): pretend the PC is up unless a test says otherwise, so
         # these tests never send real magic packets or probe 192.168.0.12.
         self.awake = patch.object(g.pc_net, 'pc_awake', return_value=True)
@@ -227,7 +230,9 @@ class EnsureTests(unittest.TestCase):
              patch.object(g.ai_monitor, 'basalt_post', side_effect=lambda p, port=8090, body=None: calls.append(f'{p}:{port}' + (f' {body["model"]}' if body else ''))), \
              patch.object(g.ai_monitor, 'unload_llama', side_effect=lambda: calls.append('unload-llama')), \
              patch.object(g.ai_monitor, 'unload_kvllama', side_effect=lambda: calls.append('unload-kvllama')), \
-             patch.object(g.ai_monitor, 'wait_basalt', return_value=wait):
+             patch.object(g.ai_monitor, 'basalt', return_value={'loaded': False}), \
+             patch.object(g.ai_monitor, 'wait_basalt', return_value=wait), \
+             patch.object(g.time, 'sleep', lambda *_: None):
             g.ensure(engine, model=model)
         return calls
 
@@ -332,6 +337,9 @@ class UnifiedPortTests(unittest.TestCase):
         self._ram = g.pc_ram_free_mib
         g.pc_ram_free_mib = lambda: None  # never read the real PC exporter from tests (RAM settle fails open)
         self.addCleanup(setattr, g, 'pc_ram_free_mib', self._ram)
+        self._llama_ids = patch.object(g, 'llama_ids', return_value=[])
+        self._llama_ids.start()
+        self.addCleanup(self._llama_ids.stop)
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
         self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt')}
@@ -524,11 +532,12 @@ class UnifiedPortTests(unittest.TestCase):
         # NAMES['basalt'] is what :8090 /health reports: the retired IQ3 name, which stays in the Basalt config until
         # Claude removes it. The list must name Flash Smart, once, and never that name.
         with patch.object(g.ai_monitor, 'fetch', return_value={'data': []}):
-            ids = [m['id'] for m in g.all_models()['data']]
+            models = g.all_models()['data']
+        ids = [m['id'] for m in models]
         self.assertIn(g.FLASH_MODEL, ids)
         self.assertNotIn(g.FLASH_MODEL_RETIRED, ids)
         self.assertEqual(ids.count(g.FLASH_MODEL), 1)
-        self.assertEqual([m['owned_by'] for m in g.all_models()['data'] if m['id'] == g.FLASH_MODEL], ['basalt'])
+        self.assertEqual([m['owned_by'] for m in models if m['id'] == g.FLASH_MODEL], ['basalt'])
 
     def test_a1_models_lists_one_flash_smart_row_when_health_already_reports_it(self):
         names = {'basalt': g.FLASH_MODEL, 'inkbasalt': NAMES['inkbasalt']}

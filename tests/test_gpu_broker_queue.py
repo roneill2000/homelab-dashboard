@@ -102,6 +102,8 @@ class QueueIT(unittest.TestCase):
                         patch.object(g, 'LEASE_IDLE_S', 0.3), patch.object(g, 'FAIR_HOLD_S', 0.5),
                         patch.object(g, 'LEASE_MAX_S', 1.0), patch.object(g, 'QUEUE_HOLD_S', 0.3),
                         patch.object(g.pc_net, 'pc_awake', return_value=True),
+                        patch.object(g, 'llama_ids', return_value=[]),
+                        patch.object(g.ai_monitor, 'game_paused_cached', return_value=False),
                         patch.object(g, 'ensure', lambda engine, hold=False, model=None: None),
                         patch.object(g, 'release', lambda engine: None),
                         patch.object(g.ai_history, 'record', lambda row: self.rows.append(dict(row)))]
