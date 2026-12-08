@@ -752,3 +752,90 @@ class LoopGuardTests(unittest.TestCase):
         for word in ('429', '500', '502', '503', 'rate limit', 'overloaded', 'timeout', 'timed out', 'terminated',
                      'server error', 'internal error', 'try your request again', 'unavailable', 'connection'):
             self.assertNotIn(word, message.lower())
+
+
+def _reasoning(n=58):   # ends on a normal line: a short line right before the filler is cut with it (correct)
+    lines = []
+    for i in range(n):   # real reasoning repeats a few short lines too ('Good.', 'Let me check.'): never a cut point
+        lines.append(f'Step {i}: check container {i} image digest against the registry and note version {i}.{i * 7 % 13}.')
+        if i % 6 == 5:
+            lines.append(('Good.', 'Let me check.')[i % 2])
+    return '\n\n'.join(lines)
+
+
+FILLER = ['OK.', 'Here.', 'Let me write it.', 'Making the call.', "I'll make the tool call."]
+
+
+def _looped(n=58, reps=240):
+    tail = [FILLER[i % len(FILLER)] for i in range(reps)]
+    tail.insert(100, 'I need to break this loop. Let me just write the tool call now, with the exact command.')
+    return _reasoning(n) + '\n\n' + '\n\n'.join(tail)
+
+
+def _chat(thinking, field='reasoning_content'):
+    return [{'role': 'system', 'content': 's'}, {'role': 'user', 'content': 'summary'},
+            {'role': 'assistant', 'content': None, field: thinking,
+             'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'bash', 'arguments': '{"command": "ls"}'}}]},
+            {'role': 'tool', 'tool_call_id': 'c1', 'content': 'ok'}]
+
+
+class ThinkingTrimTest(unittest.TestCase):
+    def test_detector(self):
+        self.assertTrue(g.thinking_looped(_looped()))
+        self.assertFalse(g.thinking_looped(_reasoning()))
+        self.assertFalse(g.thinking_looped(None))
+        self.assertFalse(g.thinking_looped(('\n'.join(['...', '}', 'return x'] * 200))[:2900]))   # short code: never
+
+    def test_a_looped_earlier_turn_is_cut_back_to_its_reasoning(self):
+        for field in ('reasoning_content', 'reasoning'):
+            sent, n = g.trim_looped_thinking(json.dumps({'model': 'm', 'messages': _chat(_looped(), field)}).encode())
+            msgs = json.loads(sent)['messages']
+            self.assertEqual(n, 1)
+            self.assertEqual(msgs[2][field], _reasoning())               # real reasoning kept whole, filler gone
+            self.assertEqual(msgs[2]['tool_calls'], _chat('')[2]['tool_calls'])
+            self.assertEqual([m for i, m in enumerate(msgs) if i != 2], [m for i, m in enumerate(_chat('')) if i != 2])
+
+    def test_trimming_is_stable_so_the_prompt_cache_survives(self):
+        once = g.trim_looped_thinking(json.dumps({'messages': _chat(_looped())}).encode())[0]
+        self.assertEqual(g.trim_looped_thinking(once), (once, 0))
+        self.assertEqual(g.trim_looped_thinking(json.dumps({'messages': _chat(_looped())}).encode())[0], once)
+
+    def test_normal_bodies_pass_byte_for_byte(self):
+        recovered = _reasoning(20) + '\n\n' + '\n\n'.join(FILLER * 6) + '\n\n' + _reasoning()   # a stall it got out of
+        self.assertFalse(g.thinking_looped(recovered))
+        for body in (json.dumps({'messages': _chat(_reasoning())}).encode(), b'not json', b'', None,
+                     json.dumps({'messages': _chat(recovered)}).encode(),
+                     json.dumps({'prompt': 'x'}).encode(), json.dumps([1, 2]).encode()):
+            self.assertEqual(g.trim_looped_thinking(body), (body, 0))
+
+    def test_the_last_message_is_never_touched(self):
+        msgs = _chat(_looped())[:3]                     # a prefill the client continues
+        body = json.dumps({'messages': msgs}).encode()
+        self.assertEqual(g.trim_looped_thinking(body), (body, 0))
+
+    def test_off_switch(self):
+        body = json.dumps({'messages': _chat(_looped())}).encode()
+        with patch.object(g, 'THINK_TRIM', False):
+            self.assertEqual(g.trim_looped_thinking(body), (body, 0))
+
+    def test_the_engine_gets_the_trimmed_history(self):
+        FakePC.seen = []
+        pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
+        broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
+        broker.ports = {e: pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt', 'q4basalt')}
+        FakePC.release.set()
+        try:
+            with patch.object(g, 'basalt_names', return_value=NAMES), patch.object(g, 'llama_token', return_value='t'), \
+                 patch.object(g, 'llama_ids', return_value=['gemma-4-26b-a4b']), \
+                 patch.object(g.pc_net, 'pc_awake', return_value=True), \
+                 patch.object(g, 'ensure'), patch.object(g, 'remember'), patch.object(g, 'log') as log, \
+                 patch.object(g, 'maybe_cancel_sleep'):
+                c = http.client.HTTPConnection('127.0.0.1', broker.server_address[1], timeout=10)
+                c.request('POST', '/v1/chat/completions', headers={'Content-Type': 'application/json'},
+                          body=json.dumps({'model': 'qwen3.8-27b', 'messages': _chat(_looped())}).encode())
+                self.assertEqual(c.getresponse().status, 200)
+                self.assertEqual(json.loads(FakePC.seen[-1][3])['messages'][2]['reasoning_content'], _reasoning())
+                self.assertTrue(any('thinking trim' in str(a) for a in log.call_args_list))
+        finally:
+            for s in (broker, pc):
+                s.shutdown(); s.server_close()

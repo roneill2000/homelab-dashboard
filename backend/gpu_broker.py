@@ -818,6 +818,80 @@ def rewrite_kv_model(body):
     return body
 
 
+# Thinking-loop trim (8 Dec 2026, Ryan: "How can we stop loops permanently. I should be able to work thru a few
+# compactions without everything degenerating"). Qwen4 keeps every earlier turn's thinking in its prompt
+# (preserve_thinking; after a compaction all later turns count as one agent turn), so one turn whose thinking ran into
+# filler ("OK. / Here. / Let me write it.") primes the same loop in every later request: chat 86458 looped 20 times in a
+# row on 7 Dec. Replaying that chat (/mnt/share/ai/basalt-main-qwen4-20261208, levers.py): points whose history holds a
+# looped turn looped 8/8; with the looped thinking taken out 0/8; presence_penalty 1.0 4/8; effort high 8/8. So the
+# broker cuts a looped thinking block in an EARLIER assistant turn back to the reasoning before the filler started.
+# Detector: in the last 4,000 chars, >= half of the non-empty lines are short (<= 40 chars) and occur 3+ times there.
+# Checked on every Pocket thinking block >= 3k chars (all models, ~5,400): trims all 20 Qwen4 loops of 7 Dec and
+# nothing else. Deterministic, so
+# the cached prompt prefix stays the same on every later request. Off: THINK_TRIM = False.
+THINK_TRIM = True
+THINK_FIELDS = ('reasoning_content', 'reasoning')
+FILLER_TAIL, FILLER_SHORT, FILLER_SHARE = 4000, 40, 0.5
+RUN_WINDOW, RUN_SHARE = 12, 0.75
+
+
+def _filler_lines(text):
+    """Non-empty stripped lines of text and how often each occurs."""
+    lines = [l.strip() for l in text.split('\n') if l.strip()]
+    counts = {}
+    for l in lines:
+        counts[l] = counts.get(l, 0) + 1
+    return lines, counts
+
+
+def thinking_looped(text):
+    """True when the tail of a thinking block is mostly the same few short lines over and over."""
+    if not isinstance(text, str) or len(text) < 3000:   # shorter: a 2k code block of '...' lines tripped it
+        return False
+    lines, counts = _filler_lines(text[-FILLER_TAIL:])
+    if len(lines) < 10:
+        return False
+    rep = sum(1 for l in lines if len(l) <= FILLER_SHORT and counts[l] >= 3)
+    return rep / len(lines) >= FILLER_SHARE
+
+
+def trim_thinking(text):
+    """text cut where the filler run starts: the first window of RUN_WINDOW non-empty lines in which at least RUN_SHARE
+    are short lines occurring 3+ times in the whole block. '' when the filler starts at once."""
+    raw = text.split('\n')
+    _, counts = _filler_lines(text)
+    idx = [i for i, l in enumerate(raw) if l.strip()]
+    rep = [len(raw[i].strip()) <= FILLER_SHORT and counts[raw[i].strip()] >= 3 for i in idx]
+    for k in range(0, max(len(idx) - RUN_WINDOW + 1, 0)):
+        if rep[k] and sum(rep[k:k + RUN_WINDOW]) >= RUN_SHARE * RUN_WINDOW:
+            return '\n'.join(raw[:idx[k]]).rstrip()
+    return text
+
+
+def trim_looped_thinking(body):
+    """(body, n): earlier assistant turns' looped thinking cut back (see above); n = turns trimmed. The last message is
+    never touched (it may be a prefill the client continues). Anything unparsable passes unchanged."""
+    if not THINK_TRIM or not body:
+        return body, 0
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body, 0
+    msgs = data.get('messages') if isinstance(data, dict) else None
+    if not isinstance(msgs, list) or len(msgs) < 2:
+        return body, 0
+    n = 0
+    for m in msgs[:-1]:
+        if not isinstance(m, dict) or m.get('role') != 'assistant':
+            continue
+        for f in THINK_FIELDS:
+            if thinking_looped(m.get(f)):
+                cut = trim_thinking(m[f])
+                if cut != m[f]:   # flagged but no filler run found (2 Inkling blocks): leave it, don't count it
+                    m[f] = cut; n += 1
+    return (json.dumps(data).encode(), n) if n else (body, 0)
+
+
 # Loop guard (11 Nov 2026). Three agent sessions (9 and 11 Nov) repeated one tool call with the same result 55-80
 # times in a row. Replaying every recorded pi / Pi Pocket session: normal work never repeats a step (same calls, same
 # arguments, same results) more than twice. So the 3rd identical step gets a note on its tool result, and the 6th
@@ -1054,6 +1128,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                       'so this turn was stopped. Send a new message to go on.')
             if run >= LOOP_NUDGE_AT:
                 log(f'loop guard: {ai_history.model_of(body)} repeated one tool step {run} times; note added')
+        if generate and body:
+            body, trimmed = trim_looped_thinking(body)
+            if trimmed:
+                log(f'thinking trim: {ai_history.model_of(body)} {trimmed} looped thinking block(s) in history cut back')
         # Basalt only serves one Flash name: rewrite before the history row is made and before any engine swap, so
         # the row and the /v1/load both name the model that actually runs (spec flash-smart-dashboard, A2).
         if generate and engine == 'basalt':
