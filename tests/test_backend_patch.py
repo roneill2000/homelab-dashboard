@@ -1655,5 +1655,82 @@ class WidgetStoppedTests(unittest.TestCase):
         self.assertEqual(s['problems'], ['1 service down'])
 
 
+class GlancesV5Tests(unittest.TestCase):
+    """Unraid's Glances plugin moved to API v5 (7 Dec 2026): poll_unraid_and_scrutiny polled /api/4,
+    got 404s and the Unraid card never read. The patch moves the seven fetches to /api/5 and unwraps
+    the {'data': [...]} shape Glances 5 returns for fs, containers and sensors. Nothing here contacts a host."""
+
+    FIXTURE = '''
+TELEMETRY = {'unraid': {}}
+def poll_unraid_and_scrutiny():
+    try:
+        sys_info = fetch_json('http://192.168.0.4:61208/api/4/system')
+        cpu = fetch_json('http://192.168.0.4:61208/api/4/cpu')
+        mem = fetch_json('http://192.168.0.4:61208/api/4/mem')
+        fs = fetch_json('http://192.168.0.4:61208/api/4/fs')
+        uptime = fetch_json('http://192.168.0.4:61208/api/4/uptime')
+        cons = fetch_json('http://192.168.0.4:61208/api/4/containers')
+        cpu_temp = None
+        try:
+            sens = fetch_json('http://192.168.0.4:61208/api/4/sensors', timeout=1.5)
+            for s in sens:
+                if s.get('label') == 'Package id 0':
+                    cpu_temp = s.get('value')
+        except Exception:
+            pass
+        TELEMETRY['unraid'] = {'online': True, 'hostname': sys_info.get('hostname'), 'fs': fs, 'cons': cons, 'cpu_temp': cpu_temp}
+    except Exception:
+        TELEMETRY['unraid'] = {'online': False}
+'''
+
+    def patch(self, source):
+        from backend_patch import patch_glances_v5
+        return patch_glances_v5(source)
+
+    def test_moves_endpoints_and_wraps_list_plugins(self):
+        from backend_patch import patch_glances_v5
+        out = patch_glances_v5(self.FIXTURE)
+        compile(out, '<out>', 'exec')
+        self.assertNotIn('192.168.0.4:61208/api/4/', out)
+        self.assertEqual(out.count('192.168.0.4:61208/api/5/'), 7)
+        self.assertIn("fs = _dashboard_glances(fetch_json('http://192.168.0.4:61208/api/5/fs'))", out)
+        self.assertIn("cons = _dashboard_glances(fetch_json('http://192.168.0.4:61208/api/5/containers'))", out)
+        self.assertIn("sens = _dashboard_glances(fetch_json('http://192.168.0.4:61208/api/5/sensors', timeout=1.5))", out)
+        self.assertIn('def _dashboard_glances(', out)
+        # The helper precedes the poller so the collector thread can call it.
+        self.assertLess(out.index('def _dashboard_glances('), out.index('def poll_unraid_and_scrutiny('))
+
+    def test_executes_against_glances5_shapes(self):
+        from backend_patch import patch_glances_v5
+        out = patch_glances_v5(self.FIXTURE)
+        env = {}
+        fake_data = {'fs': [{'mnt_point': '/mnt/user'}], 'containers': [{'name': 'frigate'}],
+                     'sensors': [{'label': 'Package id 0', 'value': 49}]}
+        def fake_fetch_json(url, timeout=None):
+            plugin = url.rsplit('/', 1)[-1]
+            if plugin in fake_data:
+                return {'data': fake_data[plugin], 'time_since_update': 1.0}
+            return {'hostname': 'UNRAID', 'total': 20.0}
+        exec(compile(out, '<out>', 'exec'), env)
+        env['fetch_json'] = fake_fetch_json
+        env['poll_unraid_and_scrutiny']()
+        read = env['TELEMETRY']['unraid']
+        self.assertTrue(read['online'])
+        self.assertEqual(read['fs'], [{'mnt_point': '/mnt/user'}])
+        self.assertEqual(read['cons'], [{'name': 'frigate'}])
+        self.assertEqual(read['cpu_temp'], 49)
+        # A bare v4-shaped list must pass through untouched.
+        self.assertEqual(env['_dashboard_glances']([1, 2]), [1, 2])
+
+    def test_idempotent(self):
+        once = self.patch(self.FIXTURE)
+        self.assertEqual(self.patch(once), once)
+
+    def test_unexpected_shape_raises(self):
+        from backend_patch import patch_glances_v5
+        with self.assertRaises(ValueError):
+            patch_glances_v5(self.FIXTURE.replace('api/4/fs', 'api/4/fstype'))
+
+
 if __name__ == '__main__':
     unittest.main()

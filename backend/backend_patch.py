@@ -988,6 +988,20 @@ def _dashboard_search_router_sanitize(data):
             if isinstance(item, dict):
                 tripped.append({'provider': str(item.get('provider', ''))[:32], 'until': str(item.get('until', ''))[:40], 'reason': str(item.get('reason', ''))[:120]})
     out['tripped_breakers'] = tripped
+    entries = data.get('cache_entries')
+    out['cache_entries'] = entries if isinstance(entries, int) and not isinstance(entries, bool) and 0 <= entries <= 1000000 else None
+    recent = data.get('recent')
+    logs = []
+    if isinstance(recent, list):
+        for item in recent[:15]:
+            if isinstance(item, dict):
+                ts, results = item.get('ts'), item.get('results')
+                logs.append({'ts': ts if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0,
+                             'query': str(item.get('query', ''))[:120],
+                             'cache': str(item.get('cache', ''))[:8],
+                             'tier': str(item.get('tier', ''))[:24],
+                             'results': results if isinstance(results, int) and not isinstance(results, bool) else 0})
+    out['recent'] = logs
     return out
 
 def _dashboard_search_router():
@@ -1042,6 +1056,134 @@ def patch_search_router(source):
         lines = source.splitlines(keepends=True)
         lines[fn.lineno - 1:fn.end_lineno] = [ast.unparse(fn) + '\n']
         source = ''.join(lines)
+    source += '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
+SEARCH_ROUTER_STATS_ANCHOR = "    out['tripped_breakers'] = tripped\n"
+SEARCH_ROUTER_STATS_BLOCK = """    out['tripped_breakers'] = tripped
+    entries = data.get('cache_entries')
+    out['cache_entries'] = entries if isinstance(entries, int) and not isinstance(entries, bool) and 0 <= entries <= 1000000 else None
+    recent = data.get('recent')
+    logs = []
+    if isinstance(recent, list):
+        for item in recent[:15]:
+            if isinstance(item, dict):
+                ts, results = item.get('ts'), item.get('results')
+                logs.append({'ts': ts if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0,
+                             'query': str(item.get('query', ''))[:120],
+                             'cache': str(item.get('cache', ''))[:8],
+                             'tier': str(item.get('tier', ''))[:24],
+                             'results': results if isinstance(results, int) and not isinstance(results, bool) else 0})
+    out['recent'] = logs
+"""
+
+
+def patch_search_router_stats(source):
+    """SPEC 2026-12-08 round 2: the router's /stats grew cache_entries and recent (last 15 queries).
+    Upgrades a helper already deployed with the first SEARCH_ROUTER patch (whose marker makes
+    patch_search_router skip) by extending its whitelist; fresh installs already have the fields in
+    SEARCH_ROUTER_HELPER and only get the marker. Idempotent."""
+    marker = '# HOMELAB_SEARCH_ROUTER_STATS_V1'
+    if marker in source:
+        return source
+    if SEARCH_ROUTER_STATS_ANCHOR not in source:
+        raise ValueError('search_router sanitize not found; stats patch not applied')
+    if "out['cache_entries']" not in source:
+        source = source.replace(SEARCH_ROUTER_STATS_ANCHOR, SEARCH_ROUTER_STATS_BLOCK, 1)
+    source += '\n' + marker + '\n'
+    compile(source, '<dashboard>', 'exec')
+    return source
+
+
+SEARCH_ROUTER_ACTION_HELPERS = '''
+def _dashboard_search_router_post(path, data=None, timeout=5.0):
+    import urllib.request
+    request = urllib.request.Request('http://192.168.0.13:8888' + path,
+                                     data=json.dumps(data if data is not None else {}).encode('utf-8'),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode('utf-8', errors='replace'))
+
+def _dashboard_search_router_body(handler):
+    try:
+        length = int(handler.headers.get('Content-Length', '0'))
+    except ValueError:
+        length = -1
+    raw = handler.rfile.read(length).decode('utf-8', errors='replace') if 0 < length <= 8192 else ''
+    try:
+        data = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+def _dashboard_search_router_send(handler, payload, status=200):
+    raw = json.dumps(payload).encode('utf-8')
+    handler._dashboard_send(raw, 'application/json', 'no-store', status=status)
+
+def _dashboard_search_router_test(query):
+    import time
+    import urllib.parse
+    import urllib.request
+    url = 'http://192.168.0.13:8888/search?' + urllib.parse.urlencode({'q': query, 'format': 'json'})
+    started = time.monotonic()
+    with urllib.request.urlopen(urllib.request.Request(url), timeout=15.0) as response:
+        body = response.read()
+        cache = response.headers.get('X-Search-Cache') or ''
+        tier = response.headers.get('X-Search-Tier') or ''
+    latency_ms = int((time.monotonic() - started) * 1000)
+    results = []
+    try:
+        for item in json.loads(body).get('results', [])[:3]:
+            if isinstance(item, dict):
+                results.append({'title': str(item.get('title') or '')[:120],
+                                'url': str(item.get('url') or '')[:300]})
+    except Exception:
+        pass
+    return {'cache': cache[:8], 'tier': tier[:24], 'latency_ms': latency_ms, 'results': results}
+'''
+
+SEARCH_ROUTER_ACTION_ROUTES = """        elif self.path == "/api/action/search-cache-clear":
+            try:
+                _dashboard_search_router_send(self, {'ok': True, 'result': _dashboard_search_router_post('/cache/clear')})
+            except Exception:
+                _dashboard_search_router_send(self, {'ok': False, 'error': 'Search router unreachable'}, status=502)
+        elif self.path == "/api/action/search-breaker-reset":
+            provider = str(_dashboard_search_router_body(self).get('provider') or '').strip().lower()
+            try:
+                _dashboard_search_router_send(self, {'ok': True, 'result': _dashboard_search_router_post('/breaker/reset', {'provider': provider or 'all'})})
+            except Exception:
+                _dashboard_search_router_send(self, {'ok': False, 'error': 'Search router unreachable'}, status=502)
+        elif self.path == "/api/action/search-test":
+            query = str(_dashboard_search_router_body(self).get('query') or '').strip()[:200]
+            if not query:
+                _dashboard_search_router_send(self, {'ok': False, 'error': 'Enter a query first.'}, status=400)
+                return
+            try:
+                _dashboard_search_router_send(self, dict(ok=True, **_dashboard_search_router_test(query)))
+            except Exception:
+                _dashboard_search_router_send(self, {'ok': False, 'error': 'Search router unreachable'}, status=502)
+"""
+
+
+def patch_search_router_actions(source):
+    """SPEC 2026-12-08 round 2: same-origin-proxied actions for the Search Router card. Each runs
+    after _dashboard_action_allowed + qwen_proxy.check_action_body (the /api/action/ prefix guards),
+    so only the homepage can reach them: search-cache-clear and search-breaker-reset forward JSON
+    bodies to the router's LAN-only POST endpoints; search-test runs a query through the router and
+    returns cache tier, latency and the top 3 results. Idempotent."""
+    marker = '# HOMELAB_SEARCH_ROUTER_ACTIONS_V1'
+    if marker in source:
+        return source
+    route_anchor = '        else:\n            self.send_response(404)\n            self.end_headers()\n'
+    if source.count(route_anchor) != 1:
+        raise ValueError('do_POST 404 anchor not unique; search_router actions patch not applied')
+    source = source.replace(route_anchor, SEARCH_ROUTER_ACTION_ROUTES + route_anchor, 1)
+    class_anchor = 'class DashboardHandler('
+    if source.count(class_anchor) != 1:
+        raise ValueError('DashboardHandler class anchor not unique; search_router actions patch not applied')
+    source = source.replace(class_anchor, SEARCH_ROUTER_ACTION_HELPERS + '\n' + class_anchor, 1)
     source += '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source
@@ -2266,3 +2408,37 @@ def patch_http_hygiene(source):
     source = source + '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source
+
+
+GLANCES_MARKER = '# HOMELAB_GLANCES_V5'
+GLANCES_HELPER = '''
+def _dashboard_glances(value):
+    # Glances 5 (Unraid plugin upgrade, 7 Dec 2026) wraps the fs, containers and sensors plugins
+    # as {'data': [...]}; Glances 4 returned a bare list.
+    return value['data'] if isinstance(value, dict) and isinstance(value.get('data'), list) else value
+'''
+
+
+def patch_glances_v5(source):
+    """Unraid's Glances moved to API v5 (7 Dec 2026): every /api/4/* endpoint became /api/5/*, and fs,
+    containers and sensors now arrive wrapped in {'data': [...]}. poll_unraid_and_scrutiny still polled
+    v4, got 404s, and the Unraid card showed 'Source poll failed' with no last successful read.
+    Proxmox (.3) is still on Glances 4 and its URLs are untouched. Idempotent."""
+    import re
+    if GLANCES_MARKER in source:
+        return source
+    v4 = "192.168.0.4:61208/api/4/"
+    if source.count(v4) != 7:
+        raise ValueError('Expected 7 Unraid Glances v4 fetches, found %d' % source.count(v4))
+    source = source.replace(v4, "192.168.0.4:61208/api/5/")
+    wrapped = re.compile(r"(fs|cons|sens) = (fetch_json\('http://192\.168\.0\.4:61208/api/5/(?:fs|containers|sensors)'(?:, timeout=1\.5)?\))")
+    if len(wrapped.findall(source)) != 3:
+        raise ValueError('Expected the fs, containers and sensors fetches to wrap')
+    source = wrapped.sub(lambda m: m.group(1) + ' = _dashboard_glances(' + m.group(2) + ')', source)
+    lines = source.splitlines(keepends=True)
+    tree = ast.parse(source)
+    insertion = next(n.lineno for n in tree.body if isinstance(n, ast.FunctionDef))
+    lines[insertion - 1:insertion - 1] = [GLANCES_MARKER + '\n' + GLANCES_HELPER + '\n']
+    result = ''.join(lines)
+    compile(result, '<dashboard>', 'exec')
+    return result
