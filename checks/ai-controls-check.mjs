@@ -30,6 +30,7 @@ try{
   await p.route('**/api/action/**',r=>r.abort());await p.route('**/api/qwen',r=>r.request().method()==='POST'?r.abort():r.continue());
   await p.route('**/api/action/ai-queue-release',r=>{posts.push(['ai-queue-release',r.request().postData(),r.request().headers()['x-dashboard-action']]);return r.fulfill({json:{ok:true,released:true,now_holder:null}})});
   await p.route('**/api/action/ai-pause',r=>{posts.push(['ai-pause',r.request().postData(),r.request().headers()['x-dashboard-action']]);return r.fulfill({json:{ok:true,paused:true,since:now,unloaded:{llama:'unloaded',kvllama:'unloaded',basalt:'not-loaded',inkbasalt:'not-loaded'}}})});
+  await p.route('**/api/action/ai-unload',r=>{posts.push(['ai-unload',r.request().postData(),r.request().headers()['x-dashboard-action']]);return r.fulfill({json:{ok:true,unloaded:{llama:'unloaded',kvllama:'unloaded',basalt:'not-loaded',inkbasalt:'not-loaded',q4basalt:'unloaded'}}})});
   await p.goto(base+'#/ai');
   const card=p.locator('.ai-queue-bar');   // design review 2026-11-27: the compact queue bar, not the old card
   await expect(card).toContainText('pi (agents)');
@@ -83,6 +84,18 @@ try{
   expect(bannerStyle.display).toBe('flex');
   expect(bannerStyle.background).toBe(bannerStyle.tertiary);
   expect(bannerStyle.background).not.toBe('rgba(0, 0, 0, 0)');
+  // 3b. Unload all: dialog first, POST /api/action/ai-unload without pausing AI.
+  const unloadBase=posts.filter(x=>x[0]==='ai-unload').length;
+  const unloadBtn=p.getByRole('button',{name:'Unload all'});
+  await expect(unloadBtn).toBeVisible();
+  await unloadBtn.click();
+  const udlg=p.getByRole('dialog');
+  await expect(udlg).toContainText('Unload all AI models?');
+  await udlg.getByRole('button',{name:'Unload all'}).click();
+  await expect(p.locator('.m3-snackbar-region')).toContainText('All AI engines unloaded');
+  await p.waitForTimeout(200);
+  expect(posts.filter(x=>x[0]==='ai-unload').length).toBe(unloadBase+1);
+  expect(posts.filter(x=>x[0]==='ai-unload').at(-1)[2]).toBe('1');
   // 4. Resume: dialog, POST {paused:false}, banner goes away.
   await p.getByRole('button',{name:'Resume AI'}).click();
   await expect(p.getByRole('dialog')).toContainText('Resume Local AI?');

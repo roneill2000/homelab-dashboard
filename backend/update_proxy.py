@@ -236,6 +236,18 @@ def handle(handler,post=False):
                 unloaded={'error':'The engines could not be unloaded; the pause is on regardless.'}
             answer(200,dict(ok=True,paused=True,since=state['since'],unloaded=unloaded));return True
         answer(200,dict(ok=True,paused=False));return True
+    if path=='/api/action/ai-unload' and post:
+        def answer(code,data):
+            qwen_proxy.send_json(handler,code,data)
+        if not qwen_proxy.same_origin(handler,'X-Dashboard-Action'):
+            answer(403,dict(ok=False,error='Use the homepage to run this action.'));return True
+        if not qwen_proxy.check_action_body(handler):return True
+        import ai_monitor
+        try:
+            unloaded=ai_monitor.unload_all_engines()
+        except Exception:
+            answer(503,dict(ok=False,error='The engines could not be unloaded.'));return True
+        answer(200,dict(ok=True,unloaded=unloaded));return True
     if path!='/api/updates':return False
     def reply(code,data):
         qwen_proxy.send_json(handler,code,data)

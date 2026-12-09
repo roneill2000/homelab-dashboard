@@ -278,6 +278,37 @@ class AiPauseRouteTests(unittest.TestCase):
             finally:
                 ai_monitor.PAUSE_FILE = orig
 
+    def test_unload_all_requires_action_header(self):
+        h = ActionHandler('/api/action/ai-unload', {'Host': '192.168.0.2'}, b'{}')
+        with patch.object(proxy, 'start_fleet_loop', return_value=False):
+            self.assertTrue(proxy.handle(h, post=True))
+        self.assertEqual(h.codes, [403])
+
+    def test_unload_all_unloads_engines_without_setting_pause(self):
+        with tempfile.TemporaryDirectory() as d:
+            orig = ai_monitor.PAUSE_FILE
+            ai_monitor.PAUSE_FILE = Path(d) / 'paused.json'
+            try:
+                unloaded = {'llama': 'unloaded', 'kvllama': 'unloaded', 'basalt': 'not-loaded', 'inkbasalt': 'not-loaded', 'q4basalt': 'unloaded'}
+                with patch.object(proxy, 'start_fleet_loop', return_value=False), \
+                     patch.object(ai_monitor, 'unload_all_engines', return_value=unloaded) as u:
+                    h = ActionHandler('/api/action/ai-unload', GUARD, b'{}')
+                    proxy.handle(h, post=True)
+                self.assertEqual(h.codes, [200])
+                self.assertEqual(h.payload(), dict(ok=True, unloaded=unloaded))
+                u.assert_called_once_with()
+                self.assertIsNone(ai_monitor.pause_state())
+            finally:
+                ai_monitor.PAUSE_FILE = orig
+
+    def test_unload_all_returns_503_when_unload_raises(self):
+        with patch.object(proxy, 'start_fleet_loop', return_value=False), \
+             patch.object(ai_monitor, 'unload_all_engines', side_effect=RuntimeError('boom')):
+            h = ActionHandler('/api/action/ai-unload', GUARD, b'{}')
+            proxy.handle(h, post=True)
+        self.assertEqual(h.codes, [503])
+        self.assertIs(h.payload()['ok'], False)
+
 
 class QueueReleaseHelperTests(unittest.TestCase):
     class Resp:
