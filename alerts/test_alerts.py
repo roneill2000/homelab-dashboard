@@ -610,8 +610,8 @@ class C200AlertTests(unittest.TestCase):
     """SPEC-c200-temps-20261203: the C200 has no other sender, so these thresholds are its only voice."""
 
     def probe(self, **over):
-        out = {'online': True, 'ip': '192.168.0.5', 'disk_pct': 6, 'sda_temp_c': 53.0, 'sdb_temp_c': 50.0,
-               'max_hdd_temp_c': 53.0, 'board_temp_c': 48.0, 'soc_temp_c': 71.8}
+        out = {'online': True, 'ip': '192.168.0.5', 'disk_pct': 6, 'sda_temp_c': 48.0, 'sdb_temp_c': 46.0,
+               'max_hdd_temp_c': 48.0, 'board_temp_c': 45.0, 'soc_temp_c': 71.8}
         out.update(over)
         return out
 
@@ -620,11 +620,11 @@ class C200AlertTests(unittest.TestCase):
         self.assertFalse(any(bad for bad, *_ in checks.values()), checks)
         self.assertEqual({k for k in checks}, {'c200-hdd-temp', 'c200-soc-temp', 'c200-disk'})
 
-    def test_58_is_a_warning_and_60_is_the_max_temp_alert(self):
-        warm = a.c200_checks(self.probe(sda_temp_c=58.0, max_hdd_temp_c=58.0))
+    def test_52_is_a_warning_and_60_is_the_max_temp_alert(self):
+        warm = a.c200_checks(self.probe(sda_temp_c=52.0, max_hdd_temp_c=52.0))
         self.assertTrue(warm['c200-hdd-temp'][0])
         self.assertEqual(warm['c200-hdd-temp'][3], 3)
-        self.assertIn('sda 58 °C, sdb 50 °C', warm['c200-hdd-temp'][2])   # both drives named, as on the card
+        self.assertIn('sda 52 °C, sdb 46 °C', warm['c200-hdd-temp'][2])   # both drives named, as on the card
         hot = a.c200_checks(self.probe(sdb_temp_c=60.0, max_hdd_temp_c=60.0))
         self.assertEqual(hot['c200-hdd-temp'][1], 'C200 drive at max temp')
         self.assertEqual(hot['c200-hdd-temp'][3], 5)
@@ -634,7 +634,7 @@ class C200AlertTests(unittest.TestCase):
         hot = a.c200_checks(self.probe(soc_temp_c=85.0))['c200-soc-temp']
         self.assertTrue(hot[0])
         self.assertEqual(hot[3], 3)
-        self.assertIn('board 48 °C', hot[2])
+        self.assertIn('board 45 °C', hot[2])
         self.assertFalse(a.c200_checks(self.probe(disk_pct=84))['c200-disk'][0])
         full = a.c200_checks(self.probe(disk_pct=85))['c200-disk']
         self.assertTrue((full[0], full[3]))

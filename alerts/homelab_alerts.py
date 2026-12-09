@@ -110,7 +110,8 @@ def checks(t, s, f, now):
 
 # The C200 has no other ntfy sender (see alerts/SENDERS.md), so these three checks are its only voice.
 # The readings are the box's own hwmon sensors, read by the fleet probe over SSH without spinning the disks
-# up. The thresholds are the spec's (SPEC-c200-temps-20261203 Part 4): a drive at 58/60 °C or an SoC at
+# up. Warn threshold lowered 58 -> 52 °C live on 4 Dec 2026 (hermes-changes, homelab-alerts.bak-20261204-c200-temp52);
+# committed to the repo 9 Dec 2026. A drive at 52/60 °C or an SoC at
 # 85 °C is not a busy moment on a two-bay box in an air-conditioned rack, it means airflow or a disk is wrong.
 def c200_checks(c200):
     """Drive temperature, SoC temperature and /mnt/data fullness for the CTERA C200 (SPEC-c200-temps-20261203).
@@ -128,9 +129,9 @@ def c200_checks(c200):
                        if value is not None)
     hottest = number('max_hdd_temp_c')
     if hottest is not None:
-        high, warm = hottest >= 60, hottest >= 58
+        high, warm = hottest >= 60, hottest >= 52
         out['c200-hdd-temp'] = (warm, 'C200 drive at max temp' if high else 'C200 drive running warm',
-                                (drives or f'Hottest drive {hottest:.0f} °C') + '; warns from 58 °C, max temp from 60 °C.',
+                                (drives or f'Hottest drive {hottest:.0f} °C') + '; warns from 52 °C, max temp from 60 °C.',
                                 5 if high else 3)
     soc, board = number('soc_temp_c'), number('board_temp_c')
     if soc is not None:
