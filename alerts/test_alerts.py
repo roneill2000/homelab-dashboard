@@ -366,6 +366,123 @@ class BasaltTaskExistsTests(unittest.TestCase):
             self.assertIsNone(a.basalt_task_exists())
 
 
+class CpuHogTests(unittest.TestCase):
+    """SPEC-cpu-hog-alerts-20261209: delta CPU between 5-minute runs, not ps %cpu lifetime averages."""
+
+    def proc(self, pid=100, start=1, cpu=0.0, scope='proxmox', cmd='sleep 3600', tty=1):
+        return (pid, start, cpu, tty, cmd, scope)
+
+    def streak(self, state, samples, step):
+        return a.cpu_hog_streaks(samples, state, step * 300)
+
+    def test_normal_daemon_high_cumulative_cpu_low_rate_never_alerts(self):
+        state, hogs = {}, {}
+        for i in range(1, 30):  # a daemon that already burned 100 CPU-hours, now at 1% of a core
+            hogs, state = self.streak(state, {'proxmox': [self.proc(cpu=360000 + i * 3)]}, i)
+        self.assertEqual(hogs, {})
+
+    def test_hot_under_two_hours_is_quiet_then_alerts_at_two_hours(self):
+        state, hogs = {}, {}
+        for i in range(1, 27):  # 100% of a core every 300 s: hot measured from run 2 (t=600), alerts at t=7800
+            hogs, state = self.streak(state, {'proxmox': [self.proc(cpu=i * 300)]}, i)
+            if i < 26:
+                self.assertEqual(hogs, {}, f'alerted too early at run {i}')
+        scope, pid, pct, dur, cmd, tty = hogs['proxmox'][0]
+        self.assertEqual((scope, pid, pct, round(dur, 1), tty), ('proxmox', 100, 100, 2.0, 1))
+
+    def test_brief_one_run_dip_below_fifty_keeps_the_streak(self):
+        state = {}
+        for i in range(1, 31):
+            state_entry = {'proxmox': [self.proc(cpu=i * 300)]}
+            if i == 20:
+                state_entry = {'proxmox': [self.proc(cpu=19 * 300 + 90)]}  # one run at 30%
+            hogs, state = self.streak(state, state_entry, i)
+        key = 'proxmox:100:1'
+        self.assertIsNotNone(state['procs'][key]['hot_since'], 'a single cool run must not clear the streak')
+        self.assertTrue(hogs.get('proxmox'))
+
+    def test_two_consecutive_cool_runs_reset(self):
+        state = {}
+        for i in range(1, 11):
+            cpu = i * 300 if i not in (9, 10) else 8 * 300 + 90
+            hogs, state = self.streak(state, {'proxmox': [self.proc(cpu=cpu)]}, i)
+        self.assertIsNone(state['procs']['proxmox:100:1']['hot_since'])
+        self.assertEqual(hogs, {})
+
+    def test_pid_reuse_with_a_new_starttime_is_a_new_process(self):
+        state = {}
+        for i in range(1, 31):  # pid 100 (starttime 1) hot for hours, alerting
+            hogs, state = self.streak(state, {'proxmox': [self.proc(cpu=i * 300)]}, i)
+        self.assertTrue(hogs.get('proxmox'))
+        # it exits; a new process reuses pid 100 with a huge lifetime CPU total but a new starttime
+        hogs, state = self.streak(state, {'proxmox': [self.proc(start=2, cpu=500000)]}, 31)
+        self.assertEqual(hogs, {}, 'PID reuse must not inherit the old streak or ps-style cumulative CPU')
+        self.assertNotIn('proxmox:100:1', state['procs'])
+
+    def test_a_long_gap_rebaselines_instead_of_rate(self):
+        state = {}
+        for i in range(1, 11):
+            hogs, state = self.streak(state, {'proxmox': [self.proc(cpu=i * 300)]}, i)
+        hogs, state = self.streak(state, {'proxmox': [self.proc(cpu=10 * 300 + 300 * 13)]}, 24)  # dt = 13 runs
+        self.assertIsNone(state['procs']['proxmox:100:1']['hot_since'])
+        self.assertEqual(hogs, {})
+
+    def test_ignored_keys_never_alert(self):
+        orig, a.CPU_HOG_IGNORE = a.CPU_HOG_IGNORE, {'proxmox:100:1'}
+        try:
+            state, hogs = {}, {}
+            for i in range(1, 40):
+                hogs, state = self.streak(state, {'proxmox': [self.proc(cpu=i * 300)]}, i)
+            self.assertEqual(hogs, {})
+        finally:
+            a.CPU_HOG_IGNORE = orig
+
+    def test_unreachable_host_is_omitted_and_exit_sends_a_recovery(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'cpu-hogs.json'
+            for i in range(1, 30):
+                hot = {'unraid': [self.proc(scope='unraid', cmd='./miner', cpu=i * 300)], 'proxmox': [self.proc()]}
+                checks = a.cpu_hog_checks(i * 300, hot, p)
+                self.assertIn('cpu-hog:unraid', checks)
+            self.assertTrue(checks['cpu-hog:unraid'][0])
+            # Unraid unreachable next run: its key is omitted - no false alert, no false recovery
+            checks = a.cpu_hog_checks(30 * 300, {'proxmox': [self.proc()]}, p)
+            self.assertNotIn('cpu-hog:unraid', checks)
+            # hog killed on a reachable Unraid: bad again on two runs, then the recovery via transitions()
+            sends, st = a.transitions({}, {'cpu-hog:unraid': (True, 'T', 'd', 3)})
+            sends, st = a.transitions(st, {'cpu-hog:unraid': (True, 'T', 'd', 3)})
+            self.assertEqual([x[1] for x in sends], ['down'])
+            checks = a.cpu_hog_checks(31 * 300, {'unraid': [], 'proxmox': [self.proc()]}, p)
+            self.assertFalse(checks['cpu-hog:unraid'][0])
+            sends, st = a.transitions(st, checks)
+            self.assertEqual([x[1] for x in sends], ['up'])
+
+    def test_alert_body_redacts_secrets_and_lists_scope_pid_pct_duration(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'cpu-hogs.json'
+            for i in range(1, 27):  # ends at t=7800: the run that crosses the 2 h threshold
+                hot = {'unraid': [self.proc(pid=42, scope='unraid', tty=0, cpu=i * 300,
+                                            cmd='python3 --api-key abc123 run.py password=hunter2')]}
+                checks = a.cpu_hog_checks(i * 300, hot, p)
+            self.assertTrue(checks['cpu-hog:unraid'][0])
+            bad, title, detail, prio = checks['cpu-hog:unraid']
+            self.assertTrue(bad); self.assertEqual((title, prio), ('Runaway CPU hog on Unraid', 3))
+            self.assertIn('unraid pid 42 100% for 2.0 h, no tty', detail)
+            self.assertIn('--api-key REDACTED', detail)
+            self.assertNotIn('abc123', detail)
+            self.assertNotIn('hunter2', detail)
+        self.assertEqual(a.page_for('cpu-hog:unraid'), 'fleet')
+
+    def test_redact_cmdline_forms(self):
+        out = a.redact_cmdline('curl -H "Authorization: Bearer tok99" --token xyz --user bob https://x')
+        self.assertNotIn('xyz', out); self.assertIn('--token REDACTED', out)
+        out = a.redact_cmdline('env GITHUB_TOKEN=ghp_secret git push')
+        self.assertNotIn('ghp_secret', out); self.assertIn('GITHUB_TOKEN=REDACTED', out)
+        self.assertEqual(a.redact_cmdline('python3 -m http.server'), 'python3 -m http.server')
+
+
 if __name__ == '__main__':
     unittest.main()
 

@@ -851,6 +851,180 @@ def cert_checks(now, names=None, chain=served_chain, key_file=CA_KEY):
             'lan-ca': (bool(ca), 'Caddy certificate authority problem', '; '.join(ca), 3)}
 
 
+# Runaway CPU hogs (SPEC-cpu-hog-alerts-20261209): a stuck loop or orphaned script burning a core for hours
+# (like the 38-hour Python script of 7 Dec) is caught by CPU burned between consecutive 5-minute runs, not by
+# ps %cpu, which is a lifetime average and hides a daemon that locked up for 3 hours. Notify only: nothing
+# is ever killed or reniced automatically.
+CPU_HOG_HOT = 0.70        # cores burned in the window that starts/keeps a hot streak
+CPU_HOG_COOL = 0.50       # a run below this counts toward the cool reset (survives brief I/O dips)
+CPU_HOG_COOL_RUNS = 2     # consecutive runs below CPU_HOG_COOL clear the streak
+CPU_HOG_MIN_S = 7200      # alert after 2 h sustained, clean headroom over normal builds/transcodes/backups
+CPU_HOG_MAX_DT = 1800     # a bigger gap (reboot, paused timer) re-baselines instead of computing a rate
+CPU_HOG_IGNORE = set()    # host:pid:starttime keys never alerted on (add a legit multi-hour job if one trips)
+CPU_HOG_FILE = Path('/var/lib/homelab-alerts/cpu-hogs.json')
+CPU_HOG_HOSTS = {'unraid': ['ssh', 'unraid'],
+                 'orangepi': ['ssh', '-i', '/root/.ssh/id_orangepi', 'root@192.168.0.10']}
+CPU_HOG_LABEL = {'proxmox': 'Proxmox', 'unraid': 'Unraid', 'orangepi': 'Orange Pi'}
+
+# One short remote program (piped over SSH to `timeout -k 5 8 python3 -`): pid starttime cpu_sec tty_nr cmdline
+# for every non-kernel process. Same fields the local /proc walk reads.
+CPU_SAMPLE_SCRIPT = (
+    "import glob, os\n"
+    "tck = os.sysconf('SC_CLK_TCK')\n"
+    "for d in glob.glob('/proc/[0-9]*'):\n"
+    "    try:\n"
+    "        s = open(d + '/stat').read()\n"
+    "        c = open(d + '/cmdline', 'rb').read().replace(b'\\x00', b' ').decode('utf-8', 'replace').strip()\n"
+    "        if not c:\n"
+    "            continue\n"
+    "        r = s[s.rfind(')') + 2:].split()\n"
+    "        print(d[6:], r[19], round((int(r[11]) + int(r[12])) / tck, 3), r[4], c)\n"
+    "    except OSError:\n"
+    "        pass\n"
+)
+
+
+def proc_samples():
+    """[(pid, starttime, cpu_sec, tty_nr, cmdline, scope)] for every non-kernel process on the Proxmox host;
+    Proxmox sees host and LXC processes directly, and /proc/<pid>/cgroup tags each one 'LXC <vmid>' or 'proxmox'."""
+    tck = os.sysconf('SC_CLK_TCK')
+    out = []
+    try:
+        names = os.listdir('/proc')
+    except OSError:
+        return out
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            stat = Path(f'/proc/{name}/stat').read_text()
+            cmdline = Path(f'/proc/{name}/cmdline').read_bytes().replace(b'\x00', b' ').decode('utf-8', 'replace').strip()
+            cgroup = Path(f'/proc/{name}/cgroup').read_text()
+        except OSError:
+            continue  # exited between listing and reading
+        if not cmdline:
+            continue  # kernel thread
+        try:
+            rest = stat[stat.rfind(')') + 2:].split()  # rest[0] is field 3, so 1-based field n is rest[n-3]
+            lxc = re.search(r'/lxc/(\d+)', cgroup)
+            out.append((int(name), int(rest[19]), (int(rest[11]) + int(rest[12])) / tck, int(rest[4]), cmdline,
+                        f'LXC {lxc.group(1)}' if lxc else 'proxmox'))
+        except (ValueError, IndexError):
+            continue
+    return out
+
+
+def remote_cpu_samples(base, label):
+    """The same sample over one short SSH call. None when the host is unreachable: that host is then left out
+    of the run entirely, so an unreachable host never delays the rest (<= 8 s remote, 15 s local cap) and never
+    causes a false alert or a false recovery."""
+    try:
+        r = subprocess.run(base + ['timeout', '-k', '5', '8', 'python3', '-'], input=CPU_SAMPLE_SCRIPT,
+                           capture_output=True, text=True, timeout=15)
+        if r.returncode != 0:
+            return None
+        out = []
+        for line in r.stdout.splitlines():
+            parts = line.split(None, 4)
+            if len(parts) == 5:
+                try:
+                    out.append((int(parts[0]), int(parts[1]), float(parts[2]), int(parts[3]), parts[4], label))
+                except ValueError:
+                    continue
+        return out
+    except Exception:
+        return None
+
+
+_SECRET_ARG = re.compile(r'(?i)([\w.-]*(?:pass|pwd|token|secret|key|auth|cred)[\w.-]*=)\S+')
+_SECRET_FLAG = re.compile(r'(?i)(--[\w.-]*(?:pass|pwd|token|secret|key|auth|cred)[\w.-]*)(=|\s+)(\S+)')
+
+
+def redact_cmdline(cmd):
+    """Mask secret-looking values in a command line before it is stored in an alert or a log: name=value with a
+    secret-looking name (env style), and --flag value / --flag=value forms."""
+    cmd = _SECRET_ARG.sub(r'\1REDACTED', cmd)
+    return _SECRET_FLAG.sub(lambda m: m.group(1) + m.group(2) + 'REDACTED', cmd)
+
+
+def cpu_hog_streaks(samples, state, now):
+    """Track hot streaks in the state dict across runs. samples: {host: [proc, ...]} (a host absent from it is
+    unreachable and its entries are kept for later). Returns ({host: [(scope, pid, pct, duration_h, cmdline, tty_nr)]},
+    new_state); state entries are keyed host:pid:starttime, immune to PID reuse."""
+    procs = dict((state or {}).get('procs') or {})
+    hogs, live = {}, set()
+    for host, plist in samples.items():
+        found = []
+        for pid, starttime, cpu_sec, tty_nr, cmdline, scope in plist:
+            key = f'{host}:{pid}:{starttime}'
+            live.add(key)
+            if key in CPU_HOG_IGNORE:
+                procs[key] = {'ts': now, 'cpu_sec': cpu_sec}
+                continue
+            prev = procs.get(key)
+            hot_since, cool, rate = (prev or {}).get('hot_since'), (prev or {}).get('cool') or 0, None
+            if prev and prev.get('ts') is not None:
+                dt = now - prev['ts']
+                if dt > CPU_HOG_MAX_DT:   # reboot or long pause: re-baseline, no streak carried over
+                    hot_since, cool = None, 0
+                elif dt > 0:
+                    delta = cpu_sec - (prev.get('cpu_sec') or 0)
+                    rate = delta / dt if delta >= 0 else None  # a negative delta is a reading error: ignore it
+            if rate is not None:
+                if rate >= CPU_HOG_HOT:
+                    hot_since, cool = hot_since or now, 0
+                elif rate < CPU_HOG_COOL:
+                    cool += 1
+                    if cool >= CPU_HOG_COOL_RUNS:
+                        hot_since, cool = None, 0
+                else:   # between the thresholds: keep the streak, but the dip counter starts over
+                    cool = 0
+            procs[key] = {'ts': now, 'cpu_sec': cpu_sec, 'hot_since': hot_since, 'cool': cool,
+                          'rate': rate if rate is not None else (prev or {}).get('rate')}
+            if hot_since is not None and now - hot_since >= CPU_HOG_MIN_S:
+                found.append((scope, pid, int((rate if rate is not None else procs[key]['rate'] or 0) * 100),
+                              (now - hot_since) / 3600, cmdline, tty_nr))
+        if found:
+            hogs[host] = found
+    # a process that is gone is pruned; entries of unreachable hosts stay until that host answers again
+    procs = {k: v for k, v in procs.items() if k.split(':', 1)[0] not in samples or k in live}
+    return hogs, {'procs': procs}
+
+
+def cpu_hog_checks(now, samples=None, path=CPU_HOG_FILE):
+    """One alert key per host, bad while any process there sustained >= CPU_HOG_HOT of a core for >= 2 h.
+    A reachable host with no hogs still reports (False, ...) so transitions() sends the recovery when the hog
+    exits or is killed. An unreachable host is omitted for that run."""
+    if samples is None:
+        samples = {'proxmox': proc_samples()}
+        for host, base in CPU_HOG_HOSTS.items():
+            procs = remote_cpu_samples(base, host)
+            if procs is not None:
+                samples[host] = procs
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        state = {}
+    hogs, new_state = cpu_hog_streaks(samples, state, now)
+    new_state['ts'] = int(now)
+    write_json(path, new_state)
+    out = {}
+    for host in ('proxmox', 'unraid', 'orangepi'):
+        if host not in samples:
+            continue  # unreachable: omit the key this run - no false alert, no false recovery
+        label, found = CPU_HOG_LABEL[host], sorted(hogs.get(host) or [], key=lambda h: -h[2])
+        if found:
+            lines = [f'{scope} pid {pid} {pct}% for {dur:.1f} h' + ('' if tty else ', no tty')
+                     + f' - {redact_cmdline(cmd)[:140]}' for scope, pid, pct, dur, cmd, tty in found]
+            n = len(found)
+            out[f'cpu-hog:{host}'] = (True, f'Runaway CPU hog{"s" if n > 1 else ""} on {label}',
+                                      f'{n} process{"es" if n > 1 else ""} at >= {int(CPU_HOG_HOT * 100)}% of a core for over {CPU_HOG_MIN_S // 3600} h:\n'
+                                      + '\n'.join(lines) + '\nAlert only - nothing is killed automatically.', 3)
+        else:
+            out[f'cpu-hog:{host}'] = (False, f'No runaway CPU hogs on {label}', '', 3)
+    return out
+
+
 def hold_for_maintenance(sends, state, snoozed):
     """While alerts are snoozed, new problems are not sent and stay un-alerted, so anything still bad when the snooze
     ends alerts on the next run. Recoveries of earlier alerts still go out."""
@@ -908,7 +1082,8 @@ PAGES = (('cloud-', 'infra'), ('config-backup', 'infra'), ('restore-', 'infra'),
          ('c200-hdd', 'storage'), ('c200-smart', 'storage'), ('c200-mirror', 'storage'), ('c200-btrfs', 'storage'),
          ('c200-scrub', 'storage'), ('c200-', 'fleet'),
          ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
-         ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'))
+         ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'),
+         ('cpu-hog:', 'fleet'))
 SNOOZE = ('http, Snooze 2 h, http://192.168.0.2/api/action/maintenance, method=POST, headers.X-Dashboard-Action=1, '
           'headers.Content-Type=application/json, body=\'{"minutes":120}\', clear=true')
 
@@ -1030,6 +1205,10 @@ def main(argv):
         current.update(cert_checks(now))
     except Exception:
         pass
+    try:
+        current.update(cpu_hog_checks(now))
+    except Exception:
+        pass  # CPU hog sampling (local /proc walk + two short SSH calls) never breaks the rest of the run
     sends, state = transitions(prev, current)
     snooze = safe('/api/maintenance')  # dashboard unreachable: not snoozed (alerts fail open)
     sends = hold_for_maintenance(sends, state, bool(isinstance(snooze, dict) and snooze.get('active') is True))
