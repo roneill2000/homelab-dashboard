@@ -34,11 +34,9 @@ from pathlib import Path
 
 CFG = Path('/var/backups/homelab-configs')                  # nightly 00:45 homelab-config-backup
 DUMP = Path('/mnt/pve/unraid/dump')                         # nightly 01:00 vzdump, Unraid share
-PIHOLE = Path('/mnt/pve/unraid/backups/pihole/archives')    # backup-pihole.sh, unscheduled
 REPORT = Path('/var/lib/homelab-restore-verify/last.json')
 CADDY_CT = '115'                                            # LXC that runs caddy
 MAX_AGE_S = 36 * 3600                                       # nightly jobs
-PIHOLE_MAX_AGE_S = 8 * 86400                                # backup-pihole.sh keeps 7 daily archives
 STREAM_MAX = 512 * 1024 * 1024                              # never read a bigger archive off the NAS
 PROBE_BYTES = 8 * 1024 * 1024                               # frame test for archives above STREAM_MAX
 MIN_SIZE = 1024                                             # a valid archive is never this small
@@ -356,32 +354,14 @@ def verify_vzdump_stream(rec, tmp):
                   f'test whole, job log says Finished Backup')
 
 
-def verify_pihole_rsync(rec, tmp):
-    """backup-pihole.sh's rsync archive. required=False: nothing schedules that script any more and
-    Pi-hole config is covered nightly by the pihole-config target, so it cannot decide the result."""
-    found = newest(PIHOLE / 'pihole_backup_*.tar.gz')
-    if not found:
-        return False, f'no archive matches pihole_backup_*.tar.gz in {PIHOLE}'
-    path, st = found
-    fill(rec, path, st)
-    if st.st_size < MIN_SIZE:
-        return False, f'{path.name} is only {human(st.st_size)}'
-    if rec['age_s'] > PIHOLE_MAX_AGE_S:
-        return False, (f'newest archive is {age_str(rec["age_s"])} old (limit {age_str(PIHOLE_MAX_AGE_S)}); '
-                       f'backup-pihole.sh has no timer or cron entry, so the job looks retired')
-    rc, out = run(['tar', '-tzf', str(path)], timeout=300)          # list only, gravity.db is not unpacked
-    if rc != 0:
-        return False, f'{path.name}: {tail(out)}'
-    return True, f'{len(out.splitlines())} members listed (contents not unpacked: gravity.db only grows)'
-
-
 def build_targets():
     targets = [(name, True, partial(verify_config_tar, pattern=pattern, keys=keys, parses=parses, name=name))
                for name, pattern, keys, parses in CONFIG_TARGETS]
+    # backup-pihole.sh was retired on 10 Dec 2026 (no timer, no cron, newest archive 86 days old, and its
+    # archives were a backup of a backup); Pi-hole config is verified nightly by the pihole-config target.
     targets += [('caddy-config', True, verify_caddy_config),
                 ('vzdump-archives', True, verify_vzdump_coverage),
-                ('vzdump-stream', True, verify_vzdump_stream),
-                ('pihole-rsync-archive', False, verify_pihole_rsync)]
+                ('vzdump-stream', True, verify_vzdump_stream)]
     return targets
 
 
