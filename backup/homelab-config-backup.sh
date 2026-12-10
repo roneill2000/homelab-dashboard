@@ -25,7 +25,7 @@ save_metrics() {  # dashboard metrics.sqlite3 from LXC 104: consistent snapshot,
   local out="$D/dashboard-metrics-$STAMP.sqlite3.gz" tmpf="/tmp/hcb-metrics-$$.sqlite3"
   pct exec 104 -- rm -f /tmp/metrics-backup.sqlite3
   if pct exec 104 -- sqlite3 /var/lib/homelab-dashboard/metrics.sqlite3 ".backup /tmp/metrics-backup.sqlite3" 2>/dev/null \
-     && pct pull "104:/tmp/metrics-backup.sqlite3" "$tmpf" 2>/dev/null \
+     && pct pull 104 /tmp/metrics-backup.sqlite3 "$tmpf" 2>/dev/null \
      && [ "$(head -c 15 "$tmpf")" = "SQLite format 3" ] \
      && gzip -c "$tmpf" > "$out.part" && gunzip -t "$out.part" 2>/dev/null && [ "$(stat -c %s "$out.part")" -gt 1024 ]; then
     chmod 600 "$out.part"; mv "$out.part" "$out"
