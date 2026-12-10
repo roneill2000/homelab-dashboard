@@ -1221,6 +1221,11 @@ DEPLOYED_SHA = Path('/var/lib/homelab-dashboard/deployed-sha')
 # (repo-relative file, live path on this host, short name shown in the UI and the digest)
 LIVE_DEPLOYED = (('updates/homelab_update.py', '/usr/local/sbin/homelab-update', 'homelab-update'),
                  ('alerts/homelab_alerts.py', '/usr/local/bin/homelab-alerts', 'homelab-alerts'))
+# Proxmox-local alert senders tracked in git (10 Dec 2026 sender audit, alerts/SENDERS.md): same
+# byte-compare as LIVE_DEPLOYED, all on this host, so no extra SSH per poll. The senders that
+# hardcode an ntfy topic or token (watchdog, smart-notify, fix-unraid-mount) stay host-only.
+LIVE_SENDERS = (('alerts/senders/proxmox/homelab-cloud-backup', '/usr/local/sbin/homelab-cloud-backup', 'homelab-cloud-backup'),
+                ('alerts/senders/proxmox/homelab-config-backup', '/usr/local/sbin/homelab-config-backup', 'homelab-config-backup'))
 STAGED_LIST_MAX = 12
 
 
@@ -1245,9 +1250,9 @@ def parse_staged(deployed, head, log_text, drift, list_max=STAGED_LIST_MAX):
                 count=len(commits), commits=commits[:list_max], drift=list(drift))
 
 
-def staged_status(repo=REPO, deployed_file=DEPLOYED_SHA, live=LIVE_DEPLOYED, list_max=STAGED_LIST_MAX):
+def staged_status(repo=REPO, deployed_file=DEPLOYED_SHA, live=LIVE_DEPLOYED + LIVE_SENDERS, list_max=STAGED_LIST_MAX):
     """How far the repo is ahead of the deployed code: commits past the recorded SHA, plus byte
-    drift of the installed scripts. Never raises: the health probe must not fail over this check."""
+    drift of the installed scripts and the Proxmox-local tracked senders. Never raises: the health probe must not fail over this check."""
     try:
         try:
             deployed = deployed_file.read_text().strip().splitlines()[0].strip().lower()

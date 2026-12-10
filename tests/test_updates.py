@@ -832,7 +832,26 @@ class StagedDeployTests(unittest.TestCase):
     def test_parse_staged_truncates_long_subjects(self):
         s = u.parse_staged('a' * 40, 'b' * 40, 'abc1234\x1f' + 'x' * 300, ['homelab-update'])
         self.assertEqual(len(s['commits'][0]['subject']), 100)
-        self.assertEqual(s['drift'], ['homelab-update'])
+
+    def test_tracked_senders_join_the_default_drift_check(self):
+        # Proxmox-local senders are byte-compared like the deployed scripts (10 Dec 2026 audit).
+        self.assertEqual([rel for rel, _, _ in u.LIVE_SENDERS],
+                         ['alerts/senders/proxmox/homelab-cloud-backup',
+                          'alerts/senders/proxmox/homelab-config-backup'])
+        self.assertEqual(u.staged_status.__defaults__[2], u.LIVE_DEPLOYED + u.LIVE_SENDERS)
+
+    def test_sender_drift_is_named_next_to_deployed_scripts(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, git = self.make_repo(d)
+            (repo / 'alerts' / 'senders').mkdir()
+            (repo / 'alerts' / 'senders' / 'homelab-config-backup').write_text('save router ...\n')
+            git('add', '-A'); git('commit', '-qm', 'senders: track config backup')
+            (Path(d) / 'deployed-sha').write_text(git('rev-parse', 'HEAD').stdout.strip() + '\n')
+            live = self.live_files(repo, d) + (('alerts/senders/homelab-config-backup',
+                                                str(Path(d) / 'sender'), 'homelab-config-backup'),)
+            Path(d, 'sender').write_text('tampered\n')  # live sender drifted from the repo copy
+            s = u.staged_status(repo=repo, deployed_file=Path(d) / 'deployed-sha', live=live)
+        self.assertEqual((s['count'], s['drift']), (0, ['homelab-config-backup']))
 
     def test_health_attaches_the_staged_section(self):
         marker = dict(available=True, count=1, commits=[dict(sha='abc1234', subject='x')], drift=[], deployed_sha='a' * 12, head='b' * 12)

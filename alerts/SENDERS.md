@@ -69,3 +69,22 @@ The other three also open the app (30 Oct), each still sending every event once:
 - **NetAlertX** (LXC 102): `NTFY_CUSTOM_HEADERS=['Click: homelab://view/network']` (backup `app.conf.bak-20261030-click`); its own Open Dashboard button stays.
 
 The Android app's own 15-minute problem check is off by default since v1.6 (pref `app_alerts`). Backups: the relay files are in the Orange Pi config backup; Scrutiny and the Unraid agent are in unraid-restic (appdata, flash); NetAlertX in the LXC 102 vzdump.
+
+## Tracked in git (sender audit, 10 Dec 2026)
+
+Every live alert script was audited for hardcoded ntfy topics, tokens and WAN IPs. Clean scripts are
+committed under `alerts/senders/` and byte-compared live-vs-repo by `homelab-update`
+(`staged.drift` in `/api/fleet`, Proxmox-local only — no SSH per poll). After changing a tracked
+script on the host, commit the new copy; the drift check then reports it until the repo matches.
+
+| Sender | Live path | Repo path |
+| --- | --- | --- |
+| homelab-cloud-backup | Proxmox `/usr/local/sbin/homelab-cloud-backup` | `alerts/senders/proxmox/homelab-cloud-backup` |
+| homelab-config-backup | Proxmox `/usr/local/sbin/homelab-config-backup` | `alerts/senders/proxmox/homelab-config-backup` |
+
+Host-only (hardcoded ntfy topic or token; tracked only after the secret is externalized to a 0600
+env/config file on the host): `homelab-health-watchdog.sh` and `smart-notify.sh` and
+`fix-unraid-mount.sh` (Proxmox, topic in the script — the watchdog's `TOPIC=` is also read by
+homelab-cloud-backup at runtime), `ddns-update.sh` (Orange Pi, DuckDNS token + topic), Unraid
+`.../dynamix/notifications/agents/ntfy.sh` (topic in the script). homelab-alerts, homelab-why and
+kuma-ntfy-relay were already tracked above.
