@@ -50,12 +50,15 @@ def tree_dirty(root=ROOT):
 
 
 def record_deployed_sha(sha, run=subprocess.run):
-    """Write the deployed SHA on Proxmox (atomic-ish: written whole with printf). Returns False on
-    failure; the caller warns rather than failing an otherwise healthy deploy."""
+    """Write the deployed SHA on Proxmox (written whole with printf, then moved into place). Returns
+    False on failure; the caller warns rather than failing an otherwise healthy deploy. The remote
+    command is ONE ssh argument: ssh joins argv before the remote shell parses it, so
+    ['sh', '-c', cmd] arrives as `sh -c mkdir -p ... && ...` and the && chain runs in the login
+    shell with a bare operand-less mkdir (that broke the 10 Dec deploy at 04:54)."""
     cmd = (f"mkdir -p /var/lib/homelab-dashboard && printf '{sha}\\n' > {DEPLOYED_SHA_REMOTE}.new "
            f"&& chmod 644 {DEPLOYED_SHA_REMOTE}.new && mv {DEPLOYED_SHA_REMOTE}.new {DEPLOYED_SHA_REMOTE}")
     try:
-        r = run(['ssh', '-o', 'BatchMode=yes', 'root@192.168.0.3', 'sh', '-c', cmd], capture_output=True, text=True)
+        r = run(['ssh', '-o', 'BatchMode=yes', 'root@192.168.0.3', cmd], capture_output=True, text=True)
         return getattr(r, 'returncode', 1) == 0
     except Exception:
         return False

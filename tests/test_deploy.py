@@ -60,10 +60,14 @@ class DeployedShaTests(unittest.TestCase):
         answer = lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0)
         self.assertTrue(deploy.record_deployed_sha('a' * 40, run=answer))
         self.assertEqual(len(calls), 1)
-        remote = calls[0][-1]
+        argv = calls[0]
+        self.assertEqual(argv[:2], ['ssh', '-o'])
+        # the remote command must be ONE ssh argument (argv[4]): ssh joins argv, so a separate
+        # 'sh', '-c' pair lands on the remote shell as `sh -c mkdir ... && ...` and breaks the chain
+        self.assertEqual(len(argv), 5)
+        remote = argv[4]
         self.assertIn('/var/lib/homelab-dashboard/deployed-sha', remote)
         self.assertIn('a' * 40, remote)
-        self.assertEqual(calls[0][:2], ['ssh', '-o'])
 
     def test_record_failure_is_reported_and_never_raises(self):
         self.assertFalse(deploy.record_deployed_sha('a' * 40, run=lambda cmd, **kw: SimpleNamespace(returncode=1)))
