@@ -78,7 +78,8 @@ def build(payload):
     if status not in (0, 1) or not mon.get('name'):
         return None
     name, down = str(mon['name'])[:100], status == 0
-    msg = str(beat.get('msg') or payload.get('msg') or '')[:1500]
+    raw_msg = str(beat.get('msg') or payload.get('msg') or '').strip()[:1500]
+    msg = '' if raw_msg.upper() == 'N/A' else raw_msg
     sid = 'kuma-' + re.sub(r'[^A-Za-z0-9_-]', '-', str(mon.get('id', name)))[:40]
     headers = {'Title': header_text(('' if down else 'RECOVERED: ') + name + (' is down' if down else '') + ' [Uptime Kuma]'),
                'Priority': '5' if down else '3', 'Tags': 'red_circle' if down else 'green_circle',
@@ -86,7 +87,9 @@ def build(payload):
     if down:
         why = WHY + '?' + urllib.parse.urlencode({'title': f'{name} is down (Uptime Kuma)', 'detail': msg[:600]})
         headers['Actions'] = f'http, Ask AI, {why}, method=POST, clear=true; ' + SNOOZE
-    body = msg or (f'{name} is not responding.' if down else f'{name} is back up.')
+    ping = beat.get('ping')
+    ping_txt = f' ({ping} ms)' if (not down and ping is not None) else ''
+    body = msg or (f'{name} is not responding.' if down else f'{name} is back up{ping_txt}.')
     return sid, down, headers, body
 
 
