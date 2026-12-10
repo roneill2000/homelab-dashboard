@@ -4,14 +4,17 @@
 For every real backup target the drill finds the newest archive, extracts it into a throwaway
 /tmp/homelab-restore-verify-* directory and proves the contents are usable: sqlite3
 integrity_check for databases, tomllib/json parsing for config files, `caddy validate` for the
-Caddyfile (fed over stdin to caddy inside LXC 115, so nothing is written there), and a full
-`zstd -t` stream test for the newest small VZDump archive.
+Caddyfile (fed over stdin to caddy inside LXC 115, so nothing is written there), a full
+`zstd -t` stream test for the newest small VZDump archive, and a real restore-and-boot proof of
+the newest CT 105 archive on a throwaway VMID and uplink-less bridge.
 
 Safety: no live backup and no live config is ever created, overwritten, moved or deleted. Only the
-temp dir is written, and it is removed on exit, even on error. Nothing is decrypted, no file
-contents or secret values are printed, and no archive bigger than STREAM_MAX is pulled off the
-Unraid share. Every network-mount read goes through a command with a timeout, so a hung mount
-fails its target instead of hanging the drill.
+temp dir is written, and it is removed on exit, even on error. The boot proof's only writes are
+the throwaway VMID 900, its LV on local-lvm and the bridge vmbr99 - all refused when already
+present, all torn down in a finally: block even on failure, so the live guest (.14) is never
+touched. Nothing is decrypted, no file contents or secret values are printed, and no archive
+bigger than STREAM_MAX is pulled off the Unraid share. Every network-mount read goes through a
+command with a timeout, so a hung mount fails its target instead of hanging the drill.
 
 Writes /var/lib/homelab-restore-verify/last.json, read by alerts/homelab_alerts.py and the
 dashboard Storage/Backups row. Exits 0 only when every required target passed; a target marked
@@ -354,14 +357,140 @@ def verify_vzdump_stream(rec, tmp):
                   f'test whole, job log says Finished Backup')
 
 
+def verify_dashboard_metrics(rec, tmp):
+    """Nightly LXC 104 metrics DB (homelab-config-backup save_metrics): decompress the newest snapshot
+    into the temp dir and prove it with PRAGMA integrity_check, real tables and real rows."""
+    found = newest(CFG / 'dashboard-metrics-*.sqlite3.gz')
+    if not found:
+        return False, f'no archive matches dashboard-metrics-*.sqlite3.gz in {CFG}'
+    path, st = found
+    rec.update(archive=path.name, size_bytes=st.st_size, age_s=int(time.time() - st.st_mtime))
+    stale = check_age(rec)
+    if stale:
+        return False, stale
+    db = tmp / 'dashboard-metrics.sqlite3'
+    rc, out = run(['sh', '-c', f'gunzip -c {shlex.quote(str(path))} > {shlex.quote(str(db))}'], timeout=300)
+    if rc != 0:
+        return False, f'{path.name}: gunzip failed: {tail(out)}'
+    ok, detail = parse_sqlite(db)
+    if not ok:
+        return False, f'{path.name}: {detail}'
+    try:                                            # a backup of an empty database proves nothing
+        conn = sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=20)
+        try:
+            rows = 0
+            for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+                rows += conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return False, f'{path.name}: row count failed: {type(exc).__name__}'
+    if not rows:
+        return False, f'{path.name}: every table is empty'
+    return True, f'{detail}, {rows} rows total'
+
+
+BOOT_SRC_VMIT = 105                                # speedtest-tracker: small, non-critical
+BOOT_VMID = 900                                    # throwaway VMID; the drill refuses to run if it exists
+BOOT_BRIDGE = 'vmbr99'                             # throwaway uplink-less bridge; refused if it exists
+BOOT_DB = '/opt/speedtest-tracker/database/database.sqlite'
+
+
+def verify_vzdump_boot(rec, tmp):
+    """Monthly pct restore boot proof (SPEC-restore-drill-phase2): restore the newest CT 105 archive
+    to the throwaway VMID on an isolated bridge (no ports, no IPv4, onboot 0) so it can never
+    conflict with the live guest (.14), prove systemd boots, the app answers HTTP and the SQLite DB
+    reads, then tear the container, its LV and the bridge down in a finally: block even on failure.
+    Nothing else on the host is read, written or deleted."""
+    if BOOT_VMID == BOOT_SRC_VMIT:
+        return False, 'BOOT_VMID equals the live guest; refusing'
+    rc, out = run(['pct', 'status', str(BOOT_VMID)], timeout=30)
+    if rc == 0:
+        return False, f'VMID {BOOT_VMID} already exists ({tail(out)}); refusing to touch it'
+    rc, out = run(['ip', 'link', 'show', BOOT_BRIDGE], timeout=30)
+    if rc == 0:
+        return False, f'bridge {BOOT_BRIDGE} already exists; refusing to use it'
+    found = newest(DUMP / f'vzdump-lxc-{BOOT_SRC_VMIT}-*.tar.zst')
+    if not found:
+        return False, f'no vzdump-lxc-{BOOT_SRC_VMIT}-*.tar.zst readable in {DUMP}'
+    path, st = found
+    fill(rec, path, st)
+    stale = check_age(rec)
+    if stale:
+        return False, stale
+    verdict, detail, problem = False, '', ''
+    bridge_up = restored = False
+    try:
+        rc, out = run(['ip', 'link', 'add', 'name', BOOT_BRIDGE, 'type', 'bridge'], timeout=30)
+        if rc != 0:
+            return False, f'cannot create {BOOT_BRIDGE}: {tail(out)}'
+        bridge_up = True
+        run(['ip', 'link', 'set', BOOT_BRIDGE, 'up'], timeout=30)  # best effort: no ports, no IPv4, never onboot
+        rc, out = run(['pct', 'restore', str(path), str(BOOT_VMID), '--storage', 'local-lvm', '--unique', '1'],
+                      timeout=3600)
+        if rc != 0:
+            return False, f'pct restore of {path.name} to VMID {BOOT_VMID}: {tail(out)}'
+        restored = True
+        # The throwaway gets zero LAN presence: the isolated bridge only, no address, no gateway, no onboot.
+        rc, out = run(['pct', 'set', str(BOOT_VMID), '-net0', f'name=eth0,bridge={BOOT_BRIDGE},type=veth',
+                       '-onboot', '0'], timeout=60)
+        if rc != 0:
+            return False, f'pct set net0/onboot on {BOOT_VMID}: {tail(out)}'
+        rc, out = run(['pct', 'start', str(BOOT_VMID)], timeout=600)
+        if rc != 0:
+            return False, f'pct start {BOOT_VMID}: {tail(out)}'
+        boot = ''
+        deadline = time.time() + 240
+        while time.time() < deadline:                       # systemd up: rc 0 = running, else 'degraded'
+            rc, boot = run(['pct', 'exec', str(BOOT_VMID), '--', 'systemctl', 'is-system-running'], timeout=30)
+            if rc == 0 or boot == 'degraded':
+                break
+            time.sleep(10)
+        if boot not in ('running', 'degraded'):
+            return False, f'CT {BOOT_VMID} systemd state after 240 s: {tail(boot)}'
+        code = ''
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            rc, out = run(['pct', 'exec', str(BOOT_VMID), '--', 'curl', '-sL', '-o', '/dev/null',
+                           '-w', '%{http_code}', 'http://127.0.0.1/'], timeout=60)
+            code = out.strip()[-3:]
+            if code == '200':
+                break
+            time.sleep(10)
+        if code != '200':
+            return False, f'app in CT {BOOT_VMID} answered HTTP {code or "nothing"}, wanted 200'
+        rc, out = run(['pct', 'exec', str(BOOT_VMID), '--', 'sqlite3', BOOT_DB, 'PRAGMA integrity_check'],
+                      timeout=60)
+        if rc != 0 or out.strip() != 'ok':
+            return False, f'sqlite integrity_check on {BOOT_DB} in CT {BOOT_VMID}: {tail(out)}'
+        verdict = True
+        detail = (f'restored {human(st.st_size)} of {path.name} to throwaway VMID {BOOT_VMID} on uplink-less '
+                  f'{BOOT_BRIDGE}: booted ({boot}), HTTP 200, {BOOT_DB} integrity ok')
+    finally:
+        if restored:
+            run(['pct', 'stop', str(BOOT_VMID)], timeout=300)
+            rc, out = run(['pct', 'destroy', str(BOOT_VMID), '--purge'], timeout=600)
+            if rc != 0:
+                problem += f'pct destroy {BOOT_VMID}: {tail(out)}; '
+        if bridge_up:
+            rc, out = run(['ip', 'link', 'del', BOOT_BRIDGE], timeout=60)
+            if rc != 0:
+                problem += f'ip link del {BOOT_BRIDGE}: {tail(out)}; '
+    if problem:
+        return False, f'TEARDOWN INCOMPLETE: {problem.strip("; ")}'
+    return verdict, detail
+
+
 def build_targets():
     targets = [(name, True, partial(verify_config_tar, pattern=pattern, keys=keys, parses=parses, name=name))
                for name, pattern, keys, parses in CONFIG_TARGETS]
     # backup-pihole.sh was retired on 10 Dec 2026 (no timer, no cron, newest archive 86 days old, and its
     # archives were a backup of a backup); Pi-hole config is verified nightly by the pihole-config target.
     targets += [('caddy-config', True, verify_caddy_config),
+                ('dashboard-metrics', True, verify_dashboard_metrics),
                 ('vzdump-archives', True, verify_vzdump_coverage),
-                ('vzdump-stream', True, verify_vzdump_stream)]
+                ('vzdump-stream', True, verify_vzdump_stream),
+                ('vzdump-boot-proof', True, verify_vzdump_boot)]
     return targets
 
 
