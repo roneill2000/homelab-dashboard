@@ -175,5 +175,8 @@
   .m3-nav-drawer.is-modal.is-sheet{transition:transform 380ms var(--md-sys-motion-spring-expressive-default-spatial),visibility 0s linear 380ms}
   .m3-nav-drawer.is-modal.is-sheet.open{transition:transform 380ms var(--md-sys-motion-spring-expressive-default-spatial),visibility 0s}
   .m3-xrail.is-modal{animation:m3-xrail-in 380ms var(--md-sys-motion-spring-expressive-default-spatial)}
+  /* Destination picked (Dec 2026): the sheet/drawer closes fast and navigate() switches the page after it (240 ms),
+     instead of the long spring sliding it down across the incoming page. Scrim/Escape/Back closes keep the spring. */
+  .m3-nav-drawer.is-modal.is-nav-closing{transition:transform 220ms cubic-bezier(0.4,0,1,1),visibility 0s linear 220ms}
 }
 @keyframes m3-xrail-in{from{transform:translateX(-100%)}}

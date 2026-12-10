@@ -132,6 +132,26 @@ try{
   await p.evaluate(()=>history.back());await p.waitForTimeout(600);
   expect(await p.evaluate(()=>location.hash)).toBe('#/overview');await p.close()});
 
+ await test('phone: picking a page from More closes the sheet before the new page appears',async()=>{
+  // Regression (Dec 2026): the route used to switch while the sheet was still open, so its slow spring exit slid down
+  // across the entering page. The sheet must be gone before the new page's header appears, with no overlap frame.
+  const p=await b.newPage({viewport:{width:412,height:915},isMobile:true,hasTouch:true});await p.goto(base+'#/overview');await p.waitForTimeout(800);
+  await p.getByRole('button',{name:'More'}).click();await p.waitForTimeout(500);
+  await p.locator('.m3-nav-drawer.is-sheet.open').getByText('Network & DNS',{exact:true}).click();
+  const r=await p.evaluate(()=>new Promise(done=>{const out={overlap:null,hiddenAt:null,switchAt:null};const t0=performance.now();
+   const tick=()=>{const s=document.querySelector('.m3-nav-drawer.is-sheet'),h1=document.querySelector('main h1');
+    const switched=!!h1&&h1.textContent.trim()==='Network & DNS',top=s?s.getBoundingClientRect().top:null;
+    if(out.hiddenAt===null&&top!==null&&top>=915)out.hiddenAt=performance.now()-t0;
+    if(out.switchAt===null&&switched)out.switchAt=performance.now()-t0;
+    if(out.overlap===null&&switched&&top!==null&&top<900)out.overlap=Math.round(915-top);
+    if(performance.now()-t0<900)requestAnimationFrame(tick);else done(out)};
+   requestAnimationFrame(tick)}));
+  expect(r.overlap).toBe(null); // no frame shows the new page with the sheet still on screen
+  expect(r.hiddenAt).not.toBe(null);expect(r.hiddenAt).toBeLessThanOrEqual(500); // fast snap exit, not the long spring
+  expect(r.switchAt).not.toBe(null);expect(r.switchAt).toBeGreaterThanOrEqual(r.hiddenAt); // the page waits for the sheet
+  expect(r.switchAt).toBeLessThanOrEqual(650); // and arrives promptly after it
+  await expect(p.locator('.m3-nav-drawer.is-sheet.open')).toHaveCount(0);await p.close()});
+
  const drag=async(p,x,y0,y1,steps=8)=>{const c=await p.context().newCDPSession(p);await c.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y:y0}]});
   for(let i=1;i<=steps;i++){await c.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y0+(y1-y0)*i/steps}]});await p.waitForTimeout(16)}
   return async()=>{await c.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await c.detach()}};

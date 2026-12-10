@@ -1258,7 +1258,7 @@ export const haptic=(type='tap')=>{
 function App(){
  const [data,setData]=useState(window.__INITIAL_TELEMETRY__?.updated_at?window.__INITIAL_TELEMETRY__:{}),[storage,setStorage]=useState(null),[error,setError]=useState(false),[storageError,setStorageError]=useState(false),[route,setRoute]=useState(()=>{const r=parseRoute(location.hash);if(r.redirect)history.replaceState(null,'',routeHash(r.view,r.tab));return {view:r.view,tab:r.tab}}),[cmdSearch,setCmdSearch]=useState(''),[serviceSearch,setServiceSearch]=useState(''),[fleetSearch,setFleetSearch]=useState(''),[command,setCommand]=useState(false),[cmdIndex,setCmdIndex]=useState(0),[range,setRange]=useState(3600),[capacity,setCapacity]=useState(false),[now,setNow]=useState(Date.now()),[refreshing,setRefreshing]=useState(false),[toast,setToast]=useState(''),[dialog,setDialog]=useState(null),[busy,setBusy]=useState(false),[menu,setMenu]=useState(false),[filter,setFilter]=useState('all');
  const view=route.view,tab=route.tab;
- const [compare,setCompare]=useState(()=>window.innerWidth>=840),[diskPick,setDiskPick]=useState('cache');const [category,setCategory]=useState('all');useEffect(()=>setCategory('all'),[view]);const [favorites,setFavorites]=useStored('homelab.favorites.v2',['pve','jellyfin','sabnzbd','files','nexterm','router']);useEffect(()=>{setFavorites(f=>{if(!Array.isArray(f))return f;const next=[...new Set(f.map(id=>id==='guacamole'?'nexterm':id).filter(id=>catalog.some(c=>c.id===id)))];return next.join()===f.join()?f:next})},[]);const [wanShown,setWanShown]=useState(false);useEffect(()=>{if(view!=='network')setWanShown(false)},[view]);const [hostSort,setHostSort]=useState({key:'state',dir:1});const [hostPlat,setHostPlat]=useState('all');const [themePref,setThemePref]=useStored('homelab.theme.v3','system');const [sysLight,setSysLight]=useState(()=>!!window.matchMedia?.('(prefers-color-scheme: light)').matches);useEffect(()=>{const m=window.matchMedia?.('(prefers-color-scheme: light)');if(!m?.addEventListener)return;const on=e=>setSysLight(e.matches);m.addEventListener('change',on);return()=>m.removeEventListener('change',on)},[]);const theme=themePref==='light'||themePref==='dark'?themePref:sysLight?'light':'dark';const setTheme=f=>{const next=typeof f==='function'?f(theme):f;setThemePref(next===(sysLight?'light':'dark')?'system':next)};const [seedPref,setSeedPref]=useStored('homelab.seed.v1','auto');const [wallSeed,setWallSeed]=useState(readWallpaperSeed);const [sysColors,setSysColors]=useState(readSystemColors);const [palette,setPalette]=useState(false);const win=useWindowClass();const [railPref,setRailPref]=useStored('homelab.rail.v1',true);const [railModal,setRailModal]=useState(false);const navOpener=useRef(null);const [sheet,setSheet]=useState(false);
+ const [compare,setCompare]=useState(()=>window.innerWidth>=840),[diskPick,setDiskPick]=useState('cache');const [category,setCategory]=useState('all');useEffect(()=>setCategory('all'),[view]);const [favorites,setFavorites]=useStored('homelab.favorites.v2',['pve','jellyfin','sabnzbd','files','nexterm','router']);useEffect(()=>{setFavorites(f=>{if(!Array.isArray(f))return f;const next=[...new Set(f.map(id=>id==='guacamole'?'nexterm':id).filter(id=>catalog.some(c=>c.id===id)))];return next.join()===f.join()?f:next})},[]);const [wanShown,setWanShown]=useState(false);useEffect(()=>{if(view!=='network')setWanShown(false)},[view]);const [hostSort,setHostSort]=useState({key:'state',dir:1});const [hostPlat,setHostPlat]=useState('all');const [themePref,setThemePref]=useStored('homelab.theme.v3','system');const [sysLight,setSysLight]=useState(()=>!!window.matchMedia?.('(prefers-color-scheme: light)').matches);useEffect(()=>{const m=window.matchMedia?.('(prefers-color-scheme: light)');if(!m?.addEventListener)return;const on=e=>setSysLight(e.matches);m.addEventListener('change',on);return()=>m.removeEventListener('change',on)},[]);const theme=themePref==='light'||themePref==='dark'?themePref:sysLight?'light':'dark';const setTheme=f=>{const next=typeof f==='function'?f(theme):f;setThemePref(next===(sysLight?'light':'dark')?'system':next)};const [seedPref,setSeedPref]=useStored('homelab.seed.v1','auto');const [wallSeed,setWallSeed]=useState(readWallpaperSeed);const [sysColors,setSysColors]=useState(readSystemColors);const [palette,setPalette]=useState(false);const win=useWindowClass();const [railPref,setRailPref]=useStored('homelab.rail.v1',true);const [railModal,setRailModal]=useState(false);const navOpener=useRef(null);const [sheet,setSheet]=useState(false);const [navClosing,setNavClosing]=useState(false);// set while the sheet/drawer plays the fast close a destination pick started (see navigate)
  const [dialogCount,setDialogCount]=useState(0);
  const dialogActive=dialogCount>0;
  const [cmdClosing,setCmdClosing]=useState(false);
@@ -1577,20 +1577,29 @@ function App(){
    overlayPushedRef.current=false;
    history.replaceState(null,'',hash);
   }else if(location.hash!==hash){history.pushState(null,'',hash);historyDepthRef.current++}
-  if(nextView!==view){
-   navigatedRef.current=true;
-   const src=lastSource.current&&performance.now()-lastSource.current.t<1500&&lastSource.current.el.isConnected?lastSource.current.el:null;
-   const origin=!src&&lastNav.current&&performance.now()-lastNav.current.t<1500?lastNav.current:null;
-   lastSource.current=null;lastNav.current=null;
-   withPageTransition(()=>{window.scrollTo({top:0,behavior:'instant'});setScrolled(false);setRoute({view:nextView,tab:nextTab});setFilter(opts.filter||'all')},src,origin).then(()=>section&&jump(section));
-  }else if(nextTab!==tab){
-   navigatedRef.current=false;
-   withPageTransition(()=>{window.scrollTo({top:0,behavior:'instant'});setScrolled(false);setRoute({view:nextView,tab:nextTab});setFilter(opts.filter||'all')},null,null,{animateTitle:false}).then(()=>section&&jump(section));
-  }else{
-   setFilter(opts.filter||'all');if(section)jump(section);
-  }
+  // Picking a destination while the More sheet or the medium drawer is open used to switch the page first (withPageTransition
+  // flush-syncs the route) and close the navigation after it: the sheet stayed fully visible, then slid down across the
+  // incoming page for its full 380 ms spring (Ryan, Dec 2026). Now the navigation closes first with a fast snap exit
+  // (.is-nav-closing) and the page switches once it is gone. Closing via scrim, Escape or Back keeps the normal slide.
+  const picked=menu&&(nextView!==view||nextTab!==tab),reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const switchPage=()=>{
+   if(nextView!==view){
+    navigatedRef.current=true;
+    const src=lastSource.current&&performance.now()-lastSource.current.t<1500&&lastSource.current.el.isConnected?lastSource.current.el:null;
+    const origin=!src&&lastNav.current&&performance.now()-lastNav.current.t<1500?lastNav.current:null;
+    lastSource.current=null;lastNav.current=null;
+    withPageTransition(()=>{window.scrollTo({top:0,behavior:'instant'});setScrolled(false);setRoute({view:nextView,tab:nextTab});setFilter(opts.filter||'all')},src,origin)
+     .then(()=>section?jump(section):(picked&&requestAnimationFrame(()=>document.querySelector('main h1')?.focus({preventScroll:true}))));
+    window.scrollTo({top:0,behavior:'instant'});
+   }else if(nextTab!==tab){
+    navigatedRef.current=false;
+    withPageTransition(()=>{window.scrollTo({top:0,behavior:'instant'});setScrolled(false);setRoute({view:nextView,tab:nextTab});setFilter(opts.filter||'all')},null,null,{animateTitle:false}).then(()=>section&&jump(section));
+   }else{
+    setFilter(opts.filter||'all');if(section)jump(section);
+   }
+  };
   setMenu(false);setSheet(false);setRailModal(false);setCommand(false);setCmdClosing(false);setDialog(null);setPalette(false);
-  if(nextView!==view)window.scrollTo({top:0,behavior:'instant'});
+  if(picked&&!reduced){setNavClosing(true);setTimeout(()=>{setNavClosing(false);switchPage()},240)}else switchPage();
  };
  bridgeRef.current.navigate=navigate;
  useEffect(()=>{document.documentElement.dataset.theme=theme},[theme]);
@@ -1850,7 +1859,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
  const railItems=navigation;
  // The sheet's scrim fades out with the sheet (200 ms), then leaves the layout. A faded but still-displayed scrim made
  // Android's Back think a sheet was open, so Back did nothing on any page reached from More (Ryan, 30 Oct 2026).
- const modalDrawer=(win==='compact'||(win==='medium'&&menu))&&<><div {...scrimProps({onClose:()=>setMenu(false),leaving:!menu,style:menu||!scrimGone?undefined:{display:'none'}})}/><nav className={'m3-nav-drawer is-modal'+(win==='compact'?' sidebar is-sheet':'')+(menu?' open':'')} {...shellProps({modal:menu,label:win==='compact'?'More destinations':'Navigation menu'})} onPointerDown={sheetDown} onPointerMove={sheetMove} onPointerUp={sheetUp} onPointerCancel={sheetUp} onKeyDown={trapTab} ref={el=>{if(el)el.inert=!menu}}>{drawerBody(true)}</nav></>;
+ const modalDrawer=(win==='compact'||(win==='medium'&&menu))&&<><div {...scrimProps({onClose:()=>setMenu(false),leaving:!menu,style:menu||!scrimGone?undefined:{display:'none'}})}/><nav className={'m3-nav-drawer is-modal'+(win==='compact'?' sidebar is-sheet':'')+(menu?' open':'')+(navClosing?' is-nav-closing':'')} {...shellProps({modal:menu,label:win==='compact'?'More destinations':'Navigation menu'})} onPointerDown={sheetDown} onPointerMove={sheetMove} onPointerUp={sheetUp} onPointerCancel={sheetUp} onKeyDown={trapTab} ref={el=>{if(el)el.inert=!menu}}>{drawerBody(true)}</nav></>;
  const serviceDirectory=<div className="service-directory"><div className="section-heading"><div></div><div className="directory-controls"><label className="inline-search"><Icon name="search" size={16}/><input aria-label="Filter services" placeholder="Filter services…" value={serviceSearch} onChange={ev=>setServiceSearch(ev.target.value)}/></label><MenuSelect aria-label="Service status filter" value={filter} onChange={v=>{haptic('tap');setFilter(v)}}
   options={[{value:'all',label:'All statuses'},{value:'pinned',label:'Pinned'},{value:'online',label:'Online'},{value:'offline',label:'Unreachable'},{value:'unmonitored',label:'Unmonitored'},{value:'stale',label:'Stale'}]}/></div></div>{view==='services'&&<div className="chip-row service-categories" role="group" aria-label="Service category">{[['all','All'],...SERVICE_GROUPS].map(([v,l])=>{const on=category===v;return <button type="button" key={v} className={'m3-chip m3-state'+(on?' has-icon':'')} aria-pressed={on} onClick={()=>setCategory(v)}>{on&&<Icon name="check" size={18}/>}{l}</button>})}</div>}{displayed.length?(view==='services'?grouped(displayed):rows(displayed)):<div className="empty"><Icon name="search" size={30}/><h3>No matching services</h3><p>Try a different name or IP address.</p><button className="m3-btn m3-btn--tonal m3-state secondary-button" onClick={()=>{setServiceSearch('');setFilter('all');setCategory('all');requestAnimationFrame(()=>document.querySelector('.inline-search input')?.focus())}}>Clear filters</button></div>}</div>;
  const jump=id=>{const el=document.getElementById(id);if(!el)return;el.scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});el.focus({preventScroll:true})};
