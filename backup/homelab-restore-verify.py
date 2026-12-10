@@ -426,7 +426,7 @@ def verify_vzdump_boot(rec, tmp):
             return False, f'cannot create {BOOT_BRIDGE}: {tail(out)}'
         bridge_up = True
         run(['ip', 'link', 'set', BOOT_BRIDGE, 'up'], timeout=30)  # best effort: no ports, no IPv4, never onboot
-        rc, out = run(['pct', 'restore', str(path), str(BOOT_VMID), '--storage', 'local-lvm', '--unique', '1'],
+        rc, out = run(['pct', 'restore', str(BOOT_VMID), str(path), '--storage', 'local-lvm', '--unique', '1'],
                       timeout=3600)
         if rc != 0:
             return False, f'pct restore of {path.name} to VMID {BOOT_VMID}: {tail(out)}'
