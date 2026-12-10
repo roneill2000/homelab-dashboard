@@ -1,6 +1,7 @@
 """Read-only Glances collector with 24-hour, server-side disk history."""
 import activity_monitor
 import ai_history
+import ai_telemetry
 import energy_monitor
 import gpu_monitor
 import net_monitor
@@ -373,7 +374,7 @@ def temps_snapshot(connect, window, bucket, now=None):
 
 
 META_KEYS = ('collected_at', 'history_since', 'window', 'sample_seconds', 'bucket_seconds', 'retention_hours', 'source')
-DIRECT_SECTIONS = ('disks', 'network', 'activity', 'ai', 'gpu', 'pc_gpu', 'energy', 'ai_history', 'temps')
+DIRECT_SECTIONS = ('disks', 'network', 'activity', 'ai', 'gpu', 'pc_gpu', 'energy', 'ai_history', 'ai_telemetry', 'temps')
 VALID_SECTIONS = frozenset(DIRECT_SECTIONS + ('summary', 'recovery', 'nightly'))
 
 
@@ -475,7 +476,7 @@ def snapshot(window=3600, sections=None):
         latest[key]['exhaustion'] = estimates[key]
         latest[key]['bucket_seconds'] = bucket
         latest[key]['history'] = histories.get(key, [])
-    full = dict(ai=ai_monitor.snapshot(),network=net_monitor.snapshot(connect,window,bucket,aggregate_history),gpu=gpu_monitor.snapshot(connect,window,bucket,aggregate_history),pc_gpu=pc_gpu_snapshot(connect,window,bucket,aggregate_history),activity=activity_monitor.snapshot(connect, window, bucket, aggregate_history), energy=energy_snapshot(), ai_history=history_snapshot(), temps=temps_snapshot(connect, window, bucket), disks=list(latest.values()), collected_at=now, history_since=first, window=window,
+    full = dict(ai=ai_monitor.snapshot(),network=net_monitor.snapshot(connect,window,bucket,aggregate_history),gpu=gpu_monitor.snapshot(connect,window,bucket,aggregate_history),pc_gpu=pc_gpu_snapshot(connect,window,bucket,aggregate_history),activity=activity_monitor.snapshot(connect, window, bucket, aggregate_history), energy=energy_snapshot(), ai_history=history_snapshot(), ai_telemetry=telemetry_snapshot(), temps=temps_snapshot(connect, window, bucket), disks=list(latest.values()), collected_at=now, history_since=first, window=window,
                 sample_seconds=10, bucket_seconds=bucket, retention_hours=24, source='Glances cumulative disk counters')
     return project_snapshot(full, sections) if sections else full
 
@@ -483,6 +484,11 @@ def history_snapshot():
     try: return ai_history.snapshot(connect)
     except Exception as exc:
         print('AI history snapshot:', type(exc).__name__, flush=True); return None
+
+def telemetry_snapshot():
+    try: return ai_telemetry.snapshot(connect)
+    except Exception as exc:
+        print('AI telemetry snapshot:', type(exc).__name__, flush=True); return None
 
 def energy_snapshot():
     try: return energy_monitor.snapshot(connect)
@@ -570,6 +576,7 @@ def start():
     if _started:
         return
     initialize()
+    ai_telemetry.initialize()
     _started = True
     def loop():
         while True:
@@ -577,6 +584,12 @@ def start():
                 collect()
             except Exception as exc:
                 print('Storage collector:', type(exc).__name__, flush=True)
+            try:
+                # Gentle Basalt totals poll (SPEC 2026-12-10): ai_telemetry gates itself per engine on its own
+                # interval, and skips every read while ai_monitor says the gaming PC is asleep.
+                ai_telemetry.collect(awake=ai_monitor.pc_awake())
+            except Exception as exc:
+                print('AI telemetry collector:', type(exc).__name__, flush=True)
             try:
                 _warm()
             except Exception as exc:

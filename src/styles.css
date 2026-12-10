@@ -1154,6 +1154,10 @@ body :is(.ov-hero .summary-grid,.summary-grid)>.summary-stat strong.text-value{o
 .ai-eng__stats strong{font:var(--md-sys-typescale-headline-small-weight) var(--md-sys-typescale-headline-small-size)/var(--md-sys-typescale-headline-small-line-height) var(--md-sys-typescale-headline-small-font);font-variant-numeric:tabular-nums}
 .ai-eng__stats span{color:var(--md-sys-color-on-surface-variant);font-size:var(--md-sys-typescale-body-small-size)}
 .ai-eng__meta{margin:0;color:var(--md-sys-color-on-surface-variant);font-size:var(--md-sys-typescale-body-medium-size)}
+.ai-tel__toggle{display:flex;gap:8px;flex-shrink:0}
+.ai-eng__stats div{min-width:0}
+.ai-telemetry .ai-eng__stats{flex-wrap:wrap}
+.ai-telemetry .ai-eng__stats strong{overflow-wrap:anywhere}
 .ai-sess-list{display:flex;flex-direction:column;gap:6px}
 .ai-sess{background:var(--md-sys-color-surface-container);border-radius:var(--md-sys-shape-corner-medium)}
 .ai-sess>summary{display:grid;grid-template-columns:auto auto 1fr auto auto;align-items:center;gap:6px 14px;min-height:52px;padding:8px 16px;cursor:pointer;list-style:none;border-radius:inherit}

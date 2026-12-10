@@ -547,6 +547,26 @@ function AiHistoryPanel({history:h}){
   {sessions.length>shown&&<button className="m3-btn m3-btn--text m3-state text-button ai-sess__older" onClick={()=>setShown(n=>n+8)}>Show older sessions</button>}</>}
   </>}</section>}
 
+// Usage telemetry (SPEC 2026-12-10): each Basalt engine's own cumulative counters (its /metrics `totals` block),
+// collected gently by backend/ai_telemetry.py at most every 5 minutes and only while the gaming PC is awake.
+// This card reads the dashboard's stored snapshots only, so it never asks an engine, the broker or the PC for
+// anything; a sleeping PC leaves the last snapshot in place, labelled with its age. Quiet while an engine has
+// served nothing, and quiet entirely while no engine has.
+const TELEMETRY_ORDER=['q4basalt','inkbasalt','basalt'];
+function AiTelemetryCard({t}){
+ const [range,setRange]=useState('all');
+ const rows=TELEMETRY_ORDER.map(e=>[e,t?.[e]]).filter(([,x])=>x&&x.requests>0);
+ if(!rows.length)return null;
+ const ago=ts=>{const s=Math.max(0,Date.now()/1000-ts);return s<120?'just now':s<7200?`${Math.round(s/60)} min ago`:s<172800?`${Math.round(s/3600)} h ago`:`${Math.round(s/86400)} d ago`};
+ return <section className="ai-telemetry"><div className="section-heading"><div><h2>Usage telemetry</h2><p>Real-world speed and prompt-cache efficiency, counted by the Basalt engines themselves.</p></div>
+  <div className="ai-tel__toggle" role="group" aria-label="Time range">{[['all','All time'],['day','Last 24 h']].map(([v,l])=><button type="button" key={v} className={'m3-chip m3-state'+(range===v?' has-icon':'')} aria-pressed={range===v} onClick={()=>setRange(v)}>{range===v&&<Icon name="check" size={18}/>}{l}</button>)}</div></div>
+  <div className="ai-eng-grid">{rows.map(([e,x])=>{const d=range==='day'?(x.day||null):x;const [title,sub]=ENGINE_INFO[e]||[engineName[e]||e,''];
+   return <article className="m3-card panel ai-eng" key={e}><header><h4>{title}</h4><span>{sub}</span></header>
+    {d?<div className="ai-eng__stats"><div><strong>{valid(d.decode_tps)?num(d.decode_tps,1):'—'}</strong><span>tok/s decoding</span></div><div><strong>{valid(d.hit_pct)?`${num(d.hit_pct,1)}%`:null}</strong><span>cache hit</span></div><div><strong>{kTok(d.prompt)}</strong><span>toks served</span></div></div>:null}
+    <p className="ai-eng__meta">{d?<>{num(d.requests)} {d.requests===1?'request':'requests'} · {valid(d.prefill_tps)?`${num(d.prefill_tps)} tok/s reading`:'reading not timed'}</>:<>No measurement in the last 24 h.</>}{x.stale?<> · <span className="error">PC asleep or engine quiet, as of {ago(x.at)}</span></>:<> · as of {ago(x.at)}</>}</p></article>})}</div>
+  <p className="ai-history__hint">Counted from each engine's own totals since its last start; "Last 24 h" is what the dashboard's snapshots measured in that window. Cache hit = reused ÷ served prompt tokens.</p>
+ </section>}
+
 // Engine monitor (21 Nov 2026): the panel at the top of Local AI, copied from Basalt's own monitor page (Basalt
 // 0.5.0, MIT, Jesus Gulfo - /mnt/share/homelab/design/basalt-monitor-20261120/). Its card layout, spacing, type scale
 // and the orange live numbers are Basalt's; the colours are our M3 tokens. Every number comes from one GET
@@ -1183,7 +1203,7 @@ function storageSectionsFor(view,tab){
   if(tab==='gpus')return 'ai,gpu,pc_gpu,recovery';
   if(tab==='history')return 'ai,ai_history,recovery';
   if(tab==='monitor')return 'ai,recovery';
-  return 'ai,recovery';
+  return 'ai,ai_telemetry,recovery';
  }
  if(view==='ops'){
   if(tab==='energy')return 'ai,energy,recovery';
@@ -2009,7 +2029,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
  <AskQwen gpu={storage?.gpu} ai={storage?.ai} slim/>
  </>}
  {view==='ai'&&<><PageTabs label="Local AI sections" tabs={aiTabs} active={tab||'chat'} onSelect={t=>navigate('ai',null,{tab:t})}/>
-  {(tab||'chat')==='chat'&&<LocalAI ai={storage?.ai} gpu={storage?.gpu} live={aiLive} liveErr={aiLiveErr} queue={aiQueue} queueErr={aiQueueErr} power={power} ask={setDialog} notify={notify} refreshQueue={()=>aiQueueGet.current?.()}/>}
+  {(tab||'chat')==='chat'&&<><LocalAI ai={storage?.ai} gpu={storage?.gpu} live={aiLive} liveErr={aiLiveErr} queue={aiQueue} queueErr={aiQueueErr} power={power} ask={setDialog} notify={notify} refreshQueue={()=>aiQueueGet.current?.()}/><AiTelemetryCard t={storage?.ai_telemetry}/></>}
   {tab==='gpus'&&<><PcGpuPanel live={aiLive} history={storage?.pc_gpu} ranges={ranges}/><GpuPanel gpu={storage?.gpu} ranges={ranges}/></>}
   {tab==='history'&&<AiHistoryPanel history={storage?.ai_history}/>}
   {tab==='monitor'&&<><EngineMonitorPanel m={emon}/><SearchRouterCard sr={data.search_router} notify={notify}/></>}

@@ -5,5 +5,5 @@ export const ICONS = [
   'apps', 'arrow_back', 'arrow_drop_down', 'arrow_forward', 'cancel', 'check', 'check_circle', 'close', 'cloud',
   'content_copy', 'dark_mode', 'dns', 'error', 'expand_less', 'expand_more', 'folder', 'hard_drive', 'home', 'info',
   'lan', 'light_mode', 'menu', 'menu_book', 'menu_open', 'monitoring', 'more_horiz', 'notifications', 'notifications_paused', 'open_in_full', 'open_in_new', 'play_arrow', 'play_circle',
-  'bolt', 'refresh', 'pause', 'schedule', 'search', 'shield', 'smart_toy', 'sports_esports', 'stacks', 'star', 'terminal', 'visibility', 'warning', 'wifi',
+  'bolt', 'refresh', 'pause', 'schedule', 'search', 'shield', 'smart_toy', 'sports_esports', 'stacks', 'star', 'terminal', 'upload_file', 'visibility', 'warning', 'wifi',
 ];
