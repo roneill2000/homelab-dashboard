@@ -1095,6 +1095,119 @@ def cloud_backup_status():
                 scope='Photos, Proxmox backups, Unraid appdata, flash + Private, router + host configs', sources=sources, sources_checked_at=checked)
 
 
+# ---------- CPU hog visibility for the fleet page (SPEC-cpu-hog-alerts-20261209 follow-up, 9 Dec 2026) ----------
+
+CPU_HOGS_FILE = Path('/var/lib/homelab-alerts/cpu-hogs.json')  # written by homelab-alerts every 5 min
+CPU_HOG_MIN_S = 7200  # the alert's own threshold: hot at least 2 h reads as an active hog
+
+# One program samples /proc a second apart and prints the busiest processes: pid pct scope cmd, one per line.
+# Runs on the Proxmox host and over SSH (Unraid, Orange Pi). Double quotes only, so remote callers can wrap
+# the whole program in single quotes; cmdlines are squeezed to one line and redacted before they leave.
+CPU_SAMPLE_SH = (
+    "import glob, os, re, time\n"
+    "def sample():\n"
+    "    out = {}\n"
+    "    for d in glob.glob(\"/proc/[0-9]*\"):\n"
+    "        try:\n"
+    "            s = open(d + \"/stat\").read()\n"
+    "            c = open(d + \"/cmdline\", \"rb\").read().replace(b\"\\x00\", b\" \").decode(\"utf-8\", \"replace\")\n"
+    "            c = \" \".join(c.split())\n"
+    "            if not c:\n"
+    "                continue\n"
+    "            r = s[s.rfind(\")\") + 2:].split()\n"
+    "            m = re.search(\"/lxc/(\\d+)\", open(d + \"/cgroup\").read())\n"
+    "            out[d[6:]] = (int(r[11]) + int(r[12]), c, \"LXC \" + m.group(1) if m else \"host\")\n"
+    "        except OSError:\n"
+    "            pass\n"
+    "    return out\n"
+    "a = sample(); t0 = time.time(); time.sleep(1.0); b = sample(); dt = max(time.time() - t0, 0.2)\n"
+    "tck = os.sysconf(\"SC_CLK_TCK\")\n"
+    "rows = []\n"
+    "for pid, (now_t, cmd, scope) in b.items():\n"
+    "    before = a.get(pid)\n"
+    "    if before is not None and int(pid) != os.getpid():\n"
+    "        rows.append(((now_t - before[0]) / tck / dt * 100, int(pid), scope, cmd))\n"
+    "rows.sort(key=lambda r: -r[0])\n"
+    "for pct, pid, scope, cmd in rows[:5]:\n"
+    "    print(str(pid) + chr(9) + str(round(pct, 1)) + chr(9) + scope + chr(9) + cmd)\n"  # tab-separated: scope has spaces
+)
+
+_SECRET_ARG = re.compile(r"(?i)([\w.-]*(?:pass|pwd|token|secret|key|auth|cred)[\w.-]*=)\S+")
+_SECRET_FLAG = re.compile(r"(?i)(--[\w.-]*(?:pass|pwd|token|secret|key|auth|cred)[\w.-]*)(=|\s+)(\S+)")
+
+
+def redact_cmdline(cmd):
+    """The same rules as homelab-alerts: secret-looking values never reach the dashboard payload."""
+    cmd = _SECRET_ARG.sub(r"\1REDACTED", cmd)
+    return _SECRET_FLAG.sub(lambda m: m.group(1) + m.group(2) + "REDACTED", cmd)
+
+
+def parse_cpu_top(text, limit=5):
+    """CPU_SAMPLE_SH output (tab-separated: pid, pct, scope, cmd) -> [{pid, pct, scope, cmd}] busiest first,
+    cmdlines redacted and truncated."""
+    out = []
+    for line in (text or "").splitlines():
+        parts = line.split("\t", 3)
+        if len(parts) == 4 and parts[0].isdigit():
+            try:
+                out.append(dict(pid=int(parts[0]), pct=float(parts[1]), scope=parts[2],
+                                cmd=redact_cmdline(parts[3])[:140]))
+            except ValueError:
+                continue
+    return out[:limit]
+
+
+def parse_cpu_hogs(text, now=None):
+    """homelab-alerts' cpu-hogs.json -> {host: [{pid, scope, pct, hours, cmd}]}: only entries still hot past
+    the 2 h alert threshold. A missing or corrupt file reads as nothing ({}), never an error."""
+    now = now or time.time()
+    out = {}
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return out
+    for key, entry in (data.get("procs") or {}).items():
+        host, _, rest = key.partition(":")
+        pid, _, _ = rest.partition(":")
+        if host not in ("proxmox", "unraid", "orangepi") or not pid.isdigit() or not isinstance(entry, dict):
+            continue
+        hot_since = entry.get("hot_since")
+        if not isinstance(hot_since, (int, float)) or now - hot_since < CPU_HOG_MIN_S:
+            continue
+        rate = entry.get("rate")
+        rate = rate if isinstance(rate, (int, float)) and not isinstance(rate, bool) else 0
+        hours = (now - hot_since) / 3600
+        out.setdefault(host, []).append(dict(pid=int(pid), scope=entry.get("scope") or host,
+                                             pct=int(round(rate * 100)), hours=round(hours, 1),
+                                             cmd=redact_cmdline(entry.get("cmd") or "")[:140]))
+    for host in out:
+        out[host].sort(key=lambda h: -h["pct"])
+    return out
+
+
+def cpu_status(now=None):
+    """{host: {hogs: [...], top: [...]}} for the three alert hosts, so one fleet.cpu.<host> object feeds one
+    card. A failed top-CPU sample leaves an empty list; hogs always come from homelab-alerts' state file.
+    Never raises into health()."""
+    try:
+        hogs = parse_cpu_hogs(CPU_HOGS_FILE.read_text(), now)
+    except OSError:
+        hogs = {}
+    top = {}
+    code, text = sh(["python3", "-c", CPU_SAMPLE_SH], timeout=20)
+    if code == 0:
+        top["proxmox"] = parse_cpu_top(text)
+    for name, fn in (("unraid", unraid), ("orangepi", pi)):
+        try:
+            code, text = fn("python3 -c " + shlex.quote(CPU_SAMPLE_SH), timeout=25)
+        except Exception:
+            continue
+        if code == 0:
+            top[name] = parse_cpu_top(text)
+    return {host: dict(hogs=hogs.get(host, []), top=top.get(host, []))
+            for host in ("proxmox", "unraid", "orangepi")}
+
+
 def health():
     now = int(time.time())
     out = dict(observed_at=now, guests=[], containers=None, updates=update_summary(read_state()))
@@ -1129,6 +1242,7 @@ def health():
         out['smart'] = json.loads(text) if rc == 0 else None
     except ValueError:
         out['smart'] = None
+    out['cpu'] = cpu_status()
     return out
 
 

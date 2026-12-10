@@ -980,8 +980,11 @@ def cpu_hog_streaks(samples, state, now):
                         hot_since, cool = None, 0
                 else:   # between the thresholds: keep the streak, but the dip counter starts over
                     cool = 0
-            procs[key] = {'ts': now, 'cpu_sec': cpu_sec, 'hot_since': hot_since, 'cool': cool,
-                          'rate': rate if rate is not None else (prev or {}).get('rate')}
+            entry = {'ts': now, 'cpu_sec': cpu_sec, 'hot_since': hot_since, 'cool': cool,
+                     'rate': rate if rate is not None else (prev or {}).get('rate')}
+            if hot_since is not None:  # consumers (the dashboard's fleet probe) read the culprit from here:
+                entry['scope'], entry['cmd'] = scope, redact_cmdline(cmdline)[:140]  # redacted and truncated
+            procs[key] = entry
             if hot_since is not None and now - hot_since >= CPU_HOG_MIN_S:
                 found.append((scope, pid, int((rate if rate is not None else procs[key]['rate'] or 0) * 100),
                               (now - hot_since) / 3600, cmdline, tty_nr))

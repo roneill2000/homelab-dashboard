@@ -389,6 +389,8 @@ class CpuHogTests(unittest.TestCase):
                 self.assertEqual(hogs, {}, f'alerted too early at run {i}')
         scope, pid, pct, dur, cmd, tty = hogs['proxmox'][0]
         self.assertEqual((scope, pid, pct, round(dur, 1), tty), ('proxmox', 100, 100, 2.0, 1))
+        entry = state['procs']['proxmox:100:1']  # the culprit is stored for consumers (fleet cards): tagged, redacted
+        self.assertEqual((entry['scope'], entry['cmd']), ('proxmox', 'sleep 3600'))
 
     def test_brief_one_run_dip_below_fifty_keeps_the_streak(self):
         state = {}
@@ -473,6 +475,10 @@ class CpuHogTests(unittest.TestCase):
             self.assertIn('--api-key REDACTED', detail)
             self.assertNotIn('abc123', detail)
             self.assertNotIn('hunter2', detail)
+            stored = json.loads(p.read_text())['procs']['unraid:42:1']  # the stored culprit is redacted too
+            self.assertEqual(stored['scope'], 'unraid')
+            self.assertIn('--api-key REDACTED', stored['cmd'])
+            self.assertNotIn('abc123', stored['cmd'])
         self.assertEqual(a.page_for('cpu-hog:unraid'), 'fleet')
 
     def test_redact_cmdline_forms(self):

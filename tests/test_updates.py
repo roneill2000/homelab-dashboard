@@ -688,5 +688,51 @@ class VersionCheckTests(unittest.TestCase):
                          (102, 'openspeedtest', 'openspeedtest/latest'))
 
 
+class CpuSectionTests(unittest.TestCase):
+    """CPU hog visibility on the fleet host cards (SPEC-cpu-hog-alerts-20261209 follow-up, 9 Dec 2026)."""
+
+    def test_parse_cpu_top_redacts_and_truncates(self):
+        rows = u.parse_cpu_top("123\t93.0\tLXC 116\tpython3 --api-key abc123 run.py\n456\t12.5\thost\tsshd: root\nnot-a-line\n")
+        self.assertEqual([r['pid'] for r in rows], [123, 456])
+        self.assertEqual((rows[0]['scope'], rows[0]['pct']), ('LXC 116', 93.0))
+        self.assertIn('--api-key REDACTED', rows[0]['cmd'])
+        self.assertNotIn('abc123', rows[0]['cmd'])
+        self.assertEqual(u.parse_cpu_top(''), [])
+
+    def test_parse_cpu_top_truncates_long_cmdlines(self):
+        self.assertEqual(len(u.parse_cpu_top('1\t5.0\thost\t' + 'x' * 300)[0]['cmd']), 140)
+
+    def test_parse_cpu_hogs_only_over_threshold_and_redacted(self):
+        now = 1_000_000
+        data = {"procs": {
+            "proxmox:100:5": {"hot_since": now - 9000, "rate": 0.93, "scope": "LXC 116", "cmd": "./miner --token abc"},
+            "proxmox:101:5": {"hot_since": now - 600, "rate": 0.9},   # hot but under 2 h: not an active hog yet
+            "unraid:200:1": {"hot_since": now - 8000, "rate": 0.8, "cmd": "python --password=hunter2 x"},
+            "orangepi:5:1": {"rate": 0.9},                             # never hot
+            "garbage": {"hot_since": 0}}}
+        hogs = u.parse_cpu_hogs(json.dumps(data), now)
+        self.assertEqual(sorted(hogs), ['proxmox', 'unraid'])
+        hog = hogs['proxmox'][0]
+        self.assertEqual((hog['pid'], hog['scope'], hog['pct'], hog['hours']), (100, 'LXC 116', 93, 2.5))
+        self.assertIn('--token REDACTED', hog['cmd'])
+        self.assertNotIn('hunter2', hogs['unraid'][0]['cmd'])
+        self.assertEqual(u.parse_cpu_hogs('not json', now), {})
+        self.assertEqual(u.parse_cpu_hogs('{"procs": {}}', now), {})
+
+    def test_cpu_status_omits_hosts_that_fail_and_keeps_reachable_empty_lists(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'cpu-hogs.json'
+            f.write_text(json.dumps({"procs": {"unraid:9:1": {"hot_since": time.time() - 8000, "rate": 0.75, "cmd": "x"}}}))
+            with patch.object(u, 'CPU_HOGS_FILE', f), \
+                 patch.object(u, 'sh', return_value=(0, "3\t50.0\thost\tbusy\n")), \
+                 patch.object(u, 'unraid', return_value=(124, 'timed out')), \
+                 patch.object(u, 'pi', return_value=(0, "7\t2.0\thost\tdnsmasq\n")):
+                cpu = u.cpu_status()
+        self.assertEqual(cpu['unraid']['top'], [])                     # Unraid timed out: no top list, not an error
+        self.assertEqual(cpu['proxmox']['top'][0]['cmd'], 'busy')
+        self.assertEqual(cpu['unraid']['hogs'][0]['pid'], 9)           # hogs come from the state file, not live SSH
+        self.assertEqual(cpu['orangepi']['hogs'], [])                  # reachable host, nothing hot: an empty list
+
+
 if __name__ == '__main__':
     unittest.main()
