@@ -1042,15 +1042,17 @@ h1{font-size:36px}
 @media(max-width:760px){
   .host-grid{grid-template-columns:1fr}
 }
-.host-cpu{margin:0 0 14px}
-.host-cpu ul{list-style:none;padding:0;margin:0;display:grid;gap:4px}
-.host-cpu__hogs li{display:flex;gap:8px;align-items:baseline;padding:5px 8px;border-radius:var(--md-sys-shape-corner-small);background:var(--md-sys-color-error-container);color:var(--md-sys-color-on-error-container);font-size:13px}
-.host-cpu__hogs b{white-space:nowrap}
-.host-cpu__hogs span,.host-cpu__top span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.host-grid>*{min-width:0}
+.host-cpu{margin:0 0 14px;min-width:0;max-width:100%}
+.host-cpu ul{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.host-cpu__hogs,.host-cpu__top{min-width:0}
+.host-cpu__hogs li{display:flex;gap:8px;align-items:baseline;min-width:0;padding:5px 8px;border-radius:var(--md-sys-shape-corner-small);background:var(--md-sys-color-error-container);color:var(--md-sys-color-on-error-container);font-size:13px}
+.host-cpu__hogs b{white-space:nowrap;flex:0 0 auto}
+.host-cpu__hogs span,.host-cpu__top span{flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .host-cpu__top{margin-top:8px}
 .host-cpu__top small{display:block;font-size:13px;color:var(--md-sys-color-on-surface-variant);margin-bottom:4px}
-.host-cpu__top li{display:flex;gap:8px;align-items:baseline;font-size:13px;color:var(--md-sys-color-on-surface-variant)}
-.host-cpu__top b{font-variant-numeric:tabular-nums;min-width:46px;font-weight:600}
+.host-cpu__top li{display:flex;gap:8px;align-items:baseline;min-width:0;font-size:13px;color:var(--md-sys-color-on-surface-variant)}
+.host-cpu__top b{font-variant-numeric:tabular-nums;min-width:46px;flex:0 0 auto;font-weight:600}
 .host-cpu__top b.warn{color:var(--md-custom-amber)}
 .pi-roles{list-style:none;padding:0;margin:12px 0 6px;display:grid;gap:6px}
 .pi-roles li{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:var(--md-sys-color-on-surface-variant)}
