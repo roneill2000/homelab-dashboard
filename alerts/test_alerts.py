@@ -145,6 +145,47 @@ class CloudBackupTests(unittest.TestCase):
         self.assertTrue(a.header_text('Orange Pi 75 °C · hot').startswith('=?UTF-8?B?'))
         self.assertIn('120 words', a.why_prompt('Disk full', '97% used'))
 
+    def test_restore_drill_passes_when_only_a_non_required_target_fails(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'last.json'
+            self.assertEqual(a.restore_drill_check(1000, p), {})   # no report yet: never run, not a failure
+            p.write_text(json.dumps({'ok': True, 'timestamp': 0, 'targets': [
+                {'target': 'router-config', 'required': True, 'passed': True, 'detail': '5 key files present'},
+                {'target': 'pihole-rsync-archive', 'required': False, 'passed': False, 'detail': 'job looks retired'}]}))
+            out = a.restore_drill_check(2 * 86400, p)
+            self.assertFalse(out['restore-drill'][0], 'a retired job must not alert')
+            self.assertFalse(out['restore-drill-overdue'][0])
+            self.assertEqual(a.restore_drill_check(34 * 86400, p)['restore-drill-overdue'][0], False)
+
+    def test_restore_drill_alerts_on_a_failed_target_with_its_detail(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'last.json'
+            p.write_text(json.dumps({'ok': False, 'timestamp': 0, 'targets': [
+                {'target': 'vzdump-stream', 'required': True, 'passed': False, 'detail': 'zstd -t failed'},
+                {'target': 'caddy-config', 'required': True, 'passed': False, 'detail': 'braces do not balance'},
+                {'target': 'router-config', 'required': True, 'passed': True, 'detail': 'ok'}]}))
+            out = a.restore_drill_check(2 * 86400, p)
+            self.assertTrue(out['restore-drill'][0])
+            self.assertIn('vzdump-stream: zstd -t failed', out['restore-drill'][2])
+            self.assertIn('caddy-config: braces do not balance', out['restore-drill'][2])
+            self.assertNotIn('router-config', out['restore-drill'][2])
+            self.assertEqual(out['restore-drill'][3], 4)
+            self.assertFalse(out['restore-drill-overdue'][0], 'a fresh failed drill is not also overdue')
+
+    def test_restore_drill_alerts_when_the_report_goes_stale(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'last.json'
+            p.write_text(json.dumps({'ok': True, 'timestamp': 0, 'targets': [{'target': 'kuma', 'required': True, 'passed': True}]}))
+            out = a.restore_drill_check(36 * 86400, p)
+            self.assertTrue(out['restore-drill-overdue'][0])
+            self.assertIn('36 days ago', out['restore-drill-overdue'][2])
+            self.assertFalse(out['restore-drill'][0], 'a stale but passing report is only overdue')
+            p.write_text('{not json')
+            self.assertEqual(a.restore_drill_check(36 * 86400, p), {}, 'an unreadable report is not a signal')
+
 class SnapshotsDueTests(unittest.TestCase):
     def test_refreshes_after_a_backup_or_while_stale(self):
         from homelab_alerts import snapshots_due

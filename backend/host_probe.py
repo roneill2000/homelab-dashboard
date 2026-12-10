@@ -72,6 +72,29 @@ def backup_coverage(guests, jobs):
                 enabled_jobs=len(enabled),notice='Enabled schedule membership only; does not prove a recent archive or restore.')
 
 
+def restore_drill(path='/var/lib/homelab-restore-verify/last.json', stale_after=35*86400):
+    """Last report from the monthly restore drill (homelab-restore-verify, 1st of month). Read-only:
+    it projects the drill's own JSON, never invents a result, and carries only names, ages, sizes and
+    short failure text - no archive contents. Missing or unreadable report is None, which the
+    dashboard shows as 'no drill yet', not as a pass."""
+    try:
+        file=Path(path)
+        if file.stat().st_size>65536:return None      # a report is small by construction; refuse a huge one
+        report=json.loads(file.read_text())
+    except (OSError,ValueError):return None
+    if not isinstance(report,dict):return None
+    targets=[dict(target=str(t.get('target') or '')[:40],required=bool(t.get('required',True)),passed=bool(t.get('passed')),
+                  archive=str(t.get('archive') or '')[:80],age_s=t.get('age_s'),size_bytes=t.get('size_bytes'),
+                  detail=str(t.get('detail') or '')[:200])
+             for t in (report.get('targets') or []) if isinstance(t,dict)][:24]
+    needed=[t for t in targets if t['required']]
+    verified=int(report.get('timestamp') or 0)
+    return dict(verified_at=verified,ok=bool(report.get('ok')),duration_s=report.get('duration_s'),
+                total=len(targets),passed=sum(1 for t in targets if t['passed']),required=len(needed),
+                failed_required=sum(1 for t in needed if not t['passed']),
+                stale=bool(verified) and time.time()-verified>stale_after,targets=targets)
+
+
 def backup(cache=None):
     cache = cache or Path('/run/homelab-backup-status.json')
     try:
@@ -95,6 +118,8 @@ def backup(cache=None):
         data['coverage']=backup_coverage(guests,jobs)
     except Exception:
         data['coverage']=dict(status='unknown',notice='Could not verify enabled-job membership.')
+    try: data['restore_drill']=restore_drill()
+    except Exception: data['restore_drill']=None
     cache.write_text(json.dumps(data));cache.chmod(0o600)
     return data
 

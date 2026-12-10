@@ -1,0 +1,13 @@
+[Unit]
+Description=Monthly backup restore drill (extract and verify the newest backups in a temp dir)
+After=network-online.target
+Wants=network-online.target
+# Backstop only: the script puts its own timeout on every read, so a wedged Unraid mount must
+# never hold the unit open. A full zstd -t of the newest small vzdump is the slow part.
+TimeoutStartSec=2h
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 /usr/local/bin/homelab-restore-verify.py

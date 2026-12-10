@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 import tempfile
+import time
 from pathlib import Path
 import json
 import host_probe as h
@@ -30,3 +31,35 @@ class CoverageTests(unittest.TestCase):
             result=h.backup(Path(folder)/'cache')
         self.assertEqual(result['latest']['status'],'OK')
         self.assertEqual(result['coverage']['status'],'unknown')
+
+class RestoreDrillTests(unittest.TestCase):
+    """The probe's projection of the drill's last.json: pass, failed target, stale, and no report."""
+    def write(self,folder,body):
+        path=Path(folder)/'last.json'
+        path.write_text(body if isinstance(body,str) else json.dumps(body))
+        return path
+    def test_pass_projection_counts_only_required_targets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=self.write(folder,{'ok':True,'timestamp':int(time.time()),'duration_s':4.4,'targets':[
+                {'target':'router-config','required':True,'passed':True,'archive':'router-20261210.tgz','age_s':34923,'size_bytes':475405,'detail':'5 key files present'},
+                {'target':'pihole-rsync-archive','required':False,'passed':False,'detail':'job looks retired'}]})
+            d=h.restore_drill(path)
+            self.assertEqual((d['ok'],d['total'],d['passed'],d['required'],d['failed_required'],d['stale']),(True,2,1,1,0,False))
+            self.assertEqual(d['targets'][0]['archive'],'router-20261210.tgz')
+            self.assertEqual(d['duration_s'],4.4)
+    def test_failed_required_target_and_stale_report_are_visible(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=self.write(folder,{'ok':False,'timestamp':int(time.time()-36*86400),'targets':[
+                {'target':'vzdump-stream','required':True,'passed':False,'detail':'zstd -t failed'},
+                {'target':'router-config','required':True,'passed':True}]})
+            d=h.restore_drill(path)
+            self.assertEqual((d['ok'],d['failed_required'],d['passed'],d['stale']),(False,1,1,True))
+            self.assertEqual(d['targets'][0]['detail'],'zstd -t failed')
+    def test_no_report_broken_report_and_oversized_report_are_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIsNone(h.restore_drill(Path(folder)/'absent.json'))
+            self.assertIsNone(h.restore_drill(self.write(folder,'{not json')))
+            self.assertIsNone(h.restore_drill(self.write(folder,'5')))
+            path=self.write(folder,{'ok':True,'timestamp':1,'targets':[]})
+            path.write_text(json.dumps({'ok':True,'timestamp':1,'pad':'x'*70000}))
+            self.assertIsNone(h.restore_drill(path))

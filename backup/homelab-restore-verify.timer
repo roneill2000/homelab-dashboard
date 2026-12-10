@@ -1,0 +1,9 @@
+[Unit]
+Description=Backup restore drill on the 1st of each month, 05:15
+
+[Timer]
+OnCalendar=*-*-01 05:15
+Persistent=true
+
+[Install]
+WantedBy=timers.target

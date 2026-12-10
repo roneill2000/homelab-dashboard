@@ -32,6 +32,8 @@ DETAILS = Path('/var/lib/homelab-alerts/details.json')  # last title/detail per 
 CONFIG_BACKUP = Path('/var/backups/homelab-configs/last_success')
 EVENTS = Path('/var/lib/homelab-alerts/events.jsonl')  # sent alerts, read by the runner's "what changed" timeline
 RESTORE_TEST = Path('/var/lib/homelab-cloud-backup/restore-test.json')
+RESTORE_DRILL = Path('/var/lib/homelab-restore-verify/last.json')  # local monthly restore drill report
+DRILL_STALE_D = 35   # the drill runs on the 1st: a month plus a grace period
 NIGHTLY_HISTORY = Path('/var/lib/homelab-alerts/nightly-history.json')
 SYSLOG_URL = 'http://192.168.0.3:8999'  # syslog monitor: the live re-check behind an act push (item 4)
 NIGHTLY_ACT_SENT = Path('/var/lib/homelab-alerts/nightly-act-sent.json')  # local_dates whose 'act' findings were pushed  # local_date -> final status of the 03:00 review
@@ -485,6 +487,25 @@ def restore_test_check(now, path=RESTORE_TEST):
     days = (now - (r.get('finished_at') or 0)) / 86400
     return {'restore-test': (bool(failed), 'Off-site restore test failed', '; '.join(f"{c.get('label')}: {c.get('detail')}" for c in failed) or 'All checks passed.', 4),
             'restore-overdue': (days > 40, 'Off-site restore test overdue', f'Last restore test finished {int(days)} days ago; it should run on the 15th of each month.', 3)}
+
+
+def restore_drill_check(now, path=RESTORE_DRILL):
+    """Local monthly restore drill (homelab-restore-verify, 1st of month 05:15 on Proxmox). Every
+    required backup target is unpacked in a temp dir and its contents checked. No report yet is not
+    a failure (the first drill has not run); a report older than DRILL_STALE_D is, because a drill
+    that silently stopped running is exactly the thing this check exists to catch."""
+    try:
+        r = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    failed = [t for t in r.get('targets', []) if t.get('required') and not t.get('passed')]
+    days = (now - (r.get('timestamp') or 0)) / 86400
+    detail = '; '.join(f"{t.get('target')}: {t.get('detail')}" for t in failed)[:400]
+    return {'restore-drill': (bool(failed), 'Backup restore drill failed',
+                              detail or 'Every verified backup came back intact.', 4),
+            'restore-drill-overdue': (days > DRILL_STALE_D, 'Backup restore drill overdue',
+                                      f'Last restore drill ran {int(days)} days ago; it should run on the 1st of each month.',
+                                      3)}
 
 
 def read_latest(path=SNAPSHOTS):
@@ -1203,6 +1224,7 @@ def main(argv):
     current.update(unraid_backup_check(now, latest))
     current.update(config_backup_check(now))
     current.update(restore_test_check(now))
+    current.update(restore_drill_check(now))
     current.update(nightly_check(((s or {}).get('activity') or {}).get('nightly')))
     try:
         nightly_act_notify(((s or {}).get('activity') or {}).get('nightly'))
