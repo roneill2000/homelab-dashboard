@@ -1208,6 +1208,68 @@ def cpu_status(now=None):
             for host in ("proxmox", "unraid", "orangepi")}
 
 
+# ---------- dashboard code staged but not deployed (16 Dec 2026) ----------
+# The repo on n100 (main) can hold commits deploy.py never pushed to the live hosts, and the two
+# scripts installed on this host can differ byte-for-byte from the repo files. deploy.py records the
+# repo SHA of every successful deploy in DEPLOYED_SHA (on Proxmox); health() attaches this section
+# to /api/fleet so the dashboard pill and the morning digest notice it. When nothing was ever
+# recorded (or the recorded SHA is gone) the answer is available=False and the UI hides the pill
+# rather than guessing.
+
+REPO = Path('/mnt/share/repos/homelab-dashboard')
+DEPLOYED_SHA = Path('/var/lib/homelab-dashboard/deployed-sha')
+# (repo-relative file, live path on this host, short name shown in the UI and the digest)
+LIVE_DEPLOYED = (('updates/homelab_update.py', '/usr/local/sbin/homelab-update', 'homelab-update'),
+                 ('alerts/homelab_alerts.py', '/usr/local/bin/homelab-alerts', 'homelab-alerts'))
+STAGED_LIST_MAX = 12
+
+
+def same_bytes(a, b):
+    """True only when both files exist and are byte-identical; a missing side counts as different."""
+    try:
+        return Path(a).read_bytes() == Path(b).read_bytes()
+    except OSError:
+        return False
+
+
+def parse_staged(deployed, head, log_text, drift, list_max=STAGED_LIST_MAX):
+    """Pure builder for fleet['staged'] from: the recorded deployed SHA, the repo head, the lines of
+    `git log --format=%h\x1f%s deployed..HEAD` (newest first), and the live files that differ from
+    the repo. count covers every commit ahead; commits caps the subjects at list_max."""
+    commits = []
+    for line in (log_text or '').splitlines():
+        sha, _, subject = line.partition('\x1f')
+        if sha.strip():
+            commits.append(dict(sha=sha.strip(), subject=subject.strip()[:100]))
+    return dict(available=True, deployed_sha=deployed[:12], head=head[:12],
+                count=len(commits), commits=commits[:list_max], drift=list(drift))
+
+
+def staged_status(repo=REPO, deployed_file=DEPLOYED_SHA, live=LIVE_DEPLOYED, list_max=STAGED_LIST_MAX):
+    """How far the repo is ahead of the deployed code: commits past the recorded SHA, plus byte
+    drift of the installed scripts. Never raises: the health probe must not fail over this check."""
+    try:
+        try:
+            deployed = deployed_file.read_text().strip().splitlines()[0].strip().lower()
+        except (OSError, IndexError):
+            deployed = ''
+        if not re.fullmatch(r'[0-9a-f]{7,40}', deployed):
+            return dict(available=False, reason='no-record')
+        code, head = sh(['git', '-C', str(repo), 'rev-parse', 'HEAD'], timeout=10)
+        head = head.strip().lower() if code == 0 else ''
+        if not re.fullmatch(r'[0-9a-f]{40}', head):
+            return dict(available=False, reason='repo-unreachable')
+        drift = [name for rel, live_path, name in live if not same_bytes(repo / rel, live_path)]
+        if head.startswith(deployed):  # deployed (possibly short) is the current head: drift check only
+            return parse_staged(deployed, head, '', drift, list_max)
+        code, text = sh(['git', '-C', str(repo), 'log', '--format=%h\x1f%s', f'{deployed}..HEAD'], timeout=10)
+        if code != 0:
+            return dict(available=False, reason='unknown-sha')  # recorded commit not in this repo (gc'd, rewritten)
+        return parse_staged(deployed, head, text, drift, list_max)
+    except Exception:
+        return dict(available=False, reason='probe-failed')
+
+
 def health():
     now = int(time.time())
     out = dict(observed_at=now, guests=[], containers=None, updates=update_summary(read_state()))
@@ -1243,6 +1305,7 @@ def health():
     except ValueError:
         out['smart'] = None
     out['cpu'] = cpu_status()
+    out['staged'] = staged_status()  # repo commits and live files not yet deployed (never raises)
     return out
 
 

@@ -564,6 +564,15 @@ def digest_text(now, t, f, latest, active, nightly=None, energy=None):
         pend = (f.get('updates') or {}).get('pending') or []
         if pend:
             lines.append(f'Updates waiting: {len(pend)} (' + ', '.join(x['name'] for x in pend[:4]) + (' …' if len(pend) > 4 else '') + ')')
+        st = f.get('staged') or {}
+        if st.get('available'):
+            bits = []
+            if st.get('count'):
+                bits.append(f"{st['count']} commit" + ('s' if st['count'] != 1 else '') + ' staged')
+            if st.get('drift'):
+                bits.append('live ' + ', '.join(st['drift']) + (' differ' if len(st['drift']) > 1 else ' differs') + ' from repo')
+            if bits:
+                lines.append('Dashboard: ' + ' + '.join(bits) + ' — not deployed yet')
         smart = f.get('smart') or {}
         for d in smart.get('disks') or []:
             a = d.get('attrs') or {}

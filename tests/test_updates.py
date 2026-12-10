@@ -734,5 +734,115 @@ class CpuSectionTests(unittest.TestCase):
         self.assertEqual(cpu['orangepi']['hogs'], [])                  # reachable host, nothing hot: an empty list
 
 
+class StagedDeployTests(unittest.TestCase):
+    """fleet['staged']: repo commits past the SHA deploy.py recorded, plus live-vs-repo drift. Uses a
+    throwaway git repo in tmp; no live host, no /mnt/share."""
+
+    def make_repo(self, d):
+        repo = Path(d) / 'repo'
+        (repo / 'updates').mkdir(parents=True)
+        (repo / 'alerts').mkdir(parents=True)
+        (repo / 'updates' / 'homelab_update.py').write_text('one\n')
+        (repo / 'alerts' / 'homelab_alerts.py').write_text('A\n')
+        env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example',
+                   GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example')
+        def git(*args):
+            return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True, env=env)
+        git('init', '-q', '-b', 'main')
+        git('add', '-A')
+        git('commit', '-qm', 'first: base commit')
+        return repo, git
+
+    def commit(self, repo, git, subject):
+        (repo / 'extra.txt').write_text(subject + '\n')
+        git('add', '-A')
+        git('commit', '-qm', subject)
+        return git('rev-parse', 'HEAD').stdout.strip()
+
+    def live_files(self, repo, d, differ=()):
+        """Two fake installed scripts; the named ones drift from the repo copy."""
+        out = []
+        for rel, name in (('updates/homelab_update.py', 'homelab-update'), ('alerts/homelab_alerts.py', 'homelab-alerts')):
+            p = Path(d) / name
+            text = (repo / rel).read_text()
+            p.write_text('tampered\n' if name in differ else text)
+            out.append((rel, str(p), name))
+        return tuple(out)
+
+    def test_missing_record_hides_the_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, git = self.make_repo(d)
+            s = u.staged_status(repo=repo, deployed_file=Path(d) / 'nope', live=self.live_files(repo, d))
+        self.assertEqual(s, dict(available=False, reason='no-record'))
+
+    def test_all_deployed_and_identical_reports_nothing_staged(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, git = self.make_repo(d)
+            (Path(d) / 'deployed-sha').write_text(git('rev-parse', 'HEAD').stdout.strip() + '\n')
+            s = u.staged_status(repo=repo, deployed_file=Path(d) / 'deployed-sha', live=self.live_files(repo, d))
+        self.assertTrue(s['available'])
+        self.assertEqual((s['count'], s['commits'], s['drift']), (0, [], []))
+
+    def test_commits_ahead_are_counted_with_subjects_newest_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, git = self.make_repo(d)
+            deployed = git('rev-parse', 'HEAD').stdout.strip()
+            (Path(d) / 'deployed-sha').write_text(deployed + '\n')
+            self.commit(repo, git, 'alerts: watch C200 temps')
+            head = self.commit(repo, git, 'backend: faster storage probe')
+            s = u.staged_status(repo=repo, deployed_file=Path(d) / 'deployed-sha', live=self.live_files(repo, d))
+        self.assertEqual((s['available'], s['count'], s['deployed_sha'], s['head']), (True, 2, deployed[:12], head[:12]))
+        self.assertEqual([c['subject'] for c in s['commits']], ['backend: faster storage probe', 'alerts: watch C200 temps'])
+
+    def test_subject_list_caps_but_count_covers_every_commit(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, git = self.make_repo(d)
+            (Path(d) / 'deployed-sha').write_text(git('rev-parse', 'HEAD').stdout.strip() + '\n')
+            self.commit(repo, git, 'a'); self.commit(repo, git, 'b')
+            s = u.staged_status(repo=repo, deployed_file=Path(d) / 'deployed-sha', live=self.live_files(repo, d), list_max=1)
+        self.assertEqual((s['count'], len(s['commits'])), (2, 1))
+
+    def test_short_deployed_sha_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, git = self.make_repo(d)
+            (Path(d) / 'deployed-sha').write_text(git('rev-parse', 'HEAD').stdout.strip()[:8] + '\n')
+            s = u.staged_status(repo=repo, deployed_file=Path(d) / 'deployed-sha', live=self.live_files(repo, d))
+        self.assertTrue(s['available']); self.assertEqual(s['count'], 0)
+
+    def test_drifted_live_file_is_named_even_at_head(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, git = self.make_repo(d)
+            (Path(d) / 'deployed-sha').write_text(git('rev-parse', 'HEAD').stdout.strip() + '\n')
+            s = u.staged_status(repo=repo, deployed_file=Path(d) / 'deployed-sha', live=self.live_files(repo, d, differ=('homelab-alerts',)))
+        self.assertEqual((s['count'], s['drift']), (0, ['homelab-alerts']))
+
+    def test_recorded_sha_that_is_gone_from_the_repo_hides_the_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, git = self.make_repo(d)
+            (Path(d) / 'deployed-sha').write_text('deadbeef' * 5 + '\n')
+            s = u.staged_status(repo=repo, deployed_file=Path(d) / 'deployed-sha', live=self.live_files(repo, d))
+        self.assertEqual(s, dict(available=False, reason='unknown-sha'))
+
+    def test_unreadable_repo_hides_the_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'deployed-sha').write_text('a' * 40 + '\n')
+            s = u.staged_status(repo=Path(d) / 'not-a-repo', deployed_file=Path(d) / 'deployed-sha', live=())
+        self.assertEqual(s, dict(available=False, reason='repo-unreachable'))
+
+    def test_parse_staged_truncates_long_subjects(self):
+        s = u.parse_staged('a' * 40, 'b' * 40, 'abc1234\x1f' + 'x' * 300, ['homelab-update'])
+        self.assertEqual(len(s['commits'][0]['subject']), 100)
+        self.assertEqual(s['drift'], ['homelab-update'])
+
+    def test_health_attaches_the_staged_section(self):
+        marker = dict(available=True, count=1, commits=[dict(sha='abc1234', subject='x')], drift=[], deployed_sha='a' * 12, head='b' * 12)
+        with patch.object(u, 'sh', return_value=(1, '')), patch.object(u, 'pi', return_value=(1, '')), \
+             patch.object(u, 'c200', return_value=(1, '')), patch.object(u, 'unraid', return_value=(1, '')), \
+             patch.object(u, 'cloud_backup_status', return_value={}), patch.object(u, 'cpu_status', return_value={}), \
+             patch.object(u, 'staged_status', return_value=marker):
+            out = u.health()
+        self.assertEqual(out['staged'], marker)
+
+
 if __name__ == '__main__':
     unittest.main()

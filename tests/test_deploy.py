@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 SPEC = importlib.util.spec_from_file_location('deploy', Path(__file__).resolve().parent.parent / 'scripts' / 'deploy.py')
 deploy = importlib.util.module_from_spec(SPEC)
@@ -38,6 +39,43 @@ class BrokerRestartTests(unittest.TestCase):
         # storage/qwen and friends are staged by the same deploy but must never trigger the restart.
         for name in ('index.html', 'qwen_proxy.py', 'storage_monitor.py', 'update_proxy.py', 'download_proxy.py'):
             self.assertNotIn(name, deploy.BROKER_MODULES)
+
+
+class DeployedShaTests(unittest.TestCase):
+    """deploy.py records the repo SHA of the deploy so the fleet probe can count staged commits."""
+
+    def test_head_sha_is_the_real_head_of_this_repo(self):
+        import subprocess
+        real = subprocess.run(['git', '-C', str(deploy.ROOT), 'rev-parse', 'HEAD'],
+                              capture_output=True, text=True).stdout.strip()
+        self.assertEqual(deploy.head_sha(), real)
+
+    def test_head_sha_is_none_outside_a_checkout(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(deploy.head_sha(d))
+
+    def test_record_writes_the_sha_to_the_proxmox_path(self):
+        calls = []
+        answer = lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0)
+        self.assertTrue(deploy.record_deployed_sha('a' * 40, run=answer))
+        self.assertEqual(len(calls), 1)
+        remote = calls[0][-1]
+        self.assertIn('/var/lib/homelab-dashboard/deployed-sha', remote)
+        self.assertIn('a' * 40, remote)
+        self.assertEqual(calls[0][:2], ['ssh', '-o'])
+
+    def test_record_failure_is_reported_and_never_raises(self):
+        self.assertFalse(deploy.record_deployed_sha('a' * 40, run=lambda cmd, **kw: SimpleNamespace(returncode=1)))
+        def boom(cmd, **kw):
+            raise OSError('ssh is gone')
+        self.assertFalse(deploy.record_deployed_sha('a' * 40, run=boom))
+
+    def test_dirty_note_flags_uncommitted_trees_and_survives_bad_paths(self):
+        import tempfile
+        self.assertIsInstance(deploy.tree_dirty(), bool)          # this checkout: clean or dirty, just never an error
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(deploy.tree_dirty(d))
 
 
 if __name__ == '__main__':

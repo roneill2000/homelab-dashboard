@@ -218,6 +218,38 @@ class EnergyDigestTests(unittest.TestCase):
             self.assertIsNone(a.energy_line(bad))
 
 
+class StagedDigestTests(unittest.TestCase):
+    """The morning digest gets one line when the dashboard repo is ahead of what was deployed."""
+    NOW = 1792700000
+
+    def body(self, staged):
+        fresh = {k: self.NOW - 3600 for k in a.SOURCES}
+        return a.digest_text(self.NOW, None, {'staged': staged}, fresh, [])[1]
+
+    def test_two_commits_and_two_drifted_files_get_one_line(self):
+        body = self.body({'available': True, 'deployed_sha': 'aaa111', 'head': 'bbb222', 'count': 2,
+                          'commits': [{'sha': 'bbb222', 'subject': 'x'}, {'sha': 'aaa111', 'subject': 'y'}],
+                          'drift': ['homelab-update', 'homelab-alerts']})
+        self.assertIn('Dashboard: 2 commits staged + live homelab-update, homelab-alerts differ from repo — not deployed yet', body)
+        self.assertEqual(body.count('Dashboard:'), 1)
+
+    def test_singular_commit_and_single_drift_wording(self):
+        self.assertIn('Dashboard: 1 commit staged — not deployed yet', self.body({'available': True, 'count': 1, 'commits': [], 'drift': []}))
+        self.assertIn('Dashboard: live homelab-alerts differs from repo — not deployed yet',
+                      self.body({'available': True, 'count': 0, 'commits': [], 'drift': ['homelab-alerts']}))
+
+    def test_says_nothing_when_in_sync_or_unrecorded(self):
+        self.assertNotIn('Dashboard:', self.body({'available': True, 'deployed_sha': 'x', 'head': 'x', 'count': 0, 'commits': [], 'drift': []}))
+        self.assertNotIn('Dashboard:', self.body({'available': False, 'reason': 'no-record'}))
+        self.assertNotIn('Dashboard:', self.body(None))
+
+    def test_staged_line_is_not_a_problem(self):
+        fresh = {k: self.NOW - 3600 for k in a.SOURCES}
+        title, body, problems = a.digest_text(self.NOW, None, {'staged': {'available': True, 'count': 3, 'commits': [], 'drift': []}}, fresh, [])
+        self.assertEqual((title, problems), ('Homelab: all good', []))
+        self.assertIn('3 commits staged', body)
+
+
 class StateFileTests(unittest.TestCase):
     def test_corrupt_or_missing_state_starts_fresh_and_writes_are_atomic(self):
         import tempfile

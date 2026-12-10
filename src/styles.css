@@ -174,6 +174,10 @@ select{background:var(--md-sys-color-surface-container-low);border:1px solid var
 .fleet-sort:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:-2px}
 .fleet-sort .material-symbols-rounded{font-size:16px}
 .notice{padding:11px 14px;background:color-mix(in srgb,var(--md-custom-amber) 3%,transparent);border:1px solid color-mix(in srgb,var(--md-custom-amber) 15%,transparent);color:var(--md-custom-amber);font-size:14px;border-radius:8px;display:flex;align-items:center;gap:9px;margin:0 0 20px}
+/* Staged / not deployed pill (updates page): one compact line, subjects truncate instead of overflowing on phones. */
+.staged-deploy span{min-width:0;overflow-wrap:anywhere}
+.staged-deploy strong{white-space:nowrap}
+.staged-deploy__subjects,.staged-deploy__drift{opacity:.85}
 .page-footer{display:flex;align-items:center;justify-content:flex-end;margin-top:20px;padding:12px 0;border-top:1px solid var(--md-sys-color-outline-variant);font-size:13px;color:var(--md-sys-color-on-surface-variant);gap:12px}
 .page-footer>span{display:flex;align-items:center;gap:9px}
 .page-footer svg{color:var(--md-sys-color-on-surface-variant)}

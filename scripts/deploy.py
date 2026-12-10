@@ -21,6 +21,45 @@ def needs_broker_restart(before_hashes, after_hashes):
         if before_hashes.get(name) != staged:
             return True
     return False
+
+
+# The repo SHA of the last successful deploy, recorded on Proxmox where the fleet probe reads it
+# (updates/homelab_update.py staged_status -> fleet['staged'] -> the "N staged · not deployed" pill
+# and the morning digest line).
+DEPLOYED_SHA_REMOTE = '/var/lib/homelab-dashboard/deployed-sha'
+
+
+def head_sha(root=ROOT):
+    """The repo commit whose files this deploy installs, or None when root is not a git checkout."""
+    try:
+        r = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True, timeout=10)
+        sha = r.stdout.strip().lower()
+        return sha if r.returncode == 0 and re.fullmatch(r'[0-9a-f]{40}', sha) else None
+    except Exception:
+        return None
+
+
+def tree_dirty(root=ROOT):
+    """True when the checkout has uncommitted changes: the deploy installs files that do not match
+    HEAD, so the staged count would understate reality and Ryan must see a warning."""
+    try:
+        r = subprocess.run(['git', '-C', str(root), 'status', '--porcelain'], capture_output=True, text=True, timeout=10)
+        return r.returncode == 0 and bool(r.stdout.strip())
+    except Exception:
+        return False
+
+
+def record_deployed_sha(sha, run=subprocess.run):
+    """Write the deployed SHA on Proxmox (atomic-ish: written whole with printf). Returns False on
+    failure; the caller warns rather than failing an otherwise healthy deploy."""
+    cmd = (f"mkdir -p /var/lib/homelab-dashboard && printf '{sha}\\n' > {DEPLOYED_SHA_REMOTE}.new "
+           f"&& chmod 644 {DEPLOYED_SHA_REMOTE}.new && mv {DEPLOYED_SHA_REMOTE}.new {DEPLOYED_SHA_REMOTE}")
+    try:
+        r = run(['ssh', '-o', 'BatchMode=yes', 'root@192.168.0.3', 'sh', '-c', cmd], capture_output=True, text=True)
+        return getattr(r, 'returncode', 1) == 0
+    except Exception:
+        return False
+
 REMOTE = r"""
 import ast, base64, datetime, hashlib, json, os, pathlib, re, shutil, subprocess, time, urllib.request
 payload = json.loads(PAYLOAD)
@@ -251,3 +290,11 @@ if __name__ == '__main__':
     script = REMOTE.replace('json.loads(PAYLOAD)', 'json.loads('+repr(json.dumps(data))+')')
     subprocess.run(['ssh','-o','BatchMode=yes','root@192.168.0.3','pct','exec','104','--','python3','-'], input=script, text=True, check=True)
     push_to_n100()
+    sha = head_sha()
+    if sha is None:
+        print('WARNING: not a git checkout; deployed SHA not recorded')
+    else:
+        if tree_dirty():
+            print(f'WARNING: working tree has uncommitted changes; live code may differ from {sha[:12]}')
+        print('deployed-sha recorded: ' + sha[:12] if record_deployed_sha(sha)
+              else 'WARNING: deployed SHA could not be written to ' + DEPLOYED_SHA_REMOTE)

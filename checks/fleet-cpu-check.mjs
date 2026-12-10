@@ -51,7 +51,9 @@ await p.waitForTimeout(3000);
 ok('stale fleet answer hides the CPU section', await p.locator('.host-grid .host-cpu').count() === 0);
 
 // No cpu section at all (probe older than this change): the cards render as before, no empty shells.
-await p.route('**/api/fleet*', req => req.fulfill({ status: 200, body: JSON.stringify({ ...live, observed_at: now }), headers: { 'content-type': 'application/json' } }));
+// The live probe answer now carries cpu (deployed 9 Dec), so it must be dropped from the fixture, not just spread.
+const { cpu: _dropped, ...noCpuLive } = live;
+await p.route('**/api/fleet*', req => req.fulfill({ status: 200, body: JSON.stringify({ ...noCpuLive, observed_at: now }), headers: { 'content-type': 'application/json' } }));
 await p.reload({ waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(3000);
 ok('missing cpu section renders no CPU section', await p.locator('.host-grid .host-cpu').count() === 0);
