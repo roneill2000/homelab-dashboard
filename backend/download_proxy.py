@@ -206,13 +206,23 @@ def prowlarr(path, body=None, timeout=60):
     return json.loads(raw) if raw else None
 
 
+def _unpacking(d):
+    """Is this download entry an archive RdtClient is extracting (or has queued for extraction) right now?
+
+    SharpCompress reports no byte progress while extracting, so the entry keeps a placeholder total
+    (bytesTotal=100, bytesDone=0, speed=0): a ratio over it would read as a misleading "To disk 0%"."""
+    return bool((d.get('unpackingStarted') or (d.get('unpackingQueued') and d.get('downloadFinished')))
+                and not d.get('unpackingFinished') and not d.get('completed'))
+
+
 def recent():
     """The 12 most recently added RdtClient items, newest first.
 
     RdtClient's qBittorrent 'progress' is (debrid progress + local download progress) / 2, so a file the debrid
     service has finished shows 50% before a byte reaches the disk. Active items are re-read from RdtClient's own
-    API instead: 'stage' is debrid (the service is still fetching it) or local (copying to disk), with that stage's
-    real progress, speed and RdtClient's status text."""
+    API instead: 'stage' is debrid (the service is still fetching it), local (copying to disk), unpacking
+    (extracting an archive, no byte progress known) or finishing, with that stage's real progress, speed and
+    RdtClient's status text."""
     items = json.loads(rdt('/api/v2/torrents/info'))
     items.sort(key=lambda t: t.get('added_on') or 0, reverse=True)
     keep = ('name', 'category', 'state', 'progress', 'size', 'dlspeed', 'eta', 'added_on')
@@ -229,8 +239,20 @@ def recent():
                 continue
             downloads = json.loads(rdt('/Api/Torrents/Get/' + urllib.parse.quote(n['torrentId']))).get('downloads') or []
             total = sum(d.get('bytesTotal') or 0 for d in downloads)
-            if total:
-                t.update(stage='local', progress=sum(d.get('bytesDone') or 0 for d in downloads) / total,
+            copying = [d for d in downloads if d.get('downloadFinished') is None and not _unpacking(d)]
+            unpacking = [d for d in downloads if _unpacking(d)]
+            if total and unpacking and not copying:
+                # every file has finished transferring and RdtClient is only extracting now: no byte ratio to show
+                t.update(stage='unpacking', progress=None, dlspeed=0)
+            elif total:
+                # an unpacking file's placeholder total (100 bytes) never counts: the ratio comes from the entries
+                # still copying to disk, so extracting one file of a multi-file torrent does not drag it to 0%.
+                # A record already completed (or extracted) counts whole even if its byte fields are stale.
+                rest = [d for d in downloads if not _unpacking(d)]
+                done = lambda d: (d.get('bytesTotal') or 0) if d.get('completed') or d.get('unpackingFinished') \
+                    else (d.get('bytesDone') or 0)
+                t.update(stage='local', progress=sum(done(d) for d in rest)
+                         / sum(d.get('bytesTotal') or 0 for d in rest),
                          dlspeed=sum(d.get('speed') or 0 for d in downloads))
                 if t['progress'] >= 1: t.update(stage='finishing', progress=0.999)
     for t in out:

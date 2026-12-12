@@ -224,6 +224,34 @@ class DownloadTests(unittest.TestCase):
         with patch.object(dp, 'rdt', side_effect=lambda path, data=None: json.dumps(pages[path]).encode()):
             self.assertEqual(dp.recent()[0]['stage'], 'finishing')
 
+    def test_recent_marks_rdtclient_unpacking_instead_of_to_disk_zero_percent(self):
+        # While RdtClient extracts an archive SharpCompress reports no byte progress: the entry keeps a
+        # placeholder total (100 bytes, 0 done), which would otherwise render as "To disk 0%".
+        qbit = [{'name': 'A', 'hash': 'AA', 'progress': 0.5, 'added_on': 2, 'state': 'downloading'}]
+        native = [{'hash': 'aa', 'torrentId': 't1', 'rdProgress': 100}]
+        pages = {'/api/v2/torrents/info': qbit, '/Api/Torrents': native}
+        unpacking_dl = {'bytesTotal': 100, 'bytesDone': 0, 'speed': 0, 'downloadFinished': 1000,
+                        'unpackingQueued': 1001, 'unpackingStarted': 1002, 'unpackingFinished': None, 'completed': None}
+
+        def recent_with(downloads):
+            pages['/Api/Torrents/Get/t1'] = {'downloads': downloads}
+            with patch.object(dp, 'rdt', side_effect=lambda path, data=None: json.dumps(pages[path]).encode()):
+                return dp.recent()[0]
+
+        # every file transferred and one archive is being extracted: unpacking, no byte ratio
+        row = recent_with([unpacking_dl])
+        self.assertEqual((row['stage'], row['progress'], row['dlspeed']), ('unpacking', None, 0))
+        # the queue alone is not unpacking until the file has finished transferring: still copying
+        self.assertEqual(recent_with([{'bytesTotal': 100, 'bytesDone': 50, 'speed': 5,
+                                       'unpackingQueued': 1001, 'downloadFinished': None}])['stage'], 'local')
+        # extraction done and the record completed: finishing, as before
+        self.assertEqual(recent_with([dict(unpacking_dl, unpackingFinished=2000, completed=2000)])['stage'], 'finishing')
+        # multi-file torrent: one file still copying while another is unpacking keeps stage='local' with the real
+        # ratio of the copying entries (the unpacking entry's 100-byte placeholder must not drag it down)
+        mixed = recent_with([{'bytesTotal': 200, 'bytesDone': 100, 'speed': 5},
+                             dict(unpacking_dl, downloadFinished=1000, unpackingStarted=1002)])
+        self.assertEqual((mixed['stage'], mixed['progress']), ('local', 0.5))
+
 
 class DebridTests(unittest.TestCase):
     """The debrid panel talks to the n100 worker over the JSON interface only: no shell, no ssh -o."""
