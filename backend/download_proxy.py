@@ -3095,8 +3095,12 @@ def handle(handler, post=False):
     if url.path == '/api/downloads/search' and not post:
         q = urllib.parse.parse_qs(url.query)
         query, kind = (q.get('q') or [''])[0].strip(), (q.get('kind') or ['torrent'])[0]
-        if not 2 <= len(query) <= 200 or kind not in ('torrent', 'usenet'):
+        if kind not in ('torrent', 'usenet'):
+            _reply(handler, 400, {'error': 'Unknown search type.'}); return True
+        if len(query) < 2:
             _reply(handler, 400, {'error': 'Type at least two characters.'}); return True
+        if len(query) > 200:
+            _reply(handler, 400, {'error': 'That search is too long. Shorten it, or paste a download link instead.'}); return True
         try: _reply(handler, 200, {'results': search(query, kind)})
         except Exception: _reply(handler, 503, {'error': 'Prowlarr did not answer the search.'})
         return True

@@ -2209,6 +2209,7 @@ function groupFinished(rows){
 function DownloadsPanel({notify=()=>{}}){
  const [text,setText]=useState(''),[kind,setKind]=useState('torrent'),[results,setResults]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[sent,setSent]=useState({}),[shown,setShown]=useState(15),[debrid,setDebrid]=useState(null),[stopping,setStopping]=useState(null),[grabs,setGrabs]=useState(null),[srcErr,setSrcErr]=useState({sab:false,debrid:false}),[features,setFeatures]=useState([]),[plan,setPlan]=useState(null),[kindPick,setKindPick]=useState(null),[sortBy,setSortBy]=useState(()=>{try{const v=localStorage.getItem('dlSort');return ['size','popular','new'].includes(v)?v:'size'}catch{return 'size'}}),[only,setOnly]=useState(()=>{try{const v=JSON.parse(localStorage.getItem('dlOnly')||'[]');return Array.isArray(v)?v.filter(t=>typeof t==='string'):[]}catch{return []}});
  const isUrl=/^https?:\/\/\S+$/i.test(text.trim());
+ const isMagnet=!isUrl&&/^magnet:\?/i.test(text.trim());
  const poll=useRef(null),seq=useRef(0),ctl=useRef(null);
  // Search grabs land in RdtClient (Prowlarr sends them there), so poll its list: without it a Debrid-tab
  // Get is a black hole - Real-Debrid accepts the torrent and can also refuse it ("Infringing file") with no way to see either.
@@ -2282,7 +2283,9 @@ function DownloadsPanel({notify=()=>{}}){
   if(hist===null){const r=await fetch('/api/debrid?history=1',{cache:'no-store',signal:AbortSignal.timeout(8000)}).catch(()=>null);
    let d=null;try{d=await r?.json()}catch{}
    setHist(r&&r.ok&&Array.isArray(d?.history)?d.history:false)}}
- function submit(e){e.preventDefault();if(busy)return;isUrl?addUrl():search()}
+ async function addMagnet(){setBusy(true);setError('');const d=await postAction('/api/action/download',{magnet:text.trim()}).catch(()=>({ok:false,error:'Could not reach the dashboard.'}));setBusy(false);
+  if(d.ok){notify('Sent to RdtClient. It shows under Downloads.');setText('');setTimeout(()=>{gRefresh.current?.();dRefresh.current?.()},2500)}else setError(d.error||'The download could not be started.')}
+ function submit(e){e.preventDefault();if(busy)return;isUrl?addUrl():isMagnet?addMagnet():search()}
  const list=results?.list||[];
  // A start the backend says will not fit is disabled here, and says why: the panel never sends a
  // request it would only have to refuse (canSpace keeps an older backend, which knows nothing of it).
@@ -2299,9 +2302,9 @@ const view=tagged.filter(x=>only.every(t=>x.rel?.tags.includes(t))).sort((a,b)=>
  return <section className="downloads-section" aria-labelledby="dl-h"><div className="section-heading dl-head"><h2 id="dl-h">Add a download</h2>{canHistory&&<Button type="button" variant="text" icon={histOpen?'close':'clock'} onClick={toggleHistory} aria-label="Open the download history" aria-expanded={histOpen}>History</Button>}</div>
   {srcErr.sab&&srcErr.debrid&&<p className="source-note warning" role="status">Both download sources are unreachable right now (indexer history and the debrid worker) — the lists below are stale. Both retry on their own.</p>}
   <article className="m3-card m3-card--outlined panel downloads-panel">
-   <form className="dl-form" onSubmit={submit}><TextField icon={isUrl?'link':'search'} aria-label="Search indexers, or paste a download link" placeholder="Search, or paste a download link" value={text} onChange={e=>setText(e.target.value)} onClear={()=>{setText('');setResults(null);setError('')}} clearLabel="Clear" enterKeyHint={isUrl?'send':'search'} autoComplete="off" spellCheck="false"/>
-    <div className="dl-controls">{!isUrl&&<Segmented label="Source" value={kind} onChange={k=>{setKind(k);if(results||busy)search(k)}} options={[['torrent','Debrid'],['usenet','Usenet']]}/>}
-     <Button type="submit" variant="filled" icon={isUrl?'download':'search'} disabled={noRoom||(!isUrl&&text.trim().length<2)} aria-disabled={busy===true} onClick={ev=>{if(busy)ev.preventDefault()}}>{busy?(isUrl?'Sending…':'Searching…'):isUrl?(noRoom?'No room':'Add download'):'Search'}</Button></div></form>
+   <form className="dl-form" onSubmit={submit}><TextField icon={isUrl||isMagnet?'download':'search'} aria-label="Search indexers, or paste a download link" placeholder="Search, or paste a download link" value={text} onChange={e=>setText(e.target.value)} onClear={()=>{setText('');setResults(null);setError('')}} clearLabel="Clear" enterKeyHint={isUrl||isMagnet?'send':'search'} autoComplete="off" spellCheck="false"/>
+    <div className="dl-controls">{!isUrl&&!isMagnet&&<Segmented label="Source" value={kind} onChange={k=>{setKind(k);if(results||busy)search(k)}} options={[['torrent','Debrid'],['usenet','Usenet']]}/>}
+     <Button type="submit" variant="filled" icon={isUrl||isMagnet?'download':'search'} disabled={noRoom||(!isUrl&&!isMagnet&&text.trim().length<2)} aria-disabled={busy===true} onClick={ev=>{if(busy)ev.preventDefault()}}>{busy?(isUrl||isMagnet?'Sending…':'Searching…'):isUrl||isMagnet?(noRoom?'No room':'Add download'):'Search'}</Button></div></form>
    {isUrl&&plan&&!error&&<div className="dl-plan" aria-live="polite">{plan.loading?<span className="dl-plan__where">Checking the link…</span>:plan.error?<span className="dl-plan__where dl-plan__bad">{sentence(plan.error)}</span>:
     <><span className="dl-plan__where"><Icon name="folder" size={18}/><span>Saves to <strong>{sharePath(plan.dest)}</strong>{plan.kind==='show'&&plan.season!=null&&<> · S{String(plan.season).padStart(2,'0')}{plan.episode!=null&&<>E{String(plan.episode).padStart(2,'0')}</>}</>}<small>{plan.name}</small></span></span>
      {canSpace&&<span className={'dl-plan__space'+(noRoom?' dl-plan__no':valid(plan.free_after_bytes)&&plan.free_after_bytes<SPACE_WARN_BYTES?' dl-plan__warn':'')}>{valid(plan.size_bytes)?<>{bytes(plan.size_bytes)} · leaves {bytes(plan.free_after_bytes)} free</>:plan.free_bytes==null?<>No room reading yet</>:<>Size not known · {bytes(plan.free_bytes)} free</>}</span>}
