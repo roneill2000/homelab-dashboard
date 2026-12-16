@@ -83,10 +83,12 @@ class RamTierTests(unittest.TestCase):
         urls = []
         def served(url, **kw):
             urls.append(url)
+            if '/metrics' in url:
+                return {}                                # an engine with no tier key: the log window is asked instead
             return {'last': 3, 'lines': [{'t': 3, 'msg': LOAD}]} if '/api/logs' in url else {'ram_used_mib': 4096, 'ram_total_mib': 32768}
         with patch.object(a, 'fetch', side_effect=served):
             a.ram_probe(1000.0); a.ram_probe(1010.0)   # 10 s apart: the second is served from the cache
-        self.assertEqual(len(urls), 2)                  # the log window once, the exporter once (no fresh sample yet)
+        self.assertEqual(len(urls), 3)                  # metrics, the log fallback and the exporter, once each
         block = a.ram_block(a._latest['flash'])
         self.assertEqual(block['flash_ram_tier_gib'], 14.3)
         self.assertEqual(block['pc_ram_free_gib'], 28.0)
@@ -99,14 +101,14 @@ class RamTierTests(unittest.TestCase):
         self.assertEqual({k: block[k] for k in ('pc_ram_free_gib', 'pc_ram_total_gib', 'flash_ram_tier_gib')},
                          {'pc_ram_free_gib': None, 'pc_ram_total_gib': None, 'flash_ram_tier_gib': None})
         self.assertFalse(block['flash_ram_low'])
-        self.assertEqual(block['error'], 'engine log unavailable')
+        self.assertEqual(block['error'], 'engine readings unavailable')
 
     def test_exporter_failure_leaves_the_tier_it_already_read(self):
         a._flash_ram['tier_gib'] = 14.3
         def served(url, **kw):
-            if '/api/logs' in url:
-                return {'last': 1, 'lines': []}
-            raise OSError('exporter down')
+            if '/metrics' in url:
+                return {}
+            return {'last': 1, 'lines': []} if '/api/logs' in url else (_ for _ in ()).throw(OSError('exporter down'))
         with patch.object(a, 'fetch', side_effect=served):
             a.ram_probe(1000.0)
         block = a.ram_block(a._latest['flash'])
@@ -119,7 +121,7 @@ class RamTierTests(unittest.TestCase):
         with patch.object(a, 'fetch', side_effect=lambda url, **kw: {'last': 2, 'lines': []} if '/api/logs' in url else {'ram_used_mib': 1, 'ram_total_mib': 2}):
             a.ram_probe(1000.0)
         self.assertEqual(a._flash_ram['log_cursor'], 0)       # the engine restarted: read from the start next time
-        self.assertEqual(a.ram_block(a._latest['flash'])['observed_at'], 1000)   # the log window did answer
+        self.assertEqual(a.ram_block(a._latest['flash'])['observed_at'], 1000)   # the engine did answer
 
     def test_unloading_clears_the_tier_of_the_load_that_ended(self):
         a._flash_ram.update(tier_gib=9.4, log_cursor=12)
@@ -132,9 +134,45 @@ class RamTierTests(unittest.TestCase):
     def test_the_pc_exporter_is_reused_while_fresh(self):
         a._pc_gpu['latest'] = {'observed_at': 1000.0, 'ram_used_mib': 4096, 'ram_total_mib': 32768}
         urls = []
-        with patch.object(a, 'fetch', side_effect=lambda url, **kw: (urls.append(url), {'last': 1, 'lines': []})[1]):
+        with patch.object(a, 'fetch', side_effect=lambda url, **kw: (urls.append(url), {} if '/metrics' in url else {'last': 1, 'lines': []})[1]):
             a.ram_probe(1010.0)
-        self.assertEqual(urls, [a.basalt_base(a.FLASH_PORT) + '/api/logs?after=0'])   # no second exporter read
+        self.assertEqual(urls, [a.basalt_base(a.FLASH_PORT) + '/metrics',           # no second exporter read: the
+                                a.basalt_base(a.FLASH_PORT) + '/api/logs?after=0'])  # sample above is still fresh
+
+    # --- where the tier comes from (checked live on the gaming PC, 16 Dec 2026) ----------------------------
+    def test_the_tier_comes_from_the_running_engine_when_it_reports_it(self):
+        # Basalt 0.8.0 answers 13946 MiB for the load this PC booted with; that is the allocation, not a gauge.
+        urls = []
+        def served(url, **kw):
+            urls.append(url)
+            if url.endswith('/metrics'):
+                return {'engine': {'ram_experts_mib': 13946, 'arena_mib': 13946}}
+            return {'last': 9, 'lines': [{'t': 9, 'msg': LOAD}]}
+        with patch.object(a, 'fetch', side_effect=served):
+            a.ram_probe(1000.0)
+        block = a.ram_block(a._latest['flash'])
+        self.assertEqual(block['flash_ram_tier_gib'], 13.6)
+        self.assertFalse(block['flash_ram_low'])
+        self.assertEqual(urls, [a.basalt_base(a.FLASH_PORT) + '/metrics', a.PC_GPU_URL])
+
+    def test_an_engine_with_no_tier_key_falls_back_to_its_log_window(self):
+        urls = []
+        def served(url, **kw):
+            urls.append(url)
+            if url.endswith('/metrics'):
+                return {'engine': {'expert_slots': 3579}}          # Basalt 0.5.x: no ram_experts_mib
+            return {'last': 9, 'lines': [{'t': 9, 'msg': LOAD}]}
+        with patch.object(a, 'fetch', side_effect=served):
+            a.ram_probe(1000.0)
+        self.assertEqual(a.ram_block(a._latest['flash'])['flash_ram_tier_gib'], 14.3)
+        self.assertEqual(urls[1], a.basalt_base(a.FLASH_PORT) + '/api/logs?after=0')
+
+    def test_a_zero_or_absent_tier_key_is_unknown_not_zero(self):
+        for engine in ({'ram_experts_mib': 0}, {}, None, 'wrong'):
+            a._flash_ram.update(tier_gib=None, at=0.0, seen_at=0.0)
+            with patch.object(a, 'fetch', side_effect=lambda url, **kw: {'engine': engine} if url.endswith('/metrics') else {'last': 1, 'lines': []}):
+                a.ram_probe(1000.0)
+            self.assertIsNone(a.ram_block(a._latest['flash'])['flash_ram_tier_gib'], engine)
 
     # --- the block reaches the payload the card reads --------------------------------------
     def test_snapshot_carries_the_ram_block(self):

@@ -375,10 +375,18 @@ def flash():
 # --- Flash RAM tier and PC free RAM (spec dashboard-flash-ram-tier, 16 Dec 2026) -------------------------------
 # Basalt sizes its RAM expert tier ONCE, at load time, from the RAM free at that moment, and keeps it until the
 # engine reloads. A load made while a game or browser held the RAM keeps the small tier for the whole session: decode
-# falls from ~50-57 tok/s to ~30-35. The tier is read from the engine's own log window (GET :8090/api/logs, the same
-# endpoint the Engine monitor reads), and free RAM from the PC's own exporter (:9835). Both are cached here and read
-# only from the collector thread: no request thread ever waits on them, an asleep PC is never probed or woken, and
-# every field stays None when a read fails (spec hard rule: never block /api/status or the GPU broker).
+# falls from ~50-57 tok/s to ~30-35.
+#
+# The tier comes from the running engine's own GET :8090/metrics block (`engine.ram_experts_mib`, the same value as
+# `engine.arena_mib`; checked live on 16 Dec 2026, Basalt 0.8.0: 13946 MiB, unchanged across samples, so it is the
+# load-time allocation and not a usage gauge). GET :8090/api/logs is the fallback only: on 16 Dec it answered with
+# the NEWEST 500 of its 2954 entries and ignored limit/before/n, and its own window reached back only about an hour
+# from the load, so the `loaded ... ram=X.XGiB` line is not reachable from the dashboard once an engine has been up
+# a while. Its own number for that load was ram=14.2GiB against ram_experts_mib 13.6 GiB - the two account slightly
+# differently (about 0.6 GiB here), and the low-RAM threshold is coarse enough for it not to matter.
+# Free RAM comes from the PC's own exporter (:9835). Both are cached here and read only from the collector thread:
+# no request thread ever waits on them, an asleep PC is never probed or woken, and every field stays None when a read
+# fails (spec hard rule: never block /api/status or the GPU broker).
 FLASH_RAM_LOW_GIB = 11.0    # below this a loaded Flash runs slow until it is unloaded and reloaded with more free RAM
 RAM_PROBE_INTERVAL = 45.0   # seconds between probes (spec: TTL 30-60 s)
 RAM_PROBE_TIMEOUT = 1.5     # the same short timeout the broker's RAM read uses
@@ -423,9 +431,18 @@ def pc_ram_mib(now):
     return None, None
 
 
+def flash_ram_tier_metrics(base):
+    """The RAM expert tier of the loaded engine in GiB, from its own /metrics block (Basalt 0.8.0 and newer:
+    engine.ram_experts_mib, allocated once at load). None when the engine reports no such key."""
+    engine = (fetch(f'{base}/metrics', timeout=RAM_PROBE_TIMEOUT) or {}).get('engine')
+    mib = monitor_num((engine or {}).get('ram_experts_mib')) if isinstance(engine, dict) else None
+    return round(mib / 1024, 1) if mib is not None and mib > 0 else None
+
+
 def flash_ram_tier_read(base, after):
-    """One read of a Basalt engine's log window: (GiB tier of the newest `loaded` line seen, cursor). The cursor
-    moving backwards means the engine restarted, so the caller re-reads from the start."""
+    """The fallback for an engine with no ram_experts_mib: one read of its log window, for (GiB tier of the newest
+    `loaded ... ram=` line seen, cursor). Basalt serves only its newest 500 entries here and the cursor moving
+    backwards means the engine restarted, so the caller re-reads from the start."""
     payload = fetch(f'{base}/api/logs?after={after}', timeout=RAM_PROBE_TIMEOUT)
     if not isinstance(payload, dict):
         return None, after
@@ -454,14 +471,17 @@ def ram_probe(now=None):
         with _lock:
             after, base = _flash_ram['log_cursor'], basalt_base(FLASH_PORT)
         try:
-            tier, cursor = flash_ram_tier_read(base, after)
+            tier = flash_ram_tier_metrics(base)
+            if tier is None:                     # an engine that reports no tier key: ask its log instead
+                tier, after = flash_ram_tier_read(base, after)
+                with _lock:
+                    _flash_ram['log_cursor'] = after
             with _lock:
-                _flash_ram['log_cursor'] = cursor
+                _flash_ram['seen_at'] = now      # the engine answered: the readings are current
                 if tier is not None:
                     _flash_ram['tier_gib'] = tier
-                _flash_ram['seen_at'] = now      # the log window answered: the readings are current
         except Exception:
-            error = 'engine log unavailable'
+            error = 'engine readings unavailable'
     else:
         with _lock:
             _flash_ram['tier_gib'], _flash_ram['log_cursor'] = None, 0
