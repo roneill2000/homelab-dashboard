@@ -444,13 +444,22 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
  const chat=id=>`${serviceUrl('openwebui')||'https://ai.lan'}/?model=${encodeURIComponent(id)}`;
  const speed=m=>{const profile=modelProfiles[m.id];const g=liveFeed&&'is_active' in liveFeed?liveFeed:pc;/* the 2 s live feed beats the 10 s storage snapshot (7 Nov) */const isLiveGen=g?.is_active&&g?.active_model===m.id&&valid(g?.active_speed);return isLiveGen?`${Number(g.active_speed).toFixed(1)} tok/s ${g?.is_recent?'recent':'live'}`:valid(profile?.speed)?`${profile.speed.toFixed(1)} tok/s recorded`:null};
  const facts=m=>[speed(m),valid(m.context_tokens)?`${num(m.context_tokens)} tokens context${!fresh(m)?' · last seen':''}`:null].filter(Boolean).join(' · ');
- const modelRow=m=><article className="m3-card panel ai-model ai-model--row" key={m.id}><div className="ai-model-title"><div><h3>{PC_MODEL_NAMES[m.id]||m.id}</h3><p className="ai-role">{[modelProfiles[m.id]?.role,facts(m)].filter(Boolean).join(' · ')}</p></div><Badge state={fresh(m)&&m.state==='failed'?false:null} label={fresh(m)?(labels[m.state]||'Unknown'):'Unavailable'}/></div>
+ // Flash sizes its RAM expert tier once, at load time (spec dashboard-flash-ram-tier, 16 Dec 2026): a load made while a
+ // game or browser held the RAM keeps that small tier until the engine reloads, and decode drops from ~50 to ~30 tok/s.
+ // The collector caches the tier (from the engine's log) and the PC's free RAM (from its exporter); both stay null when
+ // the PC is asleep, so the card says nothing rather than guessing.
+ const ram=ai?.ram||{},ramLow=ram.flash_ram_low===true,RAM_LOW_HINT='Loaded with low PC RAM — unload/reload after freeing RAM for full speed';
+ const ramPill=m=>{if(m.engine!=='basalt'||!flLive)return null;
+  const tier=valid(ram.flash_ram_tier_gib)?Number(ram.flash_ram_tier_gib):null,free=valid(ram.pc_ram_free_gib)?Number(ram.pc_ram_free_gib):null;
+  if(flas.loaded)return valid(tier)?<span className={'ai-ram'+(ramLow?' ai-ram--low':'')} title={ramLow?RAM_LOW_HINT:'The RAM expert tier Basalt sized when Flash loaded; it stays fixed until the engine reloads.'}>{ramLow&&<Icon name="warning" size={14}/>}{`RAM tier ${num(tier,1)} GiB`}{ramLow?' · low':''}</span>:null;
+  return valid(free)?<span className="ai-ram" title="Free system RAM on the gaming PC now. Flash sizes its RAM tier from this when it loads.">{`PC ${num(free,1)} GiB free`}</span>:null};
+ const modelRow=m=><article className="m3-card panel ai-model ai-model--row" key={m.id}><div className="ai-model-title"><div><h3>{PC_MODEL_NAMES[m.id]||m.id}</h3><p className="ai-role">{[modelProfiles[m.id]?.role,facts(m)].filter(Boolean).join(' · ')}</p></div>{ramPill(m)}<Badge state={fresh(m)&&m.state==='failed'?false:null} label={fresh(m)?(labels[m.state]||'Unknown'):'Unavailable'}/></div>
   {canChat(m)?<a className="m3-btn m3-btn--text m3-state text-button" href={chat(m.id)} target="_blank" rel="noreferrer" onClick={()=>window.dispatchEvent(new Event('homelab-ai-action'))}>Open chat <Icon name="external" size={16}/></a>:<button className="m3-btn m3-btn--text m3-state text-button" disabled>{fresh(m)?'Web UI unavailable':'PC unavailable'}</button>}</article>;
  return <section className="local-ai-section">
   <div className="ai-tasks">
    <article className="ai-task ai-task--chat" aria-labelledby="ai-chat-heading">
     <div className="ai-task__head"><span className="ai-task__icon"><Icon name="forum" size={24}/></span><div><h2 id="ai-chat-heading">Chat with a model</h2><p>Desktop models on the Gaming PC, in Open WebUI</p></div></div>
-    {loaded.map(m=><div className="ai-model is-featured" key={m.id}><div className="ai-model-title"><div><span className="ai-featured__badge">Loaded now</span><h3>{PC_MODEL_NAMES[m.id]||m.id}</h3>{modelProfiles[m.id]&&<p className="ai-role">{modelProfiles[m.id].role}</p>}<p className="ai-facts">{facts(m)}</p></div></div>
+    {loaded.map(m=><div className="ai-model is-featured" key={m.id}><div className="ai-model-title"><div><span className="ai-featured__badge">Loaded now</span><h3>{PC_MODEL_NAMES[m.id]||m.id}</h3>{modelProfiles[m.id]&&<p className="ai-role">{modelProfiles[m.id].role}</p>}<p className="ai-facts">{facts(m)}</p>{ramPill(m)}{m.engine==='basalt'&&flLive&&ramLow&&<p className="ai-ram__hint">{RAM_LOW_HINT}</p>}</div></div>
      {canChat(m)?<a className="m3-btn m3-btn--filled m3-state" href={chat(m.id)} target="_blank" rel="noreferrer" onClick={()=>window.dispatchEvent(new Event('homelab-ai-action'))}>Open chat <Icon name="external" size={18}/></a>:<button className="m3-btn m3-btn--filled m3-state" disabled>Web UI unavailable</button>}</div>)}
     {live&&!loaded.length&&<p className="ai-task__note">No model is loaded. Choosing one in Open WebUI loads it (about 30 s).</p>}
     {/* Spec A item 1: drop the llama-server offline note when another engine is serving (the card still shows the loaded/other models from those engines). */}

@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import socket
 import time
@@ -371,6 +372,127 @@ def flash():
     return basalt(FLASH_PORT)
 
 
+# --- Flash RAM tier and PC free RAM (spec dashboard-flash-ram-tier, 16 Dec 2026) -------------------------------
+# Basalt sizes its RAM expert tier ONCE, at load time, from the RAM free at that moment, and keeps it until the
+# engine reloads. A load made while a game or browser held the RAM keeps the small tier for the whole session: decode
+# falls from ~50-57 tok/s to ~30-35. The tier is read from the engine's own log window (GET :8090/api/logs, the same
+# endpoint the Engine monitor reads), and free RAM from the PC's own exporter (:9835). Both are cached here and read
+# only from the collector thread: no request thread ever waits on them, an asleep PC is never probed or woken, and
+# every field stays None when a read fails (spec hard rule: never block /api/status or the GPU broker).
+FLASH_RAM_LOW_GIB = 11.0    # below this a loaded Flash runs slow until it is unloaded and reloaded with more free RAM
+RAM_PROBE_INTERVAL = 45.0   # seconds between probes (spec: TTL 30-60 s)
+RAM_PROBE_TIMEOUT = 1.5     # the same short timeout the broker's RAM read uses
+RAM_TIER_RE = re.compile(r'\bloaded\b.*?\bram=(\d+(?:\.\d+)?)\s*GiB', re.IGNORECASE)
+_flash_ram = {'at': 0.0, 'seen_at': 0.0, 'free_mib': None, 'total_mib': None, 'tier_gib': None, 'log_cursor': 0, 'error': None}
+
+
+def parse_ram_tier(lines):
+    """The RAM tier in GiB from the newest `loaded ... ram=X.XGiB` line. Takes Basalt's log rows ({'msg': ...}) or
+    plain strings; None when no line carries a tier. Rows with an engine timestamp are ordered by it, otherwise
+    Basalt's own order is kept (newest last, as monitor_logs collects it)."""
+    hits = []
+    for order, line in enumerate(lines or []):
+        msg = line.get('msg') if isinstance(line, dict) else line
+        if not isinstance(msg, str):
+            continue
+        when = line.get('t') if isinstance(line, dict) else None
+        when = when if isinstance(when, (int, float)) and not isinstance(when, bool) else None
+        for m in RAM_TIER_RE.finditer(msg):
+            hits.append((order, when, float(m.group(1))))
+    if not hits:
+        return None
+    if all(h[1] is not None for h in hits):
+        return max(hits, key=lambda h: h[1])[2]
+    return hits[-1][2]
+
+
+def pc_ram_mib(now):
+    """(used_mib, total_mib) of the gaming PC: the collector's own GPU sample while it is fresh (already read every
+    2 s while the Local AI page is open), otherwise one short read of the PC exporter. (None, None) when unknown."""
+    with _lock:
+        sample = copy.deepcopy(_pc_gpu.get('latest'))
+    if isinstance(sample, dict):
+        at, used, total = sample.get('observed_at'), sample.get('ram_used_mib'), sample.get('ram_total_mib')
+        if (isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= now - at <= RAM_PROBE_INTERVAL
+                and isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0):
+            return used, total
+    raw = fetch(PC_GPU_URL, timeout=RAM_PROBE_TIMEOUT)
+    used, total = (raw or {}).get('ram_used_mib'), (raw or {}).get('ram_total_mib')
+    if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
+        return used, total
+    return None, None
+
+
+def flash_ram_tier_read(base, after):
+    """One read of a Basalt engine's log window: (GiB tier of the newest `loaded` line seen, cursor). The cursor
+    moving backwards means the engine restarted, so the caller re-reads from the start."""
+    payload = fetch(f'{base}/api/logs?after={after}', timeout=RAM_PROBE_TIMEOUT)
+    if not isinstance(payload, dict):
+        return None, after
+    last = monitor_num(payload.get('last'))
+    if last is not None and last < after:
+        return None, 0
+    tier = parse_ram_tier(payload.get('lines'))
+    return tier, (int(last) if last is not None else after)
+
+
+def ram_probe(now=None):
+    """Refresh the cached RAM fields in the collector thread: at most every RAM_PROBE_INTERVAL, and only while the
+    collector already reports the gaming PC awake, so a sleeping PC is never probed and never woken. A failed read
+    keeps the previous value; the tier resets when Flash reports unloaded (the next load sizes a new tier)."""
+    now = now if isinstance(now, (int, float)) and not isinstance(now, bool) else time.time()
+    with _lock:
+        if now - _flash_ram['at'] < RAM_PROBE_INTERVAL:
+            return
+        _flash_ram['at'] = now
+        flash = copy.deepcopy(_latest.get('flash')) or {}
+    if not pc_awake(now):
+        return
+    loaded = flash.get('online') is True and flash.get('loaded') is True
+    error = None
+    if loaded:
+        with _lock:
+            after, base = _flash_ram['log_cursor'], basalt_base(FLASH_PORT)
+        try:
+            tier, cursor = flash_ram_tier_read(base, after)
+            with _lock:
+                _flash_ram['log_cursor'] = cursor
+                if tier is not None:
+                    _flash_ram['tier_gib'] = tier
+                _flash_ram['seen_at'] = now      # the log window answered: the readings are current
+        except Exception:
+            error = 'engine log unavailable'
+    else:
+        with _lock:
+            _flash_ram['tier_gib'], _flash_ram['log_cursor'] = None, 0
+    try:
+        used, total = pc_ram_mib(now)
+        with _lock:
+            if used is not None and total is not None:
+                _flash_ram['free_mib'], _flash_ram['total_mib'] = total - used, total
+                _flash_ram['seen_at'] = now      # the PC exporter answered: the readings are current
+    except Exception:
+        error = error or 'PC RAM unavailable'
+    with _lock:
+        _flash_ram['error'] = error
+
+
+def ram_block(flash=None):
+    """The Flash RAM fields for /api/storage's `ai` section, read from the cache only (nothing is fetched here).
+    Every field is None while unknown, so the card can say nothing instead of guessing."""
+    flash = flash if isinstance(flash, dict) else {}
+    loaded = flash.get('online') is True and flash.get('loaded') is True
+    with _lock:
+        cached = dict(_flash_ram)
+    free, total, tier = cached['free_mib'], cached['total_mib'], cached['tier_gib'] if loaded else None
+    gib = lambda mib: round(mib / 1024, 1) if isinstance(mib, (int, float)) and not isinstance(mib, bool) else None
+    return {'pc_ram_free_gib': gib(free), 'pc_ram_total_gib': gib(total),
+            'flash_ram_tier_gib': round(tier, 1) if isinstance(tier, (int, float)) else None,
+            'flash_ram_low': bool(loaded and isinstance(tier, (int, float)) and tier < FLASH_RAM_LOW_GIB),
+            'observed_at': int(cached['seen_at']) if isinstance(cached['seen_at'], (int, float)) and cached['seen_at'] else None,
+            'error': cached['error']}
+
+
 def collect(now=None, min_interval=1.0):
     global _last_poll
     now = now or time.time()
@@ -423,6 +545,10 @@ def start():
                 monitor_collect()   # the Engine monitor payload; gated on request_live() and its own 2 s interval
             except Exception:
                 pass
+            try:
+                ram_probe()         # Flash RAM tier + PC free RAM; own 45 s interval, awake PC only
+            except Exception:
+                pass
             time.sleep(1.2)
     t = threading.Thread(target=loop, name='ai-speed-collector', daemon=True)
     t.start()
@@ -470,6 +596,7 @@ def snapshot():
         result = copy.deepcopy(_latest)
     online, via, observed_at = pc_awake_detail()
     result['pc'] = dict(online=online, via=via, observed_at=observed_at)
+    result['ram'] = ram_block(result.get('flash'))   # cached Flash RAM tier / PC free RAM (16 Dec 2026)
     return dict(pause_snapshot(), **result)
 
 

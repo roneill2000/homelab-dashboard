@@ -555,6 +555,14 @@ h2 .count,h3 .count,.section-heading .count{border:0;background:none;padding:0 0
 .ai-task .ai-model.is-featured h3{margin:4px 0 0;font:500 var(--md-sys-typescale-headline-small-size)/var(--md-sys-typescale-headline-small-line-height) var(--md-ref-typeface-brand);color:color-mix(in srgb,var(--md-sys-color-on-primary-container) 65%,#fff)}
 .ai-task .ai-model.is-featured :is(.ai-role,.ai-facts){margin:2px 0 0;color:color-mix(in srgb,var(--md-sys-color-on-primary-container) 85%,#fff)}
 .ai-featured__badge{font:500 12px/1 var(--md-ref-typeface-plain);letter-spacing:.4px;text-transform:uppercase;color:color-mix(in srgb,var(--md-sys-color-on-primary-container) 85%,#fff)}
+/* Flash RAM tier / PC free RAM (spec dashboard-flash-ram-tier, 16 Dec 2026). Amber when Flash loaded on a tier below
+   11 GiB, the same tokens the warn badge uses. */
+.ai-ram{display:inline-flex;align-items:center;gap:6px;align-self:center;padding:4px 10px;border-radius:999px;background:var(--md-sys-color-surface-container-highest);color:var(--md-sys-color-on-surface-variant);font-size:var(--md-sys-typescale-label-medium-size);line-height:1.4;white-space:nowrap}
+.ai-model--row .ai-ram{margin:0}
+.ai-task .ai-model.is-featured .ai-ram{background:color-mix(in srgb,var(--md-sys-color-on-primary-container) 14%,transparent);color:color-mix(in srgb,var(--md-sys-color-on-primary-container) 85%,#fff)}
+.ai-ram.ai-ram--low,.ai-task .ai-model.is-featured .ai-ram.ai-ram--low{background:var(--md-custom-amber-container);color:var(--md-custom-on-amber-container);font-weight:500}
+.ai-ram__hint{margin:8px 0 0;padding:6px 10px;border-radius:10px;background:var(--md-custom-amber-container);color:var(--md-custom-on-amber-container);font-size:var(--md-sys-typescale-body-small-size);max-width:46ch}
+:root[data-theme=light] .ai-task .ai-model.is-featured .ai-ram{color:var(--md-sys-color-on-primary-fixed-variant)}
 :root[data-theme=light] .ai-task .ai-model.is-featured h3{color:var(--md-sys-color-on-primary-fixed)}
 :root[data-theme=light] .ai-task .ai-model.is-featured :is(.ai-role,.ai-facts,.ai-featured__badge){color:var(--md-sys-color-on-primary-fixed-variant)}
 :root[data-theme=light] .ai-queue__chip{background:var(--md-sys-color-primary-fixed);color:var(--md-sys-color-on-primary-fixed)}
