@@ -125,7 +125,7 @@ class CloudBackupTests(unittest.TestCase):
             self.assertEqual(a.restore_test_check(1000, r), {})
             r.write_text(json.dumps({'finished_at': 0, 'checks': [{'label': 'Photos', 'ok': False, 'detail': '18 of 20 match'}, {'label': 'Configs', 'ok': None, 'detail': 'Could not run'}]}))
             out = a.restore_test_check(41 * 86400, r)
-            self.assertTrue(out['restore-test'][0]); self.assertIn('Photos: 18 of 20', out['restore-test'][2]); self.assertNotIn('Configs', out['restore-test'][2])
+            self.assertTrue(out['restore-test'][0]); self.assertIn('Photos: 18 of 20', out['restore-test'][2]); self.assertIn('Configs: Could not run', out['restore-test'][2])
             self.assertTrue(out['restore-overdue'][0])
             ev = Path(d) / 'ev.jsonl'
             a.log_event('Disk hot', 'sdb 60 C', False, 1000, ev)
@@ -133,6 +133,21 @@ class CloudBackupTests(unittest.TestCase):
         snaps = [{'time': '2026-10-22T08:08:32Z', 'tags': ['unraid']}, {'time': '2026-10-21T08:08:32Z', 'tags': ['unraid']}]
         rec = a.recent_by_tag(snaps)['unraid']
         self.assertEqual(len(rec), 2); self.assertGreater(rec[0], rec[1])
+
+    def test_restore_check_incomplete_report_is_not_a_pass(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d) / 'rt.json'
+            r.write_text(json.dumps({'finished_at': 1000, 'checks': [
+                {'label': 'Photos', 'ok': None, 'detail': 'Could not run: restic unavailable'}]}))
+            out = a.restore_test_check(1001, r)
+            self.assertTrue(out['restore-test'][0])
+            self.assertEqual(out['restore-test'][1], 'Off-site restore test incomplete')
+            self.assertIn('restic unavailable', out['restore-test'][2])
+            r.write_text(json.dumps({'finished_at': 1000, 'checks': []}))
+            out = a.restore_test_check(1001, r)
+            self.assertTrue(out['restore-test'][0])
+            self.assertIn('No checks recorded', out['restore-test'][2])
 
     def test_config_backup_check_and_header_encoding(self):
         import tempfile
@@ -184,7 +199,52 @@ class CloudBackupTests(unittest.TestCase):
             self.assertIn('36 days ago', out['restore-drill-overdue'][2])
             self.assertFalse(out['restore-drill'][0], 'a stale but passing report is only overdue')
             p.write_text('{not json')
-            self.assertEqual(a.restore_drill_check(36 * 86400, p), {}, 'an unreadable report is not a signal')
+            out = a.restore_drill_check(36 * 86400, p)
+            self.assertTrue(out['restore-drill'][0])
+            self.assertEqual(out['restore-drill'][1], 'Backup restore drill report unavailable')
+            self.assertIn('missing or unreadable', out['restore-drill'][2])
+
+    def test_restore_drill_missing_report_after_valid_report_alerts(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'last.json'
+            p.write_text(json.dumps({'ok': True, 'timestamp': 1000, 'targets': [
+                {'target': 'router-config', 'required': True, 'passed': True}]}))
+            self.assertFalse(a.restore_drill_check(1001, p)['restore-drill'][0])
+            p.unlink()
+            out = a.restore_drill_check(1002, p)
+            self.assertTrue(out['restore-drill'][0])
+            self.assertIn('missing or unreadable', out['restore-drill'][2])
+
+    def test_restore_drill_first_report_has_grace_period(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'last.json'
+            self.assertEqual(a.restore_drill_check(1000, p), {})
+            out = a.restore_drill_check(1000 + 36 * 86400, p)
+            self.assertTrue(out['restore-drill-overdue'][0])
+            self.assertIn('No valid restore drill report', out['restore-drill-overdue'][2])
+
+    def test_restore_drill_rejects_inconsistent_reports(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'last.json'
+            targets = [{'target': name, 'required': True, 'passed': True} for name in a.DRILL_REQUIRED_TARGETS]
+            p.write_text(json.dumps({'ok': True, 'timestamp': 1000, 'targets': targets}))
+            self.assertFalse(a.restore_drill_check(1001, p)['restore-drill'][0])
+            p.write_text(json.dumps({'ok': True, 'timestamp': 1002, 'targets_total': 2,
+                                     'targets_required': len(targets), 'targets': targets}))
+            out = a.restore_drill_check(1003, p)
+            self.assertTrue(out['restore-drill'][0])
+            self.assertIn('targets_total', out['restore-drill'][2])
+            incomplete = targets[:-1]
+            p.write_text(json.dumps({'ok': True, 'timestamp': 1004, 'targets_total': len(incomplete),
+                                     'targets_required': len(incomplete), 'targets_passed': len(incomplete),
+                                     'targets_failed_required': 0, 'targets': incomplete}))
+            out = a.restore_drill_check(1005, p)
+            self.assertTrue(out['restore-drill'][0])
+            self.assertIn('required target set mismatch', out['restore-drill'][2])
+            self.assertIn('missing:', out['restore-drill'][2])
 
 class SnapshotsDueTests(unittest.TestCase):
     def test_refreshes_after_a_backup_or_while_stale(self):

@@ -34,6 +34,11 @@ EVENTS = Path('/var/lib/homelab-alerts/events.jsonl')  # sent alerts, read by th
 RESTORE_TEST = Path('/var/lib/homelab-cloud-backup/restore-test.json')
 RESTORE_DRILL = Path('/var/lib/homelab-restore-verify/last.json')  # local monthly restore drill report
 DRILL_STALE_D = 35   # the drill runs on the 1st: a month plus a grace period
+# Keep in sync with build_targets() in backup/homelab-restore-verify.py; the sync test enforces this.
+DRILL_REQUIRED_TARGETS = {
+    'router-config', 'c200-config', 'proxmox-host-config', 'orangepi-config', 'pihole-config',
+    'caddy-config', 'dashboard-metrics', 'vzdump-archives', 'vzdump-stream', 'vzdump-boot-proof',
+}
 NIGHTLY_HISTORY = Path('/var/lib/homelab-alerts/nightly-history.json')
 SYSLOG_URL = 'http://192.168.0.3:8999'  # syslog monitor: the live re-check behind an act push (item 4)
 NIGHTLY_ACT_SENT = Path('/var/lib/homelab-alerts/nightly-act-sent.json')  # local_dates whose 'act' findings were pushed  # local_date -> final status of the 03:00 review
@@ -478,31 +483,137 @@ def nightly_act_notify(nightly, path=NIGHTLY_ACT_SENT, sender=None, recent_fn=No
 
 
 def restore_test_check(now, path=RESTORE_TEST):
-    """Monthly off-site restore check (homelab-restore-test, 15th). A check that couldn't run is not a failure."""
+    """Monthly off-site restore check (homelab-restore-test, 15th).
+
+    A check that could not run is incomplete, not a pass.  Let transitions() apply the usual
+    two-run delay so a transient restic error does not page immediately.
+    """
     try:
         r = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
-    failed = [c for c in r.get('checks', []) if c.get('ok') is False]
-    days = (now - (r.get('finished_at') or 0)) / 86400
-    return {'restore-test': (bool(failed), 'Off-site restore test failed', '; '.join(f"{c.get('label')}: {c.get('detail')}" for c in failed) or 'All checks passed.', 4),
+    if not isinstance(r, dict):
+        return {}
+    checks = r.get('checks')
+    if not isinstance(checks, list) or not checks:
+        checks = [{'label': 'Report', 'ok': None, 'detail': 'No checks recorded'}]
+    checks = [c if isinstance(c, dict) else {'label': 'Report', 'ok': None, 'detail': 'Invalid check entry'}
+              for c in checks]
+    failed = [c for c in checks if c.get('ok') is False]
+    unknown = [c for c in checks if c.get('ok') is not True and c.get('ok') is not False]
+    problems = failed + unknown
+    title = 'Off-site restore test failed' if failed else 'Off-site restore test incomplete' if unknown else 'Off-site restore test passed'
+    detail = '; '.join(f"{c.get('label')}: {c.get('detail')}" for c in problems) or 'All checks passed.'
+    try:
+        finished = int(r.get('finished_at') or 0)
+    except (TypeError, ValueError):
+        finished = 0
+    days = (now - finished) / 86400
+    return {'restore-test': (bool(problems), title, detail, 4),
             'restore-overdue': (days > 40, 'Off-site restore test overdue', f'Last restore test finished {int(days)} days ago; it should run on the 15th of each month.', 3)}
 
 
+def _drill_report_problem(r):
+    """Return a short schema/count error, or None for a usable drill report."""
+    if not isinstance(r, dict):
+        return 'report is not a JSON object'
+    targets = r.get('targets')
+    if not isinstance(targets, list) or not targets:
+        return 'report has no targets'
+    if any(not isinstance(t, dict) or not t.get('target') for t in targets):
+        return 'report contains an invalid target'
+    required = [t for t in targets if t.get('required', True)]
+    if any(key in r for key in ('targets_total', 'targets_required')):
+        names = {t['target'] for t in required}
+        missing = sorted(DRILL_REQUIRED_TARGETS - names)
+        unexpected = sorted(names - DRILL_REQUIRED_TARGETS)
+        if missing or unexpected:
+            details = []
+            if missing:
+                details.append('missing: ' + ', '.join(missing))
+            if unexpected:
+                details.append('unexpected: ' + ', '.join(unexpected))
+            return 'required target set mismatch (' + '; '.join(details) + ')'
+    counts = (
+        ('targets_total', len(targets)),
+        ('targets_required', len(required)),
+        ('targets_passed', sum(1 for t in targets if t.get('passed'))),
+        ('targets_failed_required', sum(1 for t in required if not t.get('passed'))),
+    )
+    for key, actual in counts:
+        if key not in r:
+            continue  # older reports did not carry counts; the target list is still usable
+        try:
+            expected = int(r[key])
+        except (TypeError, ValueError):
+            return f'{key} is invalid'
+        if expected != actual:
+            return f'{key} does not match the target list'
+    try:
+        int(r.get('timestamp') or 0)
+    except (TypeError, ValueError):
+        return 'timestamp is invalid'
+    return None
+
+
 def restore_drill_check(now, path=RESTORE_DRILL):
-    """Local monthly restore drill (homelab-restore-verify, 1st of month 05:15 on Proxmox). Every
-    required backup target is unpacked in a temp dir and its contents checked. No report yet is not
-    a failure (the first drill has not run); a report older than DRILL_STALE_D is, because a drill
-    that silently stopped running is exactly the thing this check exists to catch."""
+    """Local monthly restore drill (homelab-restore-verify, 1st of month 05:15 on Proxmox).
+
+    A sidecar remembers the first observation and last valid report.  Once a valid report exists,
+    a missing, unreadable, or inconsistent report is a failure after the normal two-run delay.
+    Before the first valid report, keep the existing DRILL_STALE_D grace period.
+    """
+    path = Path(path)
+    state_path = path.with_name(path.name + '.alert-state.json')
+    try:
+        state = json.loads(state_path.read_text())
+        if not isinstance(state, dict):
+            state = {}
+    except (OSError, ValueError):
+        state = {}
+    first_seen = state.get('first_seen')
+    if not isinstance(first_seen, (int, float)) or first_seen <= 0:
+        first_seen = int(now)
+        state['first_seen'] = first_seen
+        try:
+            write_json(state_path, state)
+        except OSError:
+            pass
+    last_good = state.get('last_good')
+    if last_good is not None:
+        try:
+            last_good = int(last_good)
+        except (TypeError, ValueError):
+            last_good = None
     try:
         r = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    failed = [t for t in r.get('targets', []) if t.get('required') and not t.get('passed')]
-    days = (now - (r.get('timestamp') or 0)) / 86400
+        problem = _drill_report_problem(r)
+    except (OSError, ValueError, TypeError):
+        r = None
+        problem = 'report is missing or unreadable'
+    if problem:
+        reference = last_good if last_good is not None else first_seen
+        days = (now - reference) / 86400
+        if last_good is None and days <= DRILL_STALE_D:
+            return {}
+        if last_good is None:
+            return {'restore-drill-overdue': (True, 'Backup restore drill overdue',
+                                              f'No valid restore drill report for {int(days)} days; {problem}.', 3)}
+        return {'restore-drill': (True, 'Backup restore drill report unavailable',
+                                  f'{problem}; last valid report was {int(days)} days ago.', 4)}
+    timestamp = int(r.get('timestamp') or 0)
+    if last_good != timestamp or 'last_good' not in state:
+        state['last_good'] = timestamp
+        try:
+            write_json(state_path, state)
+        except OSError:
+            pass
+    targets = r['targets']
+    failed = [t for t in targets if t.get('required', True) and not t.get('passed')]
+    days = (now - timestamp) / 86400
     detail = '; '.join(f"{t.get('target')}: {t.get('detail')}" for t in failed)[:400]
-    return {'restore-drill': (bool(failed), 'Backup restore drill failed',
-                              detail or 'Every verified backup came back intact.', 4),
+    title = 'Backup restore drill failed' if failed else 'Backup restore drill passed'
+    return {'restore-drill': (bool(failed), title, detail or 'Every verified backup came back intact.', 4),
             'restore-drill-overdue': (days > DRILL_STALE_D, 'Backup restore drill overdue',
                                       f'Last restore drill ran {int(days)} days ago; it should run on the 1st of each month.',
                                       3)}

@@ -224,6 +224,12 @@ class TargetListTests(unittest.TestCase):
         self.assertIn('dashboard-metrics', names)
         self.assertIn('vzdump-boot-proof', names)
 
+    def test_alert_manifest_matches_required_targets(self):
+        from alerts.homelab_alerts import DRILL_REQUIRED_TARGETS
+        mod = load_drill()
+        expected = {name for name, required, _fn in mod.build_targets() if required}
+        self.assertEqual(DRILL_REQUIRED_TARGETS, expected)
+
 
 if __name__ == '__main__':
     unittest.main()
