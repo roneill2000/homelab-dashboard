@@ -40,11 +40,11 @@ def patched(latest=None, gpu_latest=None):
 
 
 class PcAwakeTests(unittest.TestCase):
-    def test_ink_online_alone_means_awake(self):
-        with patched({'desktop': {'online': False}, 'kv': {'online': False}, 'ink': {'online': True, 'last_success_at': NOW}}):
+    def test_nemo_online_alone_means_awake(self):
+        with patched({'desktop': {'online': False}, 'kv': {'online': False}, 'nemo': {'online': True, 'last_success_at': NOW}}):
             self.assertTrue(a.pc_awake(NOW))
             online, via, observed_at = a.pc_awake_detail(NOW)
-            self.assertEqual(via, 'ink')
+            self.assertEqual(via, 'nemo')
             self.assertEqual(observed_at, NOW)
 
     def test_flash_online_alone_means_awake(self):
@@ -112,7 +112,7 @@ class PcAwakeTests(unittest.TestCase):
                  patch.object(storage_monitor.activity_monitor, 'debrid_rate', lambda: None), \
                  patch.object(storage_monitor.activity_monitor, 'collect', lambda *a: None), \
                  patch.object(a, '_latest', {**{k: {'online': False} for k in ENGINE_KEYS},
-                                                'ink': {'online': True, 'last_success_at': time.time()}}), \
+                                                'nemo': {'online': True, 'last_success_at': time.time()}}), \
                  patch.object(a, '_pc_gpu', {'latest': None, 'history': [], 'error': None, 'last_try': 0}):
                 storage_monitor.collect()
             # The energy collector was called with the awake signal, and it is the :8093-only case.

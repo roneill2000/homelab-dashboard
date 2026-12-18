@@ -53,8 +53,8 @@ class AITests(unittest.TestCase):
   with patch.object(a,'fetch',return_value={'status':'ok'}):
    with self.assertRaises(ValueError):a.basalt()
  def test_basalt_offline_does_not_affect_desktop(self):
-  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}),patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',side_effect=TimeoutError):
-   a.collect(1000);r=a.snapshot();self.assertFalse(r['ink']['online']);self.assertTrue(r['desktop']['online'])
+  with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}),patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError):
+   a.collect(1000);r=a.snapshot();self.assertFalse(r['flash']['online']);self.assertTrue(r['desktop']['online'])
 
 class FlashTests(unittest.TestCase):
  def setUp(self):
@@ -83,7 +83,7 @@ class FlashTests(unittest.TestCase):
    r=a.snapshot()
   self.assertEqual((r['flash']['online'],r['flash']['loaded'],r['flash']['model'],r['flash']['last_success_at']),
                    (True,True,'qwen3.8-flash-smart-basalt',1000))
-  self.assertIs(r['ink']['online'],False);self.assertIs(r['kv']['online'],False)
+  self.assertIs(r['qwen4']['online'],False);self.assertIs(r['kv']['online'],False)
  def test_flash_failure_keeps_the_last_reading(self):
   with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
        patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'kv',side_effect=TimeoutError), \
@@ -112,7 +112,7 @@ class FlashTests(unittest.TestCase):
    self.assertEqual(a.pc_awake_detail(1510),(False,None,None))
  def test_flash_is_a_monitor_engine(self):
   self.assertIn(('basalt','flash'),a.MONITOR_ENGINES)
-  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','qwen4','flash','ink','nemo'])
+  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','qwen4','flash','nemo'])
 
 
 if __name__=='__main__':unittest.main()
@@ -185,10 +185,10 @@ class PcGpuTests(unittest.TestCase):
   with patch.object(a,'fetch',return_value={'error':'GPU reading failed'}):a.pc_gpu_poll(2006)
   self.assertEqual(a._pc_gpu['error'],'GPU metrics unavailable')
  def test_basalt_live_speed_fills_desktop_while_watching(self):
-  res={'desktop':{'online':True,'is_active':False,'active_speed':None},'ink':{'online':True,'loaded':True,'model':'inkling-2-mini'}}
+  res={'desktop':{'online':True,'is_active':False,'active_speed':None},'flash':{'online':True,'loaded':True,'model':'qwen3.8-flash-smart-basalt'}}
   with patch.object(a,'_live_until',2000),patch.object(a,'_basalt_hold',{}),patch.object(a,'fetch',return_value={'live':{'state':'generating','tok_s':74.2}}):
    a.apply_basalt_speed(res,1000)
-  d=res['desktop'];self.assertEqual(d['active_speed'],74.2);self.assertTrue(d['is_active']);self.assertFalse(d['is_recent']);self.assertEqual(d['active_model'],'inkling-2-mini')
+  d=res['desktop'];self.assertEqual(d['active_speed'],74.2);self.assertTrue(d['is_active']);self.assertFalse(d['is_recent']);self.assertEqual(d['active_model'],'qwen3.8-flash-smart-basalt')
  def test_kv_speed_feeds_desktop_live_fields(self):
   res={'desktop':{'online':True,'is_active':False},'kv':{'online':True,'is_active':True,'active_speed':42.5,'is_recent':False,'active_model':'qwen3.8-27b'}}
   a.apply_kv_speed(res)
@@ -311,20 +311,20 @@ class Qwen4Tests(unittest.TestCase):
   key,st=a.monitor_engine(latest)
   self.assertEqual(key,'q4basalt');self.assertEqual(st['model'],'qwen4-35b-a3b')
 
-class InkTests(unittest.TestCase):
- # 25 Nov 2026: Inkling 2 Mini runs on Basalt (:8093), polled like a Basalt server.
- def test_ink_polls_basalt_health_on_8093(self):
+class NemoTests(unittest.TestCase):
+ # 18 Dec 2026: Inkling retired; NemoChonk 95B runs on Basalt (:8096).
+ def test_nemo_polls_basalt_health_on_8096(self):
   seen=[]
   def fetch(url,token=None,timeout=None):
    seen.append(url)
-   return {'status':'ok','max_context':131072,'model':'inkling-2-mini','images':True,'loaded':True,'service':'basalt'}
+   return {'status':'ok','max_context':262144,'model':'nemochonk-nano-95b','images':False,'loaded':True,'service':'basalt'}
   with patch.object(a,'fetch',side_effect=fetch):
-   r=a.ink()
-  self.assertEqual(seen,['http://192.168.0.12:8093/health'])
-  self.assertEqual(r,dict(model='inkling-2-mini',loaded=True,context_tokens=131072,images=True))
- def test_loaded_inkling_speed_goes_to_desktop(self):
+   r=a.nemo()
+  self.assertEqual(seen,['http://192.168.0.12:8096/health'])
+  self.assertEqual(r,dict(model='nemochonk-nano-95b',loaded=True,context_tokens=262144,images=False))
+ def test_loaded_nemo_speed_goes_to_desktop(self):
   result={'desktop':{'online':True,'is_active':False},
-          'ink':{'online':True,'loaded':True,'model':'inkling-2-mini'}}
-  with patch.object(a,'_live_until',10**12),patch.object(a,'basalt_live',side_effect=lambda port,now:(150.0,False) if port==8093 else None):
+          'nemo':{'online':True,'loaded':True,'model':'nemochonk-nano-95b'}}
+  with patch.object(a,'_live_until',10**12),patch.object(a,'basalt_live',side_effect=lambda port,now:(55.0,False) if port==8096 else None):
    a.apply_basalt_speed(result,1000)
-  self.assertEqual(result['desktop']['active_engine'],'inkbasalt');self.assertEqual(result['desktop']['active_speed'],150.0)
+  self.assertEqual(result['desktop']['active_engine'],'nemobasalt');self.assertEqual(result['desktop']['active_speed'],55.0)

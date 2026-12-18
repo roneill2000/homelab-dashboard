@@ -41,11 +41,9 @@ class RouteTests(unittest.TestCase):
     def test_blank_model_name_falls_through_to_llama(self):
         self.assertEqual(gpu_broker.route(None, names={'basalt': '', 'inkbasalt': ''}), 'llama')
 
-    def test_inkling_routes_to_basalt_inkling(self):
-        names = {'basalt': '', 'inkbasalt': ''}   # Basalt Inkling not answering: still by name
-        self.assertEqual(gpu_broker.route('inkling-2-mini', names=names), 'inkbasalt')
-        self.assertEqual(gpu_broker.route('Inkling-2-Mini', names=names), 'inkbasalt')
-        self.assertEqual(gpu_broker.route('inkling-2-mini', names=dict(names, inkbasalt='inkling-2-mini')), 'inkbasalt')
+    def test_retired_inkling_falls_through_to_llama(self):
+        names = {'basalt': '', 'q4basalt': '', 'nemobasalt': ''}
+        self.assertEqual(gpu_broker.route('inkling-2-mini', names=names), 'llama')
         self.assertEqual(gpu_broker.route('gemma-4-26b-a4b', names=names), 'llama')
 
     def test_qwen_27b_and_long_route_to_kvllama(self):
@@ -78,24 +76,19 @@ class RouteTests(unittest.TestCase):
     def test_names_resolved_live_from_the_basalt_servers(self):
         reporting = {
             8090: {'service': 'basalt', 'loaded': True, 'model': 'Flash-Next 8B Q4'},
-            8093: {'service': 'basalt', 'loaded': False, 'model': ''},
             8095: {'service': 'basalt', 'loaded': False, 'model': ''},
             8096: {'service': 'basalt', 'loaded': False, 'model': ''},
         }
         with patch.object(gpu_broker.ai_monitor, 'basalt', side_effect=lambda port: reporting[port]):
             gpu_broker._names['at'] = 0.0  # force the refresh path in basalt_names()
-            gpu_broker._names['basalt'] = gpu_broker._names['inkbasalt'] = ''
+            gpu_broker._names['basalt'] = gpu_broker._names['q4basalt'] = gpu_broker._names['nemobasalt'] = ''
             # basalt server reports its id; pattern and exact match agree:
             self.assertEqual(gpu_broker.route('Flash-Next 8B Q4'), 'basalt')
-            # inkbasalt reports a name no pattern knows: only the exact match finds it:
-            gpu_broker._names['at'] = 0.0
-            reporting[8093]['model'] = 'Zephyr-7B'
-            self.assertEqual(gpu_broker.route('Zephyr-7B'), 'inkbasalt')
             # a known-pattern name routes by pattern, not by whatever the servers report:
             gpu_broker._names['at'] = 0.0
             reporting[8090]['model'] = 'Flash-Next 8B Q4'
             self.assertEqual(gpu_broker.route('flash-next-coder-14b'), 'basalt')
-            # q4basalt reports its id: the exact-name match finds it (like inkbasalt):
+            # q4basalt reports its id: the exact-name match finds it:
             gpu_broker._names['at'] = 0.0
             reporting[8095]['model'] = 'qwen4-35b-a3b'
             self.assertEqual(gpu_broker.route('qwen4-35b-a3b'), 'q4basalt')
@@ -111,7 +104,7 @@ class RouteTests(unittest.TestCase):
             reporting[8096]['model'] = ''
             self.assertEqual(gpu_broker.route('nemochonk-nano-95b'), 'nemobasalt')
         # Leave the cached-names global as the module initializes it: no leak into other tests.
-        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'inkbasalt': '', 'q4basalt': '', 'nemobasalt': ''})
+        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'q4basalt': '', 'nemobasalt': ''})
 
 
 class BasaltHealthTests(unittest.TestCase):

@@ -455,12 +455,14 @@ class WidgetTests(unittest.TestCase):
            '            pass\n')
 
     def summary(self, telemetry, ids, desktop=None, gpu=None, backup='OK', now=1000, ink=None, updates=None,
-              flash=None):
+              flash=None, qwen4=None, nemo=None):
         import json, sys, types
         from unittest.mock import mock_open
         ai = types.ModuleType('ai_monitor')
         ai.snapshot = lambda: {'desktop': desktop or {'online': False}, 'ink': ink or {'online': False},
-                               'flash': flash or {'online': False}}
+                               'flash': flash or {'online': False},
+                               'qwen4': qwen4 or {'online': False},
+                               'nemo': nemo or {'online': False}}
         ai._pc_gpu = {'latest': gpu}
         ai.pc_gpu_poll = lambda t: None
         sm = types.ModuleType('storage_monitor')
@@ -513,14 +515,14 @@ class WidgetTests(unittest.TestCase):
                          flash={'online': True, 'last_success_at': 995, 'loaded': True, 'models': [loaded]})
         self.assertEqual((s['pc']['state'], s['pc']['model']),
                          ('model_loaded', 'qwen3.8-flash-smart-basalt'))
-        # a stale flash source adds nothing, and Inkling alone still works
+        # a stale flash source adds nothing, and Qwen4 alone still works
         s = self.summary(self.base(), ['router', 'kuma'], desktop=desk,
                          flash={'online': True, 'last_success_at': 900, 'models': [loaded]})
         self.assertIsNone(s['pc']['model'])
         s = self.summary(self.base(), ['router', 'kuma'], desktop=desk,
-                         ink={'online': True, 'last_success_at': 995, 'models': [
-                             {'id': 'inkling-2-mini', 'state': 'loaded'}]})
-        self.assertEqual(s['pc']['model'], 'inkling-2-mini')
+                         qwen4={'online': True, 'last_success_at': 995, 'models': [
+                             {'id': 'qwen4-35b-a3b', 'state': 'loaded'}]})
+        self.assertEqual(s['pc']['model'], 'qwen4-35b-a3b')
 
     def test_dns_state_for_the_quick_settings_tile(self):
         on = self.summary(self.base(pihole={'status': 'protected', 'blocking': True, 'timer': None}), ['router'])
@@ -566,18 +568,18 @@ class WidgetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             patch_widget_more('class DashboardHandler: pass\n')
 
-    def test_loaded_inkbasalt_counts_as_the_pc_model(self):
+    def test_loaded_nemobasalt_counts_as_the_pc_model(self):
         desk = {'online': True, 'last_success_at': 995, 'models': [{'id': 'qwen', 'state': 'unloaded'}], 'is_active': False}
-        st = {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'inkling-2-mini'}
-        s = self.summary(self.base(), ['router'], desktop=desk, ink=st)
-        self.assertEqual((s['pc']['state'], s['pc']['model'], s['headline']), ('model_loaded', 'inkling-2-mini', 'Model loaded'))
-        # Unloaded, stale or unreachable Inkling leaves the PC idle; a PC that is off stays off.
+        st = {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'nemochonk-nano-95b'}
+        s = self.summary(self.base(), ['router'], desktop=desk, nemo=st)
+        self.assertEqual((s['pc']['state'], s['pc']['model'], s['headline']), ('model_loaded', 'nemochonk-nano-95b', 'Model loaded'))
+        # Unloaded, stale or unreachable NemoChonk leaves the PC idle; a PC that is off stays off.
         for bad in ({**st, 'loaded': False}, {**st, 'last_success_at': 900}, {**st, 'online': False}):
-            self.assertEqual(self.summary(self.base(), ['router'], desktop=desk, ink=bad)['pc']['state'], 'idle')
-        self.assertEqual(self.summary(self.base(), ['router'], ink=st)['pc']['state'], 'off')
+            self.assertEqual(self.summary(self.base(), ['router'], desktop=desk, nemo=bad)['pc']['state'], 'idle')
+        self.assertEqual(self.summary(self.base(), ['router'], nemo=st)['pc']['state'], 'off')
         # A loaded llama model wins (never both), and the patch is idempotent and refuses drift.
         both = {**desk, 'models': [{'id': 'qwen', 'state': 'loaded'}]}
-        self.assertEqual(self.summary(self.base(), ['router'], desktop=both, ink=st)['pc']['model'], 'qwen')
+        self.assertEqual(self.summary(self.base(), ['router'], desktop=both, nemo=st)['pc']['model'], 'qwen')
         src = patch_widget_basalt(patch_widget(self.SRC))
         self.assertEqual(patch_widget_basalt(src), src)
         with self.assertRaises(ValueError):
@@ -1415,7 +1417,7 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
         self.assertIn("        if ']' not in host:\n            return False\n", patched)
         self.assertIn('                req_data = None\n', patched)
         self.assertIn("json.loads(_cs(3600, sections='recovery'))", patched)
-        self.assertIn("for _ek in ('flash', 'ink'):", patched)   # B2: the audit fix now writes both Basalt engines
+        self.assertIn("for _ek in ('qwen4', 'flash', 'nemo'):", patched)
         # And the shapes the fixes replace are gone.
         self.assertNotIn("    if etag not in _DASHBOARD_GZIP:\n", patched)
         self.assertNotIn('                req_data = {}\n', patched)
@@ -1446,13 +1448,13 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
             patch_audit_fixes(engine_drift)
         self.assertIn('audit fix: Basalt engine state anchor not found', str(ctx.exception))
 
-    def test_widget_recognizes_loaded_inkbasalt_and_uses_cached_recovery(self):
+    def test_widget_recognizes_loaded_nemobasalt_and_uses_cached_recovery(self):
         import sys
         from unittest.mock import mock_open
         ai = types.ModuleType('ai_monitor')
         ai.snapshot = lambda: {
             'desktop': {'online': True, 'last_success_at': 995, 'models': []},
-            'ink': {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'inkling-2-mini'},
+            'nemo': {'online': True, 'last_success_at': 995, 'loaded': True, 'model': 'nemochonk-nano-95b'},
         }
         ai._pc_gpu = {'latest': None}
         ai.pc_gpu_poll = lambda t: None
@@ -1470,7 +1472,7 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
         up = types.ModuleType('update_proxy'); up.status = lambda: None
         with patch.dict(sys.modules, {'ai_monitor': ai, 'storage_monitor': sm, 'update_proxy': up}), patch('builtins.open', mock_open(read_data='["router"]')):
             s = ns['_dashboard_widget_summary'](now=1000)
-        self.assertEqual((s['pc']['state'], s['pc']['model']), ('model_loaded', 'inkling-2-mini'))
+        self.assertEqual((s['pc']['state'], s['pc']['model']), ('model_loaded', 'nemochonk-nano-95b'))
         self.assertEqual(cached_calls, [(3600, 'recovery')])
 
 
@@ -1524,20 +1526,18 @@ class FlashWidgetPatchTests(unittest.TestCase):
                           'model': 'qwen3.8-flash-smart-basalt'})
         self.assertEqual((pc['state'], pc['model']), ('model_loaded', 'qwen3.8-flash-smart-basalt'))
 
-    def test_inkling_still_works_after_the_upgrade(self):
-        # The same widget with only Inkling loaded: unchanged behaviour, and the engine key names it when /health
-        # sends no model.
-        for model, want in (('inkling-2-mini', 'inkling-2-mini'), (None, 'ink')):
-            pc = self.widget(None, ink_model=model)
+    def test_qwen4_still_works_after_the_upgrade(self):
+        for model, want in (('qwen4-35b-a3b', 'qwen4-35b-a3b'), (None, 'qwen4')):
+            pc = self.widget(None, q4_model=model)
             self.assertEqual((pc['state'], pc['model']), ('model_loaded', want))
 
-    def widget(self, flash, ink_model='inkling-2-mini'):
+    def widget(self, flash, q4_model='qwen4-35b-a3b'):
         import json, sys, types
         from unittest.mock import mock_open
         ai = types.ModuleType('ai_monitor')
         ai.snapshot = lambda: {'desktop': {'online': True, 'last_success_at': 995, 'models': []},
                                'kv': {'online': False},
-                               'ink': {'online': True, 'last_success_at': 995, 'loaded': True, 'model': ink_model}
+                               'qwen4': {'online': True, 'last_success_at': 995, 'loaded': True, 'model': q4_model}
                                     if flash is None else {'online': False},
                                'flash': flash or {'online': False}}
         ai._pc_gpu = {'latest': None}

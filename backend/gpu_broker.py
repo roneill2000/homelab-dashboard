@@ -34,12 +34,13 @@ PORTS = {8080: 'llama', 8092: 'kvllama'}
 # 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has the Basalt control API, so it is driven the same way.
 # 'inkbasalt' (25 Nov 2026, Ryan): Inkling 2 Mini on Basalt 0.5.7 (:8093, task Basalt-Inkling, 128k fp8 KV, lazy);
 # replaced NInfer-all ('inkllama', llama.cpp-API router on the same port). /mnt/share/ai/basalt-inkling-20261125/.
+# 'inkbasalt' (:8093, Inkling 2 Mini) retired 18 Dec 2026 (superseded by Qwen4).
 # 'q4basalt' (5 Dec 2026, Ryan): Qwen4-35B-A3B on the 20261205 Basalt build (:8095, task Basalt-Qwen4, 262k fp16 KV,
 # lazy); replaced the mainline llama.cpp b12977 router 'qwen4llama' (:8094, kept stopped for rollback).
 # /mnt/share/ai/basalt-qwen4-20261205/.
 # 'nemobasalt' (18 Dec 2026, Ryan): NemoChonk-Nano-95B-A7B MXFP4 on custom 3-tier NVMe/RAM2/VRAM Basalt build (:8096,
-# task Basalt-NemoChonk, 128k fp8 KV, lazy). /mnt/share/ai/nemochonk-nano-20261218/.
-BASALT = {'basalt': 8090, 'inkbasalt': 8093, 'q4basalt': 8095, 'nemobasalt': 8096}
+# task Basalt-NemoChonk, 256k fp8 KV, lazy). /mnt/share/ai/nemochonk-nano-20261218/.
+BASALT = {'basalt': 8090, 'q4basalt': 8095, 'nemobasalt': 8096}
 # :8090 serves Flash Smart (UD-IQ4_XS, Basalt 0.5.7) only, since Ryan retired IQ3 Flash on 30 Nov 2026. Basalt answers
 # 404 to a name it does not serve, so every basalt-routed request is rewritten to this id (rewrite_flash_model) and it
 # is the only name /v1/models lists for :8090. A cold start names it on /v1/load, because a bare /load takes the last
@@ -55,20 +56,19 @@ KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-heretic'}  # Cold F
 # The Qwen4-35B-A3B id (5 Dec 2026: NVFP4 on Basalt at 262,144 context, fp16 KV; the mainline llama.cpp router
 # :8094 is retired, kept stopped for rollback).
 QWEN4_MODELS = {'qwen4-35b-a3b'}
-# Inkling 2 Mini's id (Basalt alias since 25 Nov 2026; effort medium by default in H:\Basalt\basalt-inkling-live.json).
-# Routed to Basalt by name even while that server is not answering (like 'basalt').
-INK_MODELS = {'inkling-2-mini'}
-# NemoChonk-Nano-95B-A7B id (18 Dec 2026: custom 3-tier Basalt on :8096, 131,072 ctx, fp8 KV).
+# Inkling 2 Mini retired 18 Dec 2026.
+INK_MODELS = set()
+# NemoChonk-Nano-95B-A7B id (18 Dec 2026: custom 3-tier Basalt on :8096, 262,144 ctx, fp8 KV).
 NEMO_MODELS = {'nemochonk-nano-95b'}
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
 UNIFIED_PORT = 8000
-_names = {'at': 0.0, 'basalt': '', 'inkbasalt': '', 'q4basalt': '', 'nemobasalt': ''}
+_names = {'at': 0.0, 'basalt': '', 'q4basalt': '', 'nemobasalt': ''}
 _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'inkbasalt': 0, 'nemobasalt': 0}
+_inflight = {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -511,7 +511,7 @@ def ensure_awake(engine, timeout=WAKE_TIMEOUT, sleep=time.sleep):
 # RAM_SETTLE_MIB are free, at most RAM_SETTLE_MAX_S, then sends the request anyway. A good reading is trusted for
 # RAM_OK_CACHE_S; an unreachable exporter never blocks (fail open). Normal free RAM with Inkling at 256k is ~11 GiB, so
 # this only waits in the post-resume dip.
-RAM_SETTLE_ENGINES = ('basalt', 'inkbasalt', 'q4basalt', 'nemobasalt')
+RAM_SETTLE_ENGINES = ('basalt', 'q4basalt', 'nemobasalt')
 RAM_SETTLE_MIB = 3072      # 1 GiB above Basalt's 2 GiB guard
 RAM_SETTLE_MAX_S = 90
 RAM_OK_CACHE_S = 60
@@ -690,7 +690,7 @@ def route(model, names=None):
     models and answers unknown ones itself."""
     m = (model or '').strip().lower()
     names = basalt_names() if names is None else names
-    for engine in ('basalt', 'inkbasalt', 'q4basalt', 'nemobasalt'):
+    for engine in ('basalt', 'q4basalt', 'nemobasalt'):
         if names.get(engine) and m == names[engine].lower():
             return engine
     if 'basalt' in m:  # the opt-in Basalt Flash (any Flash-Next name routes to it too)
@@ -701,8 +701,6 @@ def route(model, names=None):
         return 'kvllama'
     if m in QWEN4_MODELS:
         return 'q4basalt'
-    if m in INK_MODELS:
-        return 'inkbasalt'
     if m in NEMO_MODELS:
         return 'nemobasalt'
     return 'llama'

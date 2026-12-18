@@ -222,7 +222,7 @@ class EnsureTests(unittest.TestCase):
     def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False, model=None):
         """loaded: which Basalt engines are loaded, e.g. {'basalt': True}; returns the calls made, in order."""
         calls = []
-        state = {'basalt': False, 'inkbasalt': False, 'q4basalt': False, 'nemobasalt': False, **loaded}
+        state = {'basalt': False, 'q4basalt': False, 'nemobasalt': False, **loaded}
         with patch.object(g, 'basalt_loaded', side_effect=lambda e='basalt': state[e]), \
              patch.object(g, 'llama_busy', return_value=llama_busy), \
              patch.object(g, 'kvllama_busy', return_value=kvllama_busy), \
@@ -239,25 +239,25 @@ class EnsureTests(unittest.TestCase):
     def test_cold_flash_start_names_the_requested_model(self):
         smart = 'qwen3.8-flash-smart-basalt'
         self.assertEqual(g.route(smart, {}), 'basalt')
-        self.assertEqual(self.run_ensure('basalt', {'inkbasalt': True}, False, model=smart),
-                         ['/unload:8093', '/v1/load:8090 ' + smart])
+        self.assertEqual(self.run_ensure('basalt', {'q4basalt': True}, False, model=smart),
+                         ['/unload:8095', '/v1/load:8090 ' + smart])
         self.assertEqual(self.run_ensure('basalt', {'basalt': True}, False, model=smart), [])  # Basalt swaps it itself
         self.assertEqual(self.run_ensure('basalt', {}, False, model='flash-next-x'), ['/load:8090'])
-        self.assertEqual(self.run_ensure('inkbasalt', {}, False, model=smart), ['/load:8093'])
+        self.assertEqual(self.run_ensure('nemobasalt', {}, False, model=smart), ['/load:8096'])
 
     def test_cold_q4basalt_start_names_the_requested_model_on_8095(self):
         q4 = 'qwen4-35b-a3b'
         self.assertEqual(g.route(q4, {}), 'q4basalt')
-        self.assertEqual(self.run_ensure('q4basalt', {'inkbasalt': True}, False, model=q4),
-                         ['/unload:8093', '/v1/load:8095 ' + q4])
+        self.assertEqual(self.run_ensure('q4basalt', {'nemobasalt': True}, False, model=q4),
+                         ['/unload:8096', '/v1/load:8095 ' + q4])
         # a loaded engine unloads the other Basalt servers and the llama routers first:
-        self.assertEqual(self.run_ensure('q4basalt', {'basalt': True, 'inkbasalt': True}, True, model=q4),
-                         ['/unload:8090', '/unload:8093', 'unload-llama', '/v1/load:8095 ' + q4])
+        self.assertEqual(self.run_ensure('q4basalt', {'basalt': True, 'nemobasalt': True}, True, model=q4),
+                         ['/unload:8090', '/unload:8096', 'unload-llama', '/v1/load:8095 ' + q4])
         self.assertEqual(self.run_ensure('q4basalt', {'q4basalt': True}, False, model=q4), [])  # already loaded
 
     def test_llama_request_unloads_basalt_only_when_loaded(self):
         self.assertEqual(self.run_ensure('llama', {'basalt': True}, False), ['/unload:8090'])
-        self.assertEqual(self.run_ensure('llama', {'inkbasalt': True}, False), ['/unload:8093'])
+        self.assertEqual(self.run_ensure('llama', {'nemobasalt': True}, False), ['/unload:8096'])
         self.assertEqual(self.run_ensure('llama', {}, True), [])
 
     def test_basalt_swaps_with_llama_and_kvllama(self):
@@ -272,30 +272,29 @@ class EnsureTests(unittest.TestCase):
     def test_kvllama_swaps_with_llama_and_basalt_servers(self):
         self.assertEqual(self.run_ensure('kvllama', {}, True), ['unload-llama'])
         self.assertEqual(self.run_ensure('kvllama', {'basalt': True}, True), ['/unload:8090', 'unload-llama'])
-        self.assertEqual(self.run_ensure('kvllama', {'inkbasalt': True}, False), ['/unload:8093'])
+        self.assertEqual(self.run_ensure('kvllama', {'nemobasalt': True}, False), ['/unload:8096'])
         self.assertEqual(self.run_ensure('kvllama', {}, False, kvllama_busy=True), [])
         self.assertEqual(self.run_ensure('llama', {}, False, kvllama_busy=True), ['unload-kvllama'])
         self.assertEqual(self.run_ensure('basalt', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8090'])
-        self.assertEqual(self.run_ensure('inkbasalt', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8093'])
+        self.assertEqual(self.run_ensure('nemobasalt', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8096'])
 
-    def test_basalt_inkling_swaps_with_every_other_engine(self):
-        # 25 Nov 2026: Inkling on Basalt (:8093) is a Basalt-style server: loaded with /load, freed with /unload.
-        self.assertEqual(self.run_ensure('inkbasalt', {}, True, kvllama_busy=True), ['unload-llama', 'unload-kvllama', '/load:8093'])
-        self.assertEqual(self.run_ensure('inkbasalt', {'basalt': True}, False), ['/unload:8090', '/load:8093'])
-        self.assertEqual(self.run_ensure('inkbasalt', {'inkbasalt': True}, False), [])
-        self.assertEqual(self.run_ensure('kvllama', {'inkbasalt': True}, False), ['/unload:8093'])
-        self.assertEqual(self.run_ensure('basalt', {'inkbasalt': True}, False), ['/unload:8093', '/load:8090'])
+    def test_basalt_nemo_swaps_with_every_other_engine(self):
+        self.assertEqual(self.run_ensure('nemobasalt', {}, True, kvllama_busy=True), ['unload-llama', 'unload-kvllama', '/load:8096'])
+        self.assertEqual(self.run_ensure('nemobasalt', {'basalt': True}, False), ['/unload:8090', '/load:8096'])
+        self.assertEqual(self.run_ensure('nemobasalt', {'nemobasalt': True}, False), [])
+        self.assertEqual(self.run_ensure('kvllama', {'nemobasalt': True}, False), ['/unload:8096'])
+        self.assertEqual(self.run_ensure('basalt', {'nemobasalt': True}, False), ['/unload:8096', '/load:8090'])
         with self.assertRaises(g.GamePaused):
-            self.run_ensure('inkbasalt', {}, False, game=True)
+            self.run_ensure('nemobasalt', {}, False, game=True)
 
     def test_basalt_request_frees_llama_then_loads_basalt(self):
         self.assertEqual(self.run_ensure('basalt', {}, True), ['unload-llama', '/load:8090'])
         self.assertEqual(self.run_ensure('basalt', {'basalt': True}, False), [])
 
-    def test_basalt_and_inkbasalt_swap_each_other_out(self):
-        self.assertEqual(self.run_ensure('basalt', {'inkbasalt': True}, False), ['/unload:8093', '/load:8090'])
-        self.assertEqual(self.run_ensure('inkbasalt', {'basalt': True}, False), ['/unload:8090', '/load:8093'])
-        self.assertEqual(self.run_ensure('inkbasalt', {'inkbasalt': True}, True), ['unload-llama'])
+    def test_basalt_and_nemobasalt_swap_each_other_out(self):
+        self.assertEqual(self.run_ensure('basalt', {'nemobasalt': True}, False), ['/unload:8096', '/load:8090'])
+        self.assertEqual(self.run_ensure('nemobasalt', {'basalt': True}, False), ['/unload:8090', '/load:8096'])
+        self.assertEqual(self.run_ensure('nemobasalt', {'nemobasalt': True}, True), ['unload-llama'])
 
     def test_basalt_is_not_loaded_while_a_game_runs(self):
         with self.assertRaises(g.GamePaused):
@@ -342,7 +341,7 @@ class UnifiedPortTests(unittest.TestCase):
         self.addCleanup(self._llama_ids.stop)
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt')}
+        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt', 'q4basalt', 'nemobasalt')}
         self.port = self.broker.server_address[1]
         self.patches = [patch.object(g, 'basalt_names', return_value=NAMES),
                         patch.object(g, 'llama_token', return_value='secret'),
@@ -480,11 +479,11 @@ class UnifiedPortTests(unittest.TestCase):
         self.assertEqual(sent['reasoning_effort'], 'none')
         self.assertEqual(sent['chat_template_kwargs'], {'enable_thinking': False})
 
-    def test_basalt_inkling_keeps_reasoning_effort_unchanged(self):
+    def test_basalt_nemo_keeps_reasoning_effort_unchanged(self):
         with patch.object(g, 'ensure'):
             for effort in ('high', 'minimal', 'medium', 'none'):
                 c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
-                payload = json.dumps({'model': 'inkling-2-mini', 'messages': [], 'reasoning_effort': effort}).encode()
+                payload = json.dumps({'model': 'nemochonk-nano-95b', 'messages': [], 'reasoning_effort': effort}).encode()
                 c.request('POST', '/v1/chat/completions', body=payload,
                           headers={'Content-Type': 'application/json'})
                 self.assertEqual(c.getresponse().status, 200)
@@ -644,16 +643,16 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done.wait(1.5))   # still waiting: the basalt reply is streaming
         g.release('basalt')
         self.assertTrue(done.wait(5))
-        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'inkbasalt': 0, 'nemobasalt': 0})
+        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0})
         g.release('llama')
         g.ensure('kvllama', hold=True)
         done2 = threading.Event()
-        t2 = threading.Thread(target=lambda: (g.ensure('inkbasalt', hold=True), done2.set()))
+        t2 = threading.Thread(target=lambda: (g.ensure('nemobasalt', hold=True), done2.set()))
         t2.start()
         self.assertFalse(done2.wait(0.3))
         g.release('kvllama')
         self.assertTrue(done2.wait(5))
-        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'inkbasalt': 1, 'nemobasalt': 0})
+        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 1})
 
     def test_same_engine_requests_do_not_wait(self):
         g.ensure('basalt', hold=True)

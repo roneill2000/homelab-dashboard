@@ -17,7 +17,7 @@ function useStored(key,initial){const [v,set]=useState(()=>{try{return JSON.pars
 const catalog=catalogRows.map(([id,name,desc,url,group,icon,accent,ipOverride])=>({id,name,desc,url,group,icon,accent,color:`var(--md-custom-${accent})`,ip:ipOverride||(url?new URL(url).host:null)}));
 function sourceFresh(s){return s?.online===true&&(!('last_success_at' in s)||(valid(s.last_success_at)&&Date.now()/1000-s.last_success_at<45))&&!s.error}
 // One honest answer to "is the PC on": the device-level signal wins when it says the PC is up (GPU-exporter only), any fresh engine also counts, so a stale pc flag never hides an reachable PC.
-function pcOnlineOf(ai){const fresh=k=>sourceFresh(ai?.[k]);const anyEngine=fresh('desktop')||fresh('kv')||fresh('qwen4')||fresh('ink')||fresh('flash')||fresh('nemo');return(ai?.pc?.online===true)||anyEngine}
+function pcOnlineOf(ai){const fresh=k=>sourceFresh(ai?.[k]);const anyEngine=fresh('desktop')||fresh('kv')||fresh('qwen4')||fresh('flash')||fresh('nemo');return(ai?.pc?.online===true)||anyEngine}
 // Speedtest Tracker returns local time (APP_TIMEZONE America/New_York) as 'YYYY-MM-DD HH:MM:SS', parsed as browser-local. Older than 12 h gets flagged.
 function testedLabel(value){if(!value)return '';const t=Date.parse(String(value).replace(' ','T'));if(!Number.isFinite(t))return '';const h=(Date.now()-t)/3600000;const when=h<1?`${Math.max(1,Math.round(h*60))} min ago`:h<48?`${Math.round(h)} h ago`:`${Math.round(h/24)} days ago`;return ` · tested ${when}${h>12?' (old)':''}`}
 // Services on the gaming PC: when the PC itself is off or asleep they read 'PC asleep', not down.
@@ -356,7 +356,6 @@ const modelProfiles={
  'gemma-4-26b-a4b':{role:'Chat · reads images · 131k',speed:215}, // 2 Dec 2026: NInfer-all, QAT Q4_0 + MTP2, 131k rk8v4, experts in host RAM: short/prose ~200-225, code ~260, 40k log 214 tok/s (llama.cpp 49k was 210-222 short); /mnt/share/ai/gemma-bakeoff-20261202
  'qwen3.8-27b':{role:'Coding · pi default, 256k + MTP',speed:80}, // 18 Nov 2026: Unsloth UD3.1 IQ4_XS on the KV-streaming llama.cpp fork (:8092), 262,144 ctx q8/q4 + MTP3: short ~80 tok/s, 124k prompt read ~930 / write ~47 tok/s, 250k write ~20 (was UD-Q3_K_XL 64k on :8080; the 100k Long entry is gone)
  'qwen3.8-flash-smart-basalt':{role:'Smart · slower, most accurate Flash, 128k',speed:36}, // 30 Nov 2026: UD-IQ4_XS on Basalt 0.5.7 (:8090), 131,072 ctx, MTP2: ~51 tok/s short, ~35 tok/s at 12k, ~370 tok/s prompt read.
- 'inkling-2-mini':{role:'Basalt main · looped MoE, 256k + DSpark',speed:245}, // 27 Nov 2026: max-context 262144 (reading ~10% slower than 128k, short/code same). 26 Nov 2026: Inkling 2 Mini NVFP4 on an own build of Basalt main 5fe1928d (:8093; #724 expert-copy loans), 128k fp8 KV + DSpark: ~178 short / ~245 code, ~178 at 101k tok/s (0.5.7 was ~144 / ~154 / ~102)
  'qwen3.8-27b-heretic':{role:'Uncensored · Heretic ara-v1, 256k + MTP',speed:81}, // 18 Nov 2026: symmetrisch heretic-ara-v1 (stock 27B abliterated, 8/100 refusals, KL 0.083), own IQ4_XS with Unsloth UD3.1's per-tensor layout + grafted Unsloth MTP head, on :8092: short 81, 124k write ~40 tok/s
  'qwen4-35b-a3b':{role:'Qwen4 · Basalt, 262k',speed:270}, // 5 Dec 2026: NVFP4 on Basalt (:8095, task Basalt-Qwen4), 262,144 ctx fp16 KV: decode ~269 tok/s, 93k prompt read in 14 s; the 4 Dec mainline llama.cpp b12977 build (:8094) is retired, kept stopped; /mnt/share/ai/basalt-qwen4-20261205
  'nemochonk-nano-95b':{role:'NemoChonk 95B · Basalt 3-tier, 256k',speed:55}, // 18 Dec 2026: MXFP4 on custom 3-tier NVMe/RAM2/VRAM Basalt (:8096, task Basalt-NemoChonk), 262,144 ctx fp8 KV (was 131,072 until 18 Dec 10:30): ~53 tok/s short, ~61 follow-up, ~547 tok/s 13k prefill; /mnt/share/ai/nemochonk-nano-20261218
@@ -426,18 +425,17 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
  const kvs=ai?.kv||{},kvLive=sourceFresh(kvs),kvItems=(kvs.models||[]).map(m=>({...m,engine:'kvllama'}));
  // Qwen4-35B-A3B on Basalt (:8095, task Basalt-Qwen4, 5 Dec 2026): one model, the same /health shape as Inkling.
  const q4s=ai?.qwen4||{},q4Live=sourceFresh(q4s),q4Items=ai?.qwen4?[{id:q4s.model||'qwen4-35b-a3b',engine:'q4basalt',state:q4Live?(q4s.loaded?'loaded':'unloaded'):'unknown',context_tokens:q4s.context_tokens??null}]:[];
- const inks=ai?.ink||{},inkLive=sourceFresh(inks),inkItems=ai?.ink?[{id:inks.model||'inkling-2-mini',engine:'inkbasalt',state:inkLive?(inks.loaded?'loaded':'unloaded'):'unknown',context_tokens:inks.context_tokens??null}]:[];
- // Flash Smart (:8090, 30 Nov 2026): Basalt's second server, one model, the same /health shape as Inkling. A
+ // Flash Smart (:8090, 30 Nov 2026): Basalt's second server, one model, the same /health shape. A
  // missing source gives no row; a stale one keeps its row and the Unavailable badge (spec C1).
  const flas=ai?.flash||{},flLive=sourceFresh(flas),flItems=ai?.flash?[{id:flas.model||FLASH_SMART,engine:'basalt',state:flLive?(flas.loaded?'loaded':'unloaded'):'unknown',context_tokens:flas.context_tokens??null}]:[];
  const nemos=ai?.nemo||{},nemoLive=sourceFresh(nemos),nemoItems=ai?.nemo?[{id:nemos.model||'nemochonk-nano-95b',engine:'nemobasalt',state:nemoLive?(nemos.loaded?'loaded':'unloaded'):'unknown',context_tokens:nemos.context_tokens??null}]:[];
- const llamaItems=(pc.models||(live?[]:Object.keys(modelProfiles).filter(id=>!FLASH_IDS.includes(id)).map(id=>({id,state:'unknown',context_tokens:null})))).filter(m=>!kvItems.some(k=>k.id===m.id)&&!q4Items.some(k=>k.id===m.id)&&!inkItems.some(k=>k.id===m.id)&&!flItems.some(k=>k.id===m.id)&&!nemoItems.some(k=>k.id===m.id));
- const items=[...llamaItems,...kvItems,...q4Items,...inkItems,...flItems,...nemoItems];
- const fresh=m=>m.engine==='kvllama'?kvLive:m.engine==='q4basalt'?q4Live:m.engine==='inkbasalt'?inkLive:m.engine==='basalt'?flLive:m.engine==='nemobasalt'?nemoLive:live,canChat=m=>fresh(m)&&webLive&&m.state!=='failed';
+ const llamaItems=(pc.models||(live?[]:Object.keys(modelProfiles).filter(id=>!FLASH_IDS.includes(id)).map(id=>({id,state:'unknown',context_tokens:null})))).filter(m=>!kvItems.some(k=>k.id===m.id)&&!q4Items.some(k=>k.id===m.id)&&!flItems.some(k=>k.id===m.id)&&!nemoItems.some(k=>k.id===m.id));
+ const items=[...llamaItems,...kvItems,...q4Items,...flItems,...nemoItems];
+ const fresh=m=>m.engine==='kvllama'?kvLive:m.engine==='q4basalt'?q4Live:m.engine==='basalt'?flLive:m.engine==='nemobasalt'?nemoLive:live,canChat=m=>fresh(m)&&webLive&&m.state!=='failed';
  // "PC unavailable" must not be driven by llama-server alone: the KV router and the Basalt servers are separate
  // servers on the same PC that can be up while llama-server is down (game-watch, the llm-router stopped).
  // Reachable = any engine answers fresh.
- const anyEngine=live||kvLive||q4Live||inkLive||flLive||nemoLive;
+ const anyEngine=live||kvLive||q4Live||flLive||nemoLive;
  const pcOnline=pcOnlineOf(ai);
  const pcOffSignal=ai?.pc===undefined?(pc.online===false):(ai.pc?.online===false);
  const pcStatus=pcOffSignal?'Gaming PC unavailable':'llama-server offline';
@@ -485,7 +483,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
   {!pcOnline&&items.length>0&&<details className="ai-history"><summary><Icon name="schedule" size={20}/>Recorded benchmarks · {items.length} {items.length===1?'model':'models'} <span className="ai-history__hint">from the last time the PC was online</span><Icon name="down" size={20} className="ai-history__chevron"/></summary><div className="ai-model-list">{items.map(modelRow)}</div></details>}
   {!items.length&&<div className="m3-card panel ai-empty">{live?'No models reported.':'Waiting for model status.'}</div>}
   {!queue&&queueErr&&<p className="source-note warning" role="status">GPU session queue: the probe could not be reached. It retries on its own.</p>}
-  <details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Connection details</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Model status: 192.168.0.12:8080 · llama.cpp · {live?'Online':'Unavailable'}; 192.168.0.12:8092 · llama.cpp KV streaming (27B) · {kvLive?'Online':'Unavailable'}; 192.168.0.12:8095 · Basalt (Qwen4 35B) · {q4Live?'Online':'Unavailable'}; 192.168.0.12:8093 · Basalt (Inkling 2 Mini) · {inkLive?'Online':'Unavailable'}; 192.168.0.12:8090 · Basalt (Flash Smart) · {flLive?'Online':'Unavailable'}; 192.168.0.12:8096 · Basalt (NemoChonk 95B) · {nemoLive?'Online':'Unavailable'}. Chats go through the GPU broker (192.168.0.2), which gives the GPU to whichever engine is asked for. {pc.last_success_at?`Last read ${new Date(pc.last_success_at*1000).toLocaleTimeString()}.`:''} Context values show server settings. Live speeds are a rolling 5-second average during generation; recorded speeds are earlier benchmarks. Quick ask runs Nemotron Bolt E4B on the Unraid A310 (loads in ~10 s), separately from the Gaming PC.</p><SourceNote source={pc}/></div></details>
+  <details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Connection details</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Model status: 192.168.0.12:8080 · llama.cpp · {live?'Online':'Unavailable'}; 192.168.0.12:8092 · llama.cpp KV streaming (27B) · {kvLive?'Online':'Unavailable'}; 192.168.0.12:8095 · Basalt (Qwen4 35B) · {q4Live?'Online':'Unavailable'}; 192.168.0.12:8090 · Basalt (Flash Smart) · {flLive?'Online':'Unavailable'}; 192.168.0.12:8096 · Basalt (NemoChonk 95B) · {nemoLive?'Online':'Unavailable'}. Chats go through the GPU broker (192.168.0.2), which gives the GPU to whichever engine is asked for. {pc.last_success_at?`Last read ${new Date(pc.last_success_at*1000).toLocaleTimeString()}.`:''} Context values show server settings. Live speeds are a rolling 5-second average during generation; recorded speeds are earlier benchmarks. Quick ask runs Nemotron Bolt E4B on the Unraid A310 (loads in ~10 s), separately from the Gaming PC.</p><SourceNote source={pc}/></div></details>
  </section>
 }
 
@@ -521,9 +519,9 @@ const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60
 // sessions (same model, no gap over 10 min; built by ai_history.sessions_of), each a disclosure with its requests.
 // Combined swaps the table does not name ('unload-kvllama+load-basalt') read part by part.
 const swapLabel=w=>swapName[w]||String(w).split('+').map(p=>swapName[p]||p.replace(/^(un)?load-/,(x,u)=>u?'Unloaded ':'Loaded ').replace(/Loaded (\S+)$/,(x,e)=>'Loaded '+(ENGINE_INFO[e]?.[0]||e)).replace(/Unloaded (\S+)$/,(x,e)=>'Unloaded '+(ENGINE_INFO[e]?.[0]||e))).join(' · ');
-const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],q4basalt:['Qwen4 35B','Basalt · NVFP4 · 262k · ~270 tok/s · since 5 Dec'],inkbasalt:['Inkling 2 Mini','Basalt main · looped MoE · 256k'],basalt:['Flash Smart','UD-IQ4_XS · MTP2 · 131k · since 30 Nov'],nemobasalt:['NemoChonk 95B','Basalt 3-tier · MXFP4 · 256k · ~55 tok/s · since 18 Dec'],llama:['Gemma 4 26B','NInfer · QAT Q4_0 · MTP2 · 131k · since 2 Dec']};
-Object.assign(ENGINE_INFO,{strata:['Qwen3.8 Flash (Strata)','retired 27 Nov'],coder:['Qwen3.8 Coder (Strata)','retired 27 Nov'],inkllama:['Inkling 2 Mini (NInfer)','retired 25 Nov']});  // history keeps 90 days of retired engines
-const ENGINE_ORDER=['kvllama','q4basalt','inkbasalt','llama','basalt','nemobasalt'];
+const ENGINE_INFO={kvllama:['27B models','Qwen3.8 27B · Heretic · KV streaming'],q4basalt:['Qwen4 35B','Basalt · NVFP4 · 262k · ~270 tok/s · since 5 Dec'],basalt:['Flash Smart','UD-IQ4_XS · MTP2 · 131k · since 30 Nov'],nemobasalt:['NemoChonk 95B','Basalt 3-tier · MXFP4 · 256k · ~55 tok/s · since 18 Dec'],llama:['Gemma 4 26B','NInfer · QAT Q4_0 · MTP2 · 131k · since 2 Dec']};
+Object.assign(ENGINE_INFO,{strata:['Qwen3.8 Flash (Strata)','retired 27 Nov'],coder:['Qwen3.8 Coder (Strata)','retired 27 Nov'],inkllama:['Inkling 2 Mini (NInfer)','retired 25 Nov'],inkbasalt:['Inkling 2 Mini (Basalt)','retired 18 Dec']});  // history keeps 90 days of retired engines
+const ENGINE_ORDER=['kvllama','q4basalt','llama','basalt','nemobasalt'];
 const clock=(ts,sec)=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',...(sec?{second:'2-digit'}:{})});
 const kTok=n=>fmtTokens(n)||'—';
 function sessionTime(g){const d=new Date(g.start*1000),today=new Date().toDateString()===d.toDateString();
@@ -563,7 +561,7 @@ function AiHistoryPanel({history:h}){
 // This card reads the dashboard's stored snapshots only, so it never asks an engine, the broker or the PC for
 // anything; a sleeping PC leaves the last snapshot in place, labelled with its age. Quiet while an engine has
 // served nothing, and quiet entirely while no engine has.
-const TELEMETRY_ORDER=['q4basalt','inkbasalt','basalt','nemobasalt'];
+const TELEMETRY_ORDER=['q4basalt','basalt','nemobasalt'];
 function AiTelemetryCard({t}){
  const [range,setRange]=useState('all');
  const rows=TELEMETRY_ORDER.map(e=>[e,t?.[e]]).filter(([,x])=>x&&x.requests>0);
@@ -1938,7 +1936,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
   if(view==='services')return known.length?`${displayed.length} ${displayed.length===1?'service':'services'} · ${online} of ${known.length} monitored online`:'Waiting for readings';
   if(view==='storage'){const drives=data.scrutiny?.drives||[],bad=drives.filter(d=>d.healthy===false);return[`${disks.length||4} pools`,drives.length?`${drives.length} drives`:null,sourceFresh(data.scrutiny)?(bad.length?`${bad.length} SMART ${bad.length===1?'warning':'warnings'}`:'all SMART OK'):'SMART unknown'].filter(Boolean).join(' · ')}
   if(view==='media'){const m=data.media||{};return[sourceFresh(m.jellyfin)?`${num(m.jellyfin.active_streams)} streaming`:null,sourceFresh(m.sabnzbd)?`${num(m.sabnzbd.queue)} in the SABnzbd queue`:null,sourceFresh(m.readarr)&&Number(m.readarr.queue)?`${num(m.readarr.queue)} books waiting`:null].filter(Boolean).join(' · ')||'Waiting for readings'}
-  if(view==='ai'){const a=storage?.ai||{},live=sourceFresh(a.desktop),kv=sourceFresh(a.kv),q4=sourceFresh(a.qwen4),ink=sourceFresh(a.ink),fl=sourceFresh(a.flash),nemo=sourceFresh(a.nemo);if(!live&&!kv&&!q4&&!ink&&!fl&&!nemo)return'Waiting for engine status';const loaded=[live&&(a.desktop?.models||[]).some(m=>m.state==='loaded'),kv&&(a.kv?.models||[]).some(m=>m.state==='loaded'),q4&&a.qwen4?.loaded,ink&&a.ink?.loaded,fl&&a.flash?.loaded,nemo&&a.nemo?.loaded].filter(Boolean).length;return loaded?`${loaded} model${loaded>1?'s':''} loaded`:'No model loaded'}
+  if(view==='ai'){const a=storage?.ai||{},live=sourceFresh(a.desktop),kv=sourceFresh(a.kv),q4=sourceFresh(a.qwen4),fl=sourceFresh(a.flash),nemo=sourceFresh(a.nemo);if(!live&&!kv&&!q4&&!fl&&!nemo)return'Waiting for engine status';const loaded=[live&&(a.desktop?.models||[]).some(m=>m.state==='loaded'),kv&&(a.kv?.models||[]).some(m=>m.state==='loaded'),q4&&a.qwen4?.loaded,fl&&a.flash?.loaded,nemo&&a.nemo?.loaded].filter(Boolean).length;return loaded?`${loaded} model${loaded>1?'s':''} loaded`:'No model loaded'}
   if(view==='network')return[valid(speed.dl)&&valid(speed.ul)?`${num(speed.dl/1e3,2)} Gbps down · ${num(speed.ul)} Mbps up`:null,dnsFresh?`DNS ${dnsLabel.toLowerCase()}`:null].filter(Boolean).join(' · ')||'Waiting for readings';
   if(view==='fleet'){if(tab==='updates'){const n=typeof upd?.pending==='number'?upd.pending:null;return n==null?'Waiting for update status':n?`${n} update${n>1?'s':''} available`:'Up to date'}return hostList.length?`${hostList.filter(h=>h.online===true).length} running · ${hostList.filter(h=>h.online===false).length} stopped · ${hostList.length} guests`:'Waiting for host data'}
   if(view==='ops'){const cb=fleet?.cloud_backup;let age=null;if(cb?.last_success){const s=Date.now()/1e3-cb.last_success;age=`Backup ${fmtRelative(s)||'—'}`}return[age,sourceFresh(sys)?`${num(sys.errors_24h)} errors · ${num(sys.warnings_24h)} warnings (24 h)`:null].filter(Boolean).join(' · ')||'Waiting for status'}

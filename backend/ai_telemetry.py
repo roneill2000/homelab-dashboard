@@ -21,7 +21,7 @@ TELEMETRY_INTERVAL = 300.0        # seconds between reads of one engine's /metri
 FETCH_TIMEOUT = 3.0               # a sleeping PC must not hold the collector loop longer than this
 LIMIT = 262145                    # bytes; a metrics page larger than this is not ours
 # engine id (the one ai_requests and the Engine monitor use) -> Basalt port, page key.
-ENGINES = (('basalt', 8090, 'flash'), ('inkbasalt', 8093, 'ink'), ('q4basalt', 8095, 'qwen4'), ('nemobasalt', 8096, 'nemo'))
+ENGINES = (('basalt', 8090, 'flash'), ('q4basalt', 8095, 'qwen4'), ('nemobasalt', 8096, 'nemo'))
 COLS = ('ts', 'engine', 'model', 'since', 'requests', 'prompt', 'reused', 'written', 'prompt_ms', 'decode_ms')
 STALE_AFTER = TELEMETRY_INTERVAL * 3   # a snapshot older than this has no live engine behind it
 
