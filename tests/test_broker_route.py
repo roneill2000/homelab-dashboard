@@ -80,6 +80,7 @@ class RouteTests(unittest.TestCase):
             8090: {'service': 'basalt', 'loaded': True, 'model': 'Flash-Next 8B Q4'},
             8093: {'service': 'basalt', 'loaded': False, 'model': ''},
             8095: {'service': 'basalt', 'loaded': False, 'model': ''},
+            8096: {'service': 'basalt', 'loaded': False, 'model': ''},
         }
         with patch.object(gpu_broker.ai_monitor, 'basalt', side_effect=lambda port: reporting[port]):
             gpu_broker._names['at'] = 0.0  # force the refresh path in basalt_names()
@@ -102,8 +103,15 @@ class RouteTests(unittest.TestCase):
             gpu_broker._names['at'] = 0.0
             reporting[8095]['model'] = ''
             self.assertEqual(gpu_broker.route('qwen4-35b-a3b'), 'q4basalt')
+            # nemobasalt routes by NEMO_MODELS and exact name:
+            gpu_broker._names['at'] = 0.0
+            reporting[8096]['model'] = 'nemochonk-nano-95b'
+            self.assertEqual(gpu_broker.route('nemochonk-nano-95b'), 'nemobasalt')
+            gpu_broker._names['at'] = 0.0
+            reporting[8096]['model'] = ''
+            self.assertEqual(gpu_broker.route('nemochonk-nano-95b'), 'nemobasalt')
         # Leave the cached-names global as the module initializes it: no leak into other tests.
-        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'inkbasalt': '', 'q4basalt': ''})
+        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'inkbasalt': '', 'q4basalt': '', 'nemobasalt': ''})
 
 
 class BasaltHealthTests(unittest.TestCase):

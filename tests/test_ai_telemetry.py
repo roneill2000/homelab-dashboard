@@ -53,15 +53,15 @@ class TelemetryTests(unittest.TestCase):
     def test_awake_collect_records_one_row_per_interval(self):
         calls = []
         t.collect(now=1000.0, connect=self.connect, opener=self.opener(metrics(), calls), awake=True)
-        self.assertEqual(len(calls), 3)                                         # every engine read once
+        self.assertEqual(len(calls), 4)                                         # every engine read once
         t.collect(now=1000.0 + t.TELEMETRY_INTERVAL - 1, connect=self.connect,
                   opener=self.opener(metrics(), calls), awake=True)
-        self.assertEqual(len(calls), 3)                                         # inside the interval: no second read
+        self.assertEqual(len(calls), 4)                                         # inside the interval: no second read
         t.collect(now=1000.0 + t.TELEMETRY_INTERVAL + 1, connect=self.connect,
                   opener=self.opener(metrics(), calls), awake=True)
-        self.assertEqual(len(calls), 6)                                         # interval passed: one read each again
+        self.assertEqual(len(calls), 8)                                         # interval passed: one read each again
         with self.connect() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM ai_telemetry').fetchone()[0], 3)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM ai_telemetry').fetchone()[0], 4)
 
     def test_asleep_pc_costs_nothing_and_snapshot_keeps_the_last(self):
         calls = []
@@ -70,7 +70,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual((snap['requests'], snap['hit_pct'], snap['decode_tps']), (10, 50.0, 50.0))
         self.assertFalse(snap['stale'])
         t.collect(now=5000.0, connect=self.connect, opener=self.opener(metrics(), calls), awake=False)
-        self.assertEqual(calls and len(calls), 3)                               # asleep: not one page was read
+        self.assertEqual(calls and len(calls), 4)                               # asleep: not one page was read
         snap = t.snapshot(self.connect, now=5000.0)['basalt']
         self.assertEqual(snap['at'], 1000.0)                                    # last known snapshot, aged
         self.assertTrue(snap['stale'])
@@ -89,7 +89,7 @@ class TelemetryTests(unittest.TestCase):
         t.collect(now=1000.0, connect=self.connect, opener=self.opener(metrics(), calls=[]), awake=True)
         t.collect(now=2000.0, connect=self.connect, opener=self.opener(metrics(), calls=[]), awake=True)
         with self.connect() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM ai_telemetry').fetchone()[0], 3)   # idle: no new rows
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM ai_telemetry').fetchone()[0], 4)   # idle: no new rows
         t.collect(now=3000.0, connect=self.connect,
                   opener=self.opener(metrics(requests=1, since=2500.0), calls=[]), awake=True)    # engine restarted
         with self.connect() as db:

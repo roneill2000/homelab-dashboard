@@ -44,6 +44,7 @@ FLASH_PORT = 8090  # Flash Smart on Basalt 0.5.7 (:8090, task Basalt-Flash), Bas
 # (qwen3.8-flash-basalt) is retired there since 30 Nov 2026, so /health can still name it until the config changes.
 QWEN4_PORT = 8095  # Qwen4-35B-A3B on Basalt (5 Dec 2026; task Basalt-Qwen4; replaced the mainline llama.cpp b12977
 # router on :8094, kept stopped for rollback). Basalt-style /health.
+NEMO_PORT = 8096   # NemoChonk-Nano-95B-A7B on custom 3-tier Basalt (18 Dec 2026; task Basalt-NemoChonk). Basalt-style /health.
 _kv_state = {'token_samples': [], 'last_speed': None, 'last_active_at': 0, 'last_active_model': None,
              'last_slot_check': 0, 'stuck': None, 'watchdog': {}}
 _pc_gpu = {'latest': None, 'history': [], 'error': None, 'last_try': 0}
@@ -202,7 +203,7 @@ def apply_basalt_speed(result, now):
     if not watching or not desk or not desk.get('online') or desk.get('is_active'):
         return
     for key, port, engine in (('flash', FLASH_PORT, 'basalt'), ('ink', INK_PORT, 'inkbasalt'),
-                              ('qwen4', QWEN4_PORT, 'q4basalt')):
+                              ('qwen4', QWEN4_PORT, 'q4basalt'), ('nemo', NEMO_PORT, 'nemobasalt')):
         st = result.get(key) or {}
         if not (st.get('online') and st.get('loaded')):
             continue
@@ -372,6 +373,11 @@ def flash():
     return basalt(FLASH_PORT)
 
 
+def nemo():
+    """NemoChonk-Nano-95B-A7B's Basalt server (:8096, 18 Dec 2026): the same /health shape as ink() and flash()."""
+    return basalt(NEMO_PORT)
+
+
 # --- Flash RAM tier and PC free RAM (spec dashboard-flash-ram-tier, 16 Dec 2026) -------------------------------
 # Basalt sizes its RAM expert tier ONCE, at load time, from the RAM free at that moment, and keeps it until the
 # engine reloads. A load made while a game or browser held the RAM keeps the small tier for the whole session: decode
@@ -522,7 +528,7 @@ def collect(now=None, min_interval=1.0):
         _last_poll = now
         prior = copy.deepcopy(_latest)
     result = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
         # 'kv': the KV-streaming llama-server router (qwen3.8-27b, :8092)
         # 'ink': Basalt serving Inkling 2 Mini (:8093, Basalt-style /health)
         # 'flash': Basalt serving Flash Smart (:8090, the same shape). Without it a loaded Flash is invisible in the
@@ -534,6 +540,7 @@ def collect(now=None, min_interval=1.0):
             ('qwen4', qwen4),   # Qwen4-35B-A3B on Basalt (:8095, 5 Dec 2026)
             ('flash', flash),
             ('ink', ink),
+            ('nemo', nemo),     # NemoChonk-Nano-95B-A7B on Basalt (:8096, 18 Dec 2026)
         ]}
         for key, future in futures.items():
             old = prior.get(key, {})
@@ -598,7 +605,7 @@ def pc_awake_detail(now=None):
         at = sample.get('observed_at')
         if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= now - at <= 30:
             return True, 'gpu-exporter', int(at)
-    for key in ('desktop', 'kv', 'qwen4', 'flash', 'ink'):
+    for key in ('desktop', 'kv', 'qwen4', 'flash', 'ink', 'nemo'):
         src = latest.get(key) or {}
         if src.get('online') is True:
             at = src.get('last_success_at') or src.get('observed_at') or now
@@ -747,7 +754,8 @@ def unload_all_engines():
             except Exception as exc:
                 # URLError is an OSError subclass: a dead network path is 'unreachable', not a failure.
                 results[name] = 'unreachable' if isinstance(exc, OSError) else 'failed'
-        for name, port in (('basalt', FLASH_PORT), ('inkbasalt', INK_PORT), ('q4basalt', QWEN4_PORT)):
+        for name, port in (('basalt', FLASH_PORT), ('inkbasalt', INK_PORT), ('q4basalt', QWEN4_PORT),
+                           ('nemobasalt', NEMO_PORT)):
             try:
                 st = basalt(port)
             except Exception:
@@ -775,7 +783,7 @@ def unload_all_engines():
 # (:9835), which also reports the fan, clocks, P-state and throttle reasons Basalt does not send.
 # Three Basalt servers since 5 Dec 2026: Flash (:8090), Inkling 2 Mini (:8093) and Qwen4-35B-A3B (:8095). The
 # panel reads whichever holds a model (only one can: one GPU); the log cursor starts again when it changes.
-BASALT_PORTS = (8090, 8093, 8095)
+BASALT_PORTS = (8090, 8093, 8095, 8096)
 BASALT_BASE = 'http://192.168.0.12:8090'
 BASALT_METRICS = BASALT_BASE + '/metrics'
 BASALT_SLOTS = BASALT_BASE + '/slots'
@@ -792,7 +800,7 @@ MONITOR_REQUESTS = 12      # Basalt's own /metrics request list is 12 rows
 MONITOR_LOG_LINES = 120    # the log window kept for the panel
 MONITOR_REQUEST_HOURS = 24 # the request list and best rates of an engine with no monitor API of its own
 # engine id -> key in _latest, in the order the panel prefers when more than one could be described
-MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('q4basalt', 'qwen4'), ('basalt', 'flash'), ('inkbasalt', 'ink'))
+MONITOR_ENGINES = (('llama', 'desktop'), ('kvllama', 'kv'), ('q4basalt', 'qwen4'), ('basalt', 'flash'), ('inkbasalt', 'ink'), ('nemobasalt', 'nemo'))
 _monitor = {'at': 0.0, 'payload': None, 'logs': [], 'log_last': 0, 'logs_reset': None}
 # The engine's own Prometheus page (Basalt's monitor_port, 8081 in the sample): the expert totals and the time to
 # first byte, the two numbers the engine keeps as counters and histograms instead of a JSON block. Read at most
@@ -1177,14 +1185,15 @@ def engine_monitor(key, st, requests, queue):
         state, label = 'loading', 'Loading'
     elif active and not recent:
         state, label = 'generating', 'Generating'
-    elif key in ('basalt', 'inkbasalt', 'q4basalt') and st.get('loaded') is not True and not models:
+    elif key in ('basalt', 'inkbasalt', 'q4basalt', 'nemobasalt') and st.get('loaded') is not True and not models:
         state, label = 'unloaded', 'No model'
     else:
         state, label = 'idle', 'Idle'
     window = (loaded or {}).get('context_tokens') or monitor_num(st.get('context_tokens'))
     return {'engine': key, 'host': {'llama': '192.168.0.12:8080', 'kvllama': '192.168.0.12:8092',
                                     'q4basalt': '192.168.0.12:8095',
-                                    'basalt': '192.168.0.12:8090', 'inkbasalt': '192.168.0.12:8093'}[key],
+                                    'basalt': '192.168.0.12:8090', 'inkbasalt': '192.168.0.12:8093',
+                                    'nemobasalt': '192.168.0.12:8096'}[key],
             'model': model, 'state': state, 'label': label, 'phase': None, 'load_percent': None, 'queued': 0,
             'gpu': {}, 'system': {}, 'experts': None,
             'speed': engine_speed(requests, st.get('active_speed'), state == 'generating'),
@@ -1223,7 +1232,7 @@ def monitor_collect(now=None):
         if now >= _live_until or now - _monitor['at'] < MONITOR_INTERVAL:
             return
         prior = copy.deepcopy(_latest)
-    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'qwen4', 'flash', 'ink'))
+    reachable = any((prior.get(k) or {}).get('online') for k in ('desktop', 'kv', 'qwen4', 'flash', 'ink', 'nemo'))
     metrics, slots, base = None, [], BASALT_BASE
     if reachable:
         # /health first (cheap, and it does not count as model activity. Only when Basalt

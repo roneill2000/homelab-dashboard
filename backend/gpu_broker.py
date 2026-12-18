@@ -37,7 +37,9 @@ PORTS = {8080: 'llama', 8092: 'kvllama'}
 # 'q4basalt' (5 Dec 2026, Ryan): Qwen4-35B-A3B on the 20261205 Basalt build (:8095, task Basalt-Qwen4, 262k fp16 KV,
 # lazy); replaced the mainline llama.cpp b12977 router 'qwen4llama' (:8094, kept stopped for rollback).
 # /mnt/share/ai/basalt-qwen4-20261205/.
-BASALT = {'basalt': 8090, 'inkbasalt': 8093, 'q4basalt': 8095}
+# 'nemobasalt' (18 Dec 2026, Ryan): NemoChonk-Nano-95B-A7B MXFP4 on custom 3-tier NVMe/RAM2/VRAM Basalt build (:8096,
+# task Basalt-NemoChonk, 128k fp8 KV, lazy). /mnt/share/ai/nemochonk-nano-20261218/.
+BASALT = {'basalt': 8090, 'inkbasalt': 8093, 'q4basalt': 8095, 'nemobasalt': 8096}
 # :8090 serves Flash Smart (UD-IQ4_XS, Basalt 0.5.7) only, since Ryan retired IQ3 Flash on 30 Nov 2026. Basalt answers
 # 404 to a name it does not serve, so every basalt-routed request is rewritten to this id (rewrite_flash_model) and it
 # is the only name /v1/models lists for :8090. A cold start names it on /v1/load, because a bare /load takes the last
@@ -56,15 +58,17 @@ QWEN4_MODELS = {'qwen4-35b-a3b'}
 # Inkling 2 Mini's id (Basalt alias since 25 Nov 2026; effort medium by default in H:\Basalt\basalt-inkling-live.json).
 # Routed to Basalt by name even while that server is not answering (like 'basalt').
 INK_MODELS = {'inkling-2-mini'}
+# NemoChonk-Nano-95B-A7B id (18 Dec 2026: custom 3-tier Basalt on :8096, 131,072 ctx, fp8 KV).
+NEMO_MODELS = {'nemochonk-nano-95b'}
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
 UNIFIED_PORT = 8000
-_names = {'at': 0.0, 'basalt': '', 'inkbasalt': '', 'q4basalt': ''}
+_names = {'at': 0.0, 'basalt': '', 'inkbasalt': '', 'q4basalt': '', 'nemobasalt': ''}
 _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'inkbasalt': 0}
+_inflight = {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'inkbasalt': 0, 'nemobasalt': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -507,7 +511,7 @@ def ensure_awake(engine, timeout=WAKE_TIMEOUT, sleep=time.sleep):
 # RAM_SETTLE_MIB are free, at most RAM_SETTLE_MAX_S, then sends the request anyway. A good reading is trusted for
 # RAM_OK_CACHE_S; an unreachable exporter never blocks (fail open). Normal free RAM with Inkling at 256k is ~11 GiB, so
 # this only waits in the post-resume dip.
-RAM_SETTLE_ENGINES = ('basalt', 'inkbasalt', 'q4basalt')
+RAM_SETTLE_ENGINES = ('basalt', 'inkbasalt', 'q4basalt', 'nemobasalt')
 RAM_SETTLE_MIB = 3072      # 1 GiB above Basalt's 2 GiB guard
 RAM_SETTLE_MAX_S = 90
 RAM_OK_CACHE_S = 60
@@ -534,7 +538,7 @@ def ram_settle(engine, woke=None, sleep=time.sleep, read=None):
     the threshold in normal use), so they are only checked right after the broker woke the PC (`woke` not None);
     Inkling ('inkbasalt') keeps ~11 GiB free and is checked always (27 Nov 2026: a normal Basalt Flash request waited
     the full 90 s)."""
-    if engine in ('basalt', 'q4basalt') and woke is None:
+    if engine in ('basalt', 'q4basalt', 'nemobasalt') and woke is None:
         return None
     if engine not in RAM_SETTLE_ENGINES or time.time() - _ram_ok['at'] < RAM_OK_CACHE_S:
         return None
@@ -686,7 +690,7 @@ def route(model, names=None):
     models and answers unknown ones itself."""
     m = (model or '').strip().lower()
     names = basalt_names() if names is None else names
-    for engine in ('basalt', 'inkbasalt', 'q4basalt'):
+    for engine in ('basalt', 'inkbasalt', 'q4basalt', 'nemobasalt'):
         if names.get(engine) and m == names[engine].lower():
             return engine
     if 'basalt' in m:  # the opt-in Basalt Flash (any Flash-Next name routes to it too)
@@ -699,6 +703,8 @@ def route(model, names=None):
         return 'q4basalt'
     if m in INK_MODELS:
         return 'inkbasalt'
+    if m in NEMO_MODELS:
+        return 'nemobasalt'
     return 'llama'
 
 
@@ -1047,8 +1053,8 @@ def _llama_models(port, label):
 
 
 def all_models():
-    """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the three Basalt servers
-    (Flash :8090, Inkling :8093, Qwen4 :8095)."""
+    """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the four Basalt servers
+    (Flash :8090, Inkling :8093, Qwen4 :8095, NemoChonk :8096)."""
     data, seen = [], set()
     for m in (_llama_models(LLAMA['kvllama'], 'kvllama-server')
               + _llama_models(LLAMA['llama'], 'llama-server')):

@@ -13,7 +13,7 @@ def tearDownModule():
 
 class AITests(unittest.TestCase):
  def setUp(self):
-  for target, kw in (('qwen4', {'side_effect': TimeoutError}), ('game_paused_cached', {'return_value': False})):
+  for target, kw in (('qwen4', {'side_effect': TimeoutError}), ('nemo', {'side_effect': TimeoutError}), ('game_paused_cached', {'return_value': False})):
    p = patch.object(a, target, **kw); p.start(); self.addCleanup(p.stop)
  def test_context_is_runtime_or_configured_not_training_maximum(self):
   data={'data':[{'id':'large','context_length':262144,'status':{'value':'loaded','args':['--ctx-size','16384'],'preset':'private'},'meta':{'n_ctx':32768}}, {'id':'small','context_length':131072,'status':{'value':'unloaded','args':['--ctx-size','16384','--api-key','do-not-export']}}]}
@@ -58,7 +58,7 @@ class AITests(unittest.TestCase):
 
 class FlashTests(unittest.TestCase):
  def setUp(self):
-  for target, kw in (('qwen4', {'side_effect': TimeoutError}), ('game_paused_cached', {'return_value': False})):
+  for target, kw in (('qwen4', {'side_effect': TimeoutError}), ('nemo', {'side_effect': TimeoutError}), ('game_paused_cached', {'return_value': False})):
    p = patch.object(a, target, **kw); p.start(); self.addCleanup(p.stop)
  # 30 Nov 2026: Flash Smart runs on Basalt (:8090) and is polled like the Inkling server
  # (SPEC-flash-smart-dashboard-20261130, B1). Every read below is a fake.
@@ -112,7 +112,7 @@ class FlashTests(unittest.TestCase):
    self.assertEqual(a.pc_awake_detail(1510),(False,None,None))
  def test_flash_is_a_monitor_engine(self):
   self.assertIn(('basalt','flash'),a.MONITOR_ENGINES)
-  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','qwen4','flash','ink'])
+  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','qwen4','flash','ink','nemo'])
 
 
 if __name__=='__main__':unittest.main()
@@ -238,7 +238,7 @@ class KvTests(unittest.TestCase):
  def test_collect_reports_kv_key_independently_of_desktop(self):
   with patch.object(a,'_latest',{}),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={'version':'test'}), \
        patch.object(a,'desktop',return_value={'models':[],'online':True}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
-       patch.object(a,'qwen4',side_effect=TimeoutError), \
+       patch.object(a,'qwen4',side_effect=TimeoutError),patch.object(a,'nemo',side_effect=TimeoutError), \
        patch.object(a,'kv',return_value={'models':[{'id':'qwen3.8-27b','state':'loaded'}],'active_speed':31.5,'is_active':True,'is_recent':False,'active_model':'qwen3.8-27b','live':True,'watchdog':None}):
    a.collect(1000)
    snap=a.snapshot()
@@ -246,7 +246,7 @@ class KvTests(unittest.TestCase):
   self.assertTrue(snap['desktop']['online']);self.assertEqual(snap['desktop']['models'],[])
   with patch.object(a,'_latest',snap),patch.object(a,'_last_poll',0),patch.object(a,'webui',return_value={}), \
        patch.object(a,'desktop',return_value={'models':[]}),patch.object(a,'flash',side_effect=TimeoutError),patch.object(a,'ink',return_value={'model':'m','loaded':False}), \
-       patch.object(a,'qwen4',side_effect=TimeoutError), \
+       patch.object(a,'qwen4',side_effect=TimeoutError),patch.object(a,'nemo',side_effect=TimeoutError), \
        patch.object(a,'kv',side_effect=TimeoutError):
    a.collect(1031)
    snap2=a.snapshot()
@@ -263,6 +263,7 @@ class Qwen4Tests(unittest.TestCase):
  # Basalt server (:8095, task Basalt-Qwen4) and is polled like ink() and flash().
  def setUp(self):
   p=patch.object(a,'_live_until',0);p.start();self.addCleanup(p.stop)
+  p2=patch.object(a,'nemo',side_effect=TimeoutError);p2.start();self.addCleanup(p2.stop)
  def test_qwen4_polls_basalt_health_on_8095(self):
   seen=[]
   def fetch(url,token=None,timeout=None):

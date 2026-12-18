@@ -1499,11 +1499,13 @@ def _dashboard_widget_summary(now=None):
             q4d = obj(ai_monitor.snapshot().get('qwen4'))   # Qwen4 35B on Basalt (:8095), 5 Dec 2026
             flashd = obj(ai_monitor.snapshot().get('flash'))   # Flash Smart on Basalt (:8090), added 30 Nov 2026
             inkd = obj(ai_monitor.snapshot().get('ink'))
+            nemod = obj(ai_monitor.snapshot().get('nemo'))   # NemoChonk 95B on Basalt (:8096), 18 Dec 2026
             models = [m for m in (desk.get('models') or [])
                       + ((kvd.get('models') or []) if fresh_src(kvd) else [])
                       + ((q4d.get('models') or []) if fresh_src(q4d) else [])
                       + ((flashd.get('models') or []) if fresh_src(flashd) else [])
-                      + ((inkd.get('models') or []) if fresh_src(inkd) else []) if isinstance(m, dict)]
+                      + ((inkd.get('models') or []) if fresh_src(inkd) else [])
+                      + ((nemod.get('models') or []) if fresh_src(nemod) else []) if isinstance(m, dict)]
             loaded = next((m.get('id') for m in models if m.get('state') == 'loaded'), None)
             loading = next((m.get('id') for m in models if m.get('state') == 'loading'), None)
             pc['model'] = loaded or loading
