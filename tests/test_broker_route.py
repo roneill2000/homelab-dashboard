@@ -42,7 +42,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(gpu_broker.route(None, names={'basalt': '', 'inkbasalt': ''}), 'llama')
 
     def test_retired_inkling_falls_through_to_llama(self):
-        names = {'basalt': '', 'q4basalt': '', 'nemobasalt': ''}
+        names = {'basalt': '', 'q4basalt': '', 'nemobasalt': '', 'glimmerexl3': ''}
         self.assertEqual(gpu_broker.route('inkling-2-mini', names=names), 'llama')
         self.assertEqual(gpu_broker.route('gemma-4-26b-a4b', names=names), 'llama')
 
@@ -81,7 +81,7 @@ class RouteTests(unittest.TestCase):
         }
         with patch.object(gpu_broker.ai_monitor, 'basalt', side_effect=lambda port: reporting[port]):
             gpu_broker._names['at'] = 0.0  # force the refresh path in basalt_names()
-            gpu_broker._names['basalt'] = gpu_broker._names['q4basalt'] = gpu_broker._names['nemobasalt'] = ''
+            gpu_broker._names['basalt'] = gpu_broker._names['q4basalt'] = gpu_broker._names['nemobasalt'] = gpu_broker._names['glimmerexl3'] = ''
             # basalt server reports its id; pattern and exact match agree:
             self.assertEqual(gpu_broker.route('Flash-Next 8B Q4'), 'basalt')
             # a known-pattern name routes by pattern, not by whatever the servers report:
@@ -103,8 +103,10 @@ class RouteTests(unittest.TestCase):
             gpu_broker._names['at'] = 0.0
             reporting[8096]['model'] = ''
             self.assertEqual(gpu_broker.route('nemochonk-nano-95b'), 'nemobasalt')
+            # glimmerexl3 routes by GLIMMER_MODELS:
+            self.assertEqual(gpu_broker.route('muse-glimmer-1.5-30b'), 'glimmerexl3')
         # Leave the cached-names global as the module initializes it: no leak into other tests.
-        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'q4basalt': '', 'nemobasalt': ''})
+        gpu_broker._names.update({'at': 0.0, 'basalt': '', 'q4basalt': '', 'nemobasalt': '', 'glimmerexl3': ''})
 
 
 class BasaltHealthTests(unittest.TestCase):

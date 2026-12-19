@@ -222,7 +222,7 @@ class EnsureTests(unittest.TestCase):
     def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False, model=None):
         """loaded: which Basalt engines are loaded, e.g. {'basalt': True}; returns the calls made, in order."""
         calls = []
-        state = {'basalt': False, 'q4basalt': False, 'nemobasalt': False, **loaded}
+        state = {'basalt': False, 'q4basalt': False, 'nemobasalt': False, 'glimmerexl3': False, **loaded}
         with patch.object(g, 'basalt_loaded', side_effect=lambda e='basalt': state[e]), \
              patch.object(g, 'llama_busy', return_value=llama_busy), \
              patch.object(g, 'kvllama_busy', return_value=kvllama_busy), \
@@ -341,7 +341,7 @@ class UnifiedPortTests(unittest.TestCase):
         self.addCleanup(self._llama_ids.stop)
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt', 'q4basalt', 'nemobasalt')}
+        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt', 'q4basalt', 'nemobasalt', 'glimmerexl3')}
         self.port = self.broker.server_address[1]
         self.patches = [patch.object(g, 'basalt_names', return_value=NAMES),
                         patch.object(g, 'llama_token', return_value='secret'),
@@ -643,7 +643,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done.wait(1.5))   # still waiting: the basalt reply is streaming
         g.release('basalt')
         self.assertTrue(done.wait(5))
-        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0})
+        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0, 'glimmerexl3': 0})
         g.release('llama')
         g.ensure('kvllama', hold=True)
         done2 = threading.Event()
@@ -652,7 +652,7 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done2.wait(0.3))
         g.release('kvllama')
         self.assertTrue(done2.wait(5))
-        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 1})
+        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 1, 'glimmerexl3': 0})
 
     def test_same_engine_requests_do_not_wait(self):
         g.ensure('basalt', hold=True)

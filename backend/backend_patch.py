@@ -1499,11 +1499,13 @@ def _dashboard_widget_summary(now=None):
             q4d = obj(ai_monitor.snapshot().get('qwen4'))   # Qwen4 35B on Basalt (:8095), 5 Dec 2026
             flashd = obj(ai_monitor.snapshot().get('flash'))   # Flash Smart on Basalt (:8090), added 30 Nov 2026
             nemod = obj(ai_monitor.snapshot().get('nemo'))   # NemoChonk 95B on Basalt (:8096), 18 Dec 2026
+            glimmerd = obj(ai_monitor.snapshot().get('glimmer'))  # Muse-Glimmer 30B on EXL3 (:8098), 19 Dec 2026
             models = [m for m in (desk.get('models') or [])
                       + ((kvd.get('models') or []) if fresh_src(kvd) else [])
                       + ((q4d.get('models') or []) if fresh_src(q4d) else [])
                       + ((flashd.get('models') or []) if fresh_src(flashd) else [])
-                      + ((nemod.get('models') or []) if fresh_src(nemod) else []) if isinstance(m, dict)]
+                      + ((nemod.get('models') or []) if fresh_src(nemod) else [])
+                      + ((glimmerd.get('models') or []) if fresh_src(glimmerd) else []) if isinstance(m, dict)]
             loaded = next((m.get('id') for m in models if m.get('state') == 'loaded'), None)
             loading = next((m.get('id') for m in models if m.get('state') == 'loading'), None)
             pc['model'] = loaded or loading
@@ -1822,7 +1824,7 @@ WIDGET_BASALT = r"""    # The Basalt servers (Flash Smart :8090, Inkling :8093) 
     try:
         import ai_monitor as _aim
         _ais = _aim.snapshot()
-        for _ek in ('qwen4', 'flash', 'nemo'):
+        for _ek in ('qwen4', 'flash', 'nemo', 'glimmer'):
             _st = obj(_ais.get(_ek))
             if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:
                 pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)
@@ -1849,7 +1851,7 @@ def patch_widget_basalt(source):
 # text, and its HOMELAB_WIDGET_BASALT_V1 marker makes that patch return early, so editing WIDGET_BASALT alone would
 # never reach it. patch_widget_basalt_flash upgrades it in place.
 WIDGET_BASALT_INK_ONLY = "        for _ek in ('ink',):\n"
-WIDGET_BASALT_ENGINES = "        for _ek in ('qwen4', 'flash', 'nemo'):\n"
+WIDGET_BASALT_ENGINES = "        for _ek in ('qwen4', 'flash', 'nemo', 'glimmer'):\n"
 
 
 def patch_widget_basalt_flash(source):
@@ -2393,7 +2395,7 @@ def patch_audit_fixes(source):
     )
     new_widget_basalt = (
         "        _ais = _aim.snapshot()\n"
-        "        for _ek in ('qwen4', 'flash', 'nemo'):\n"
+        "        for _ek in ('qwen4', 'flash', 'nemo', 'glimmer'):\n"
         "            _st = obj(_ais.get(_ek))\n"
         "            if pc['state'] == 'idle' and fresh_src(_st) and _st.get('loaded') is True:\n"
         "                pc['state'], pc['model'] = 'model_loaded', str(_st.get('model') or _ek)\n"

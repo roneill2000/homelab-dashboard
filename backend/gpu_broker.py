@@ -40,7 +40,9 @@ PORTS = {8080: 'llama', 8092: 'kvllama'}
 # /mnt/share/ai/basalt-qwen4-20261205/.
 # 'nemobasalt' (18 Dec 2026, Ryan): NemoChonk-Nano-95B-A7B MXFP4 on custom 3-tier NVMe/RAM2/VRAM Basalt build (:8096,
 # task Basalt-NemoChonk, 256k fp8 KV, lazy). /mnt/share/ai/nemochonk-nano-20261218/.
-BASALT = {'basalt': 8090, 'q4basalt': 8095, 'nemobasalt': 8096}
+# 'glimmerexl3' (19 Dec 2026, Ryan): Muse-Glimmer-1.5-30B EXL3 4.0bpw via tabbyAPI lazy wrapper (:8098,
+# task EXL3-MuseGlimmer, 256k Q8 sysmem KV, c2048, ngram 8). /mnt/share/ai/muse-glimmer-1.5-20261219/.
+BASALT = {'basalt': 8090, 'q4basalt': 8095, 'nemobasalt': 8096, 'glimmerexl3': 8098}
 # :8090 serves Flash Smart (UD-IQ4_XS, Basalt 0.5.7) only, since Ryan retired IQ3 Flash on 30 Nov 2026. Basalt answers
 # 404 to a name it does not serve, so every basalt-routed request is rewritten to this id (rewrite_flash_model) and it
 # is the only name /v1/models lists for :8090. A cold start names it on /v1/load, because a bare /load takes the last
@@ -60,15 +62,17 @@ QWEN4_MODELS = {'qwen4-35b-a3b'}
 INK_MODELS = set()
 # NemoChonk-Nano-95B-A7B id (18 Dec 2026: custom 3-tier Basalt on :8096, 262,144 ctx, fp8 KV).
 NEMO_MODELS = {'nemochonk-nano-95b'}
+# Muse-Glimmer-1.5-30B id (19 Dec 2026: EXL3 4.0bpw via tabbyAPI wrapper on :8098, 262,144 ctx, Q8 sysmem KV, ngram 8).
+GLIMMER_MODELS = {'muse-glimmer-1.5-30b'}
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
 # GET /v1/models lists all of them, and the broker adds llama-server's token itself, so clients need no key.
 UNIFIED_PORT = 8000
-_names = {'at': 0.0, 'basalt': '', 'q4basalt': '', 'nemobasalt': ''}
+_names = {'at': 0.0, 'basalt': '', 'q4basalt': '', 'nemobasalt': '', 'glimmerexl3': ''}
 _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0}
+_inflight = {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0, 'glimmerexl3': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -690,7 +694,7 @@ def route(model, names=None):
     models and answers unknown ones itself."""
     m = (model or '').strip().lower()
     names = basalt_names() if names is None else names
-    for engine in ('basalt', 'q4basalt', 'nemobasalt'):
+    for engine in ('basalt', 'q4basalt', 'nemobasalt', 'glimmerexl3'):
         if names.get(engine) and m == names[engine].lower():
             return engine
     if 'basalt' in m:  # the opt-in Basalt Flash (any Flash-Next name routes to it too)
@@ -703,6 +707,8 @@ def route(model, names=None):
         return 'q4basalt'
     if m in NEMO_MODELS:
         return 'nemobasalt'
+    if m in GLIMMER_MODELS:
+        return 'glimmerexl3'
     return 'llama'
 
 

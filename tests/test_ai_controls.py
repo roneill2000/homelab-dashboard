@@ -105,7 +105,7 @@ class UnloadAllEnginesTests(unittest.TestCase):
              patch.object(ai_monitor, 'wait_basalt', return_value=True), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
-        self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', q4basalt='not-loaded', basalt='unloaded', nemobasalt='not-loaded'))
+        self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', q4basalt='not-loaded', basalt='unloaded', nemobasalt='not-loaded', glimmerexl3='not-loaded'))
         self.assertEqual(calls[0], 'lock-begin')
         self.assertEqual(calls[-1], 'lock-end')
         self.assertIn('/unload8090', calls)
@@ -122,7 +122,7 @@ class UnloadAllEnginesTests(unittest.TestCase):
              patch.object(ai_monitor, 'wait_basalt', return_value=True), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
-        self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', q4basalt='unloaded', basalt='not-loaded', nemobasalt='not-loaded'))
+        self.assertEqual(result, dict(llama='unloaded', kvllama='unloaded', q4basalt='unloaded', basalt='not-loaded', nemobasalt='not-loaded', glimmerexl3='not-loaded'))
         self.assertIn('/unload8095', calls)
 
     def test_unreachable_engines_are_reported_not_raised(self):
@@ -134,7 +134,7 @@ class UnloadAllEnginesTests(unittest.TestCase):
              patch.object(ai_monitor, 'basalt', side_effect=OSError('no server')), \
              patch.object(ai_monitor, 'gpu_switch', fake_lock):
             result = ai_monitor.unload_all_engines()
-        self.assertEqual(result, dict(llama='unreachable', kvllama='failed', q4basalt='unreachable', basalt='unreachable', nemobasalt='unreachable'))
+        self.assertEqual(result, dict(llama='unreachable', kvllama='failed', q4basalt='unreachable', basalt='unreachable', nemobasalt='unreachable', glimmerexl3='unreachable'))
 
 
 class BrokerPauseTests(unittest.TestCase):

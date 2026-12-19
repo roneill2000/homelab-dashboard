@@ -1417,7 +1417,7 @@ class GzipJsonAndSectionsPatchTests(unittest.TestCase):
         self.assertIn("        if ']' not in host:\n            return False\n", patched)
         self.assertIn('                req_data = None\n', patched)
         self.assertIn("json.loads(_cs(3600, sections='recovery'))", patched)
-        self.assertIn("for _ek in ('qwen4', 'flash', 'nemo'):", patched)
+        self.assertIn("for _ek in ('qwen4', 'flash', 'nemo', 'glimmer'):", patched)
         # And the shapes the fixes replace are gone.
         self.assertNotIn("    if etag not in _DASHBOARD_GZIP:\n", patched)
         self.assertNotIn('                req_data = {}\n', patched)

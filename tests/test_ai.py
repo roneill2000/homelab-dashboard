@@ -112,7 +112,7 @@ class FlashTests(unittest.TestCase):
    self.assertEqual(a.pc_awake_detail(1510),(False,None,None))
  def test_flash_is_a_monitor_engine(self):
   self.assertIn(('basalt','flash'),a.MONITOR_ENGINES)
-  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','qwen4','flash','nemo'])
+  self.assertEqual([k for _,k in a.MONITOR_ENGINES],['desktop','kv','qwen4','flash','nemo','glimmer'])
 
 
 if __name__=='__main__':unittest.main()
