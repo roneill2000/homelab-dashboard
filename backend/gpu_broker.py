@@ -62,7 +62,7 @@ QWEN4_MODELS = {'qwen4-35b-a3b'}
 # Inkling 2 Mini retired 18 Dec 2026.
 INK_MODELS = set()
 # NemoChonk-Nano-95B-A7B id (18 Dec 2026: custom 3-tier Basalt on :8096, 262,144 ctx, fp8 KV).
-NEMO_MODELS = {'nemochonk-nano-95b'}
+NEMO_MODELS = {'nemochonk-nano-95b', 'nemochonk-nano-95b-uncensored'}
 # Muse-Glimmer-1.5-30B id (19 Dec 2026: EXL3 4.0bpw via tabbyAPI wrapper on :8098, 262,144 ctx, Q8 sysmem KV, ngram 8).
 GLIMMER_MODELS = {'muse-glimmer-1.5-30b'}
 # One URL for every local model (2 Nov 2026): http://192.168.0.2:8000/v1. The request's `model` picks the engine,
@@ -969,7 +969,7 @@ def load_basalt(engine, model, sleep=time.sleep):
     port = BASALT[engine]
     for attempt in range(1, LOAD_ATTEMPTS + 1):
         try:
-            if (engine == 'basalt' and model == FLASH_MODEL) or (engine == 'q4basalt' and model in QWEN4_MODELS):
+            if (engine == 'basalt' and model == FLASH_MODEL) or (engine == 'q4basalt' and model in QWEN4_MODELS) or (engine == 'nemobasalt' and model in NEMO_MODELS):
                 # Cold start: name the model, because a bare /load takes the last one this server used.
                 ai_monitor.basalt_post('/v1/load', port=port, body={'model': model})
             else:

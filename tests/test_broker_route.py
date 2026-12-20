@@ -103,6 +103,7 @@ class RouteTests(unittest.TestCase):
             gpu_broker._names['at'] = 0.0
             reporting[8096]['model'] = ''
             self.assertEqual(gpu_broker.route('nemochonk-nano-95b'), 'nemobasalt')
+            self.assertEqual(gpu_broker.route('nemochonk-nano-95b-uncensored'), 'nemobasalt')
             # glimmerexl3 routes by GLIMMER_MODELS:
             self.assertEqual(gpu_broker.route('muse-glimmer-1.5-30b'), 'glimmerexl3')
         # Leave the cached-names global as the module initializes it: no leak into other tests.
