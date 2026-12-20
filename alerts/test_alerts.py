@@ -470,8 +470,12 @@ class BasaltAlertTests(unittest.TestCase):
         self.assertNotIn('basalt-down', self.check(basalt_ok=lambda: False, basalt_task=lambda: False))
         self.assertNotIn('basalt-down', self.check(basalt_ok=lambda: False, basalt_task=lambda: None, basalt_seen_up=False))
 
-    def test_seen_up_keeps_it_expected_after_the_task_is_removed(self):
-        self.assertTrue(self.check(basalt_ok=lambda: False, basalt_task=lambda: False, basalt_seen_up=True)['basalt-down'][0])
+    def test_seen_up_keeps_it_expected_only_when_the_pc_cannot_be_asked(self):
+        self.assertTrue(self.check(basalt_ok=lambda: False, basalt_task=lambda: None, basalt_seen_up=True)['basalt-down'][0])
+
+    def test_disabled_or_removed_task_means_retired(self):
+        # Flash retired 19 Dec 2026: task disabled (reported as TASK=no); an old seen_up must not keep alerting
+        self.assertNotIn('basalt-down', self.check(basalt_ok=lambda: False, basalt_task=lambda: False, basalt_seen_up=True))
 
     def test_seen_up_is_recorded_only_on_healthy_runs(self):
         s, st = a.transitions({}, {'basalt-down': (True, 'T', 'd', 3)}); self.assertFalse(st['basalt-down']['seen_up'])

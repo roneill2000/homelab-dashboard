@@ -832,9 +832,9 @@ def paused_for_game():
 
 
 def basalt_task_exists():
-    """True/False from the PC's task scheduler, None when the PC can't be asked (then nothing is concluded)."""
+    """True/False from the PC's task scheduler (a Disabled task counts as absent: Flash was retired 19 Dec 2026 with its task disabled), None when the PC can't be asked (then nothing is concluded)."""
     try:
-        out = subprocess.run(['/usr/local/bin/pcps'], input="if (Get-ScheduledTask -TaskName 'Basalt-Flash' -ErrorAction SilentlyContinue) { 'TASK=yes' } else { 'TASK=no' }",
+        out = subprocess.run(['/usr/local/bin/pcps'], input="$t = Get-ScheduledTask -TaskName 'Basalt-Flash' -ErrorAction SilentlyContinue; if ($t -and $t.State -ne 'Disabled') { 'TASK=yes' } else { 'TASK=no' }",
                              capture_output=True, text=True, timeout=30).stdout
     except Exception:
         return None
@@ -873,7 +873,7 @@ def ai_engine_checks(awake=pc_awake, llama_ok=None, game=paused_for_game, kv_ok=
         out['basalt-down'] = (False, 'Flash Smart is not running', '', 3)
     else:
         task = basalt_task() if basalt_task else basalt_task_exists()
-        if task is True or basalt_seen_up:  # task exists, or :8090 answered on an earlier check
+        if task is True or (task is None and basalt_seen_up):  # task enabled, or the PC couldn't be asked and :8090 answered before
             playing = game()
             if playing is not None:
                 out['basalt-down'] = (not playing, 'Flash Smart is not running',
