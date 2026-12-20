@@ -887,3 +887,20 @@ class C200HealthAlertTests(unittest.TestCase):
         temps = a.c200_checks({'online': True, 'ip': '192.168.0.5', 'disk_pct': 6, 'sda_temp_c': 53.0,
                                'sdb_temp_c': 50.0, 'max_hdd_temp_c': 53.0, 'board_temp_c': 48.0, 'soc_temp_c': 71.8})
         self.assertEqual(set(temps) & self.HEALTH_KEYS, set())
+
+class DecodeRegressionTests(unittest.TestCase):
+    def check(self, rows):
+        return a.decode_regression_checks(now=1700000000, fetch_rows=lambda e, s: rows)
+    def test_short_context_below_45_alerts(self):
+        self.assertTrue(self.check([[1000, 0, 50, 20.0]] * 6)["decode:glimmerexl3"][0])
+    def test_mid_context_uses_35_not_45(self):
+        self.assertFalse(self.check([[50000, 0, 50, 40.0]] * 6)["decode:glimmerexl3"][0])
+        self.assertTrue(self.check([[50000, 0, 50, 30.0]] * 6)["decode:glimmerexl3"][0])
+    def test_above_96k_is_not_judged(self):
+        self.assertEqual(self.check([[120000, 0, 50, 10.0]] * 6), {})
+    def test_too_few_rows_or_short_generations_are_silent(self):
+        self.assertEqual(self.check([[1000, 0, 50, 10.0]] * 2), {})
+        self.assertEqual(self.check([[1000, 0, 10, 10.0]] * 6), {})
+    def test_context_is_prompt_plus_cache(self):
+        self.assertTrue(self.check([[20000, 20000, 50, 30.0]] * 6)["decode:glimmerexl3"][0])  # 40k: 35 threshold
+        self.assertEqual(a.page_for("decode:glimmerexl3"), "ai")

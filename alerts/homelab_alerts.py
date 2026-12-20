@@ -12,6 +12,7 @@ that alert and pushing the answer back to ntfy.
 """
 import json
 import os
+import statistics
 import re
 import subprocess
 import sys
@@ -925,6 +926,76 @@ def gpu_spill_check(live=live_ai, now=None):
                           'settings in C:\\llm\\models.ini.', 3)}
 
 
+# Decode-regression alert (19 Dec 2026): broker ai_requests on LXC 104. Thresholds are per context band
+# (prompt_n + cache_n) because Glimmer's real decode falls with context (~85 tok/s at 8-32k, ~75 at 32-96k,
+# ~46 above 96k in broker history): a flat threshold would false-alarm on long sessions. Bands are
+# (upper bound exclusive, threshold tok/s); context at/above the last bound is not judged. Per-engine config
+# so other engines can be added later.
+DECODE_REGRESSION = {
+    'glimmerexl3': {'window_h': 6, 'min_gen': 20, 'min_samples': 5,
+                    'bands': [(32768, 45.0), (98304, 35.0)], 'label': 'Muse-Glimmer'},
+}
+
+
+def _decode_rows(engine, since):
+    """Successful ai_requests rows for one engine since `since`, via pct exec on LXC 104. Raises on failure."""
+    code = ("import sqlite3,json,sys; c=sqlite3.connect('/var/lib/homelab-dashboard/metrics.sqlite3'); "
+            "print(json.dumps(c.execute('SELECT prompt_n,cache_n,gen_n,gen_tps FROM ai_requests "
+            "WHERE engine=? AND ok=1 AND ts>=? AND gen_n>=? AND gen_tps IS NOT NULL', "
+            "(sys.argv[1], float(sys.argv[2]), int(sys.argv[3]))).fetchall()))")
+    out = subprocess.run(['pct', 'exec', '104', '--', 'python3', '-c', code, engine, str(since), '1'],
+                         capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        raise RuntimeError('ai_requests query failed: ' + out.stderr.strip()[:200])
+    return json.loads(out.stdout)
+
+
+def decode_regression_checks(now=None, fetch_rows=None):
+    """One key per configured engine: bad when a judged context band's median gen_tps (last `window_h`,
+    gen_n >= min_gen) falls below its band threshold, with at least min_samples rows in that band. Missing
+    data / too few rows omits the key (no false alert, no false recovery). fetch_rows(engine, since) is
+    injectable for tests; the default reads the broker DB on LXC 104."""
+    now = time.time() if now is None else now
+    out = {}
+    for engine, cfg in DECODE_REGRESSION.items():
+        try:
+            rows = (fetch_rows or _decode_rows)(engine, now - cfg['window_h'] * 3600)
+        except Exception:
+            continue
+        bands = []
+        for (prompt_n, cache_n, gen_n, gen_tps) in rows:
+            if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (prompt_n, cache_n, gen_n, gen_tps)):
+                continue
+            if gen_n < cfg['min_gen'] or gen_tps <= 0:
+                continue
+            ctx = prompt_n + cache_n
+            for upper, threshold in cfg['bands']:
+                if ctx < upper:
+                    bands.append((threshold, gen_tps))
+                    break
+            # context at/above the last band bound: not judged
+        if not bands:
+            continue
+        judged = {}
+        for threshold, gen_tps in bands:
+            judged.setdefault(threshold, []).append(gen_tps)
+        if not any(len(v) >= cfg['min_samples'] for v in judged.values()):
+            continue
+        parts, bad = [], False
+        for threshold, vals in sorted(judged.items()):
+            if len(vals) < cfg['min_samples']:
+                continue
+            med = statistics.median(vals)
+            parts.append(f'{med:.0f} tok/s (n={len(vals)}, threshold {threshold:.0f})')
+            bad = bad or med < threshold
+        if not parts:
+            continue
+        out[f'decode:{engine}'] = (bad, f'{cfg["label"]} decode is slow',
+            f"Median decode over the last {cfg['window_h']} h by context band: " + '; '.join(parts) + '. '
+            'A lost patch, a VRAM spill or a driver change is the usual cause; check :8098 /health and the exllamav3 patch check.', 3)
+    return out
+
+
 CADDY = '192.168.0.20'
 CA_KEY = Path('/var/lib/homelab-alerts/caddy-ca-key.txt')  # Caddy root key id first seen; a change means devices must re-trust
 LEAF_MIN_H = 3  # Caddy's 12 h local certs renew with ~4 h left, so under 3 h means renewal is stuck
@@ -1226,7 +1297,7 @@ def header_text(text):
 PAGES = (('cloud-', 'infra'), ('config-backup', 'infra'), ('restore-', 'infra'), ('smart-', 'storage'),
          ('c200-hdd', 'storage'), ('c200-smart', 'storage'), ('c200-mirror', 'storage'), ('c200-btrfs', 'storage'),
          ('c200-scrub', 'storage'), ('c200-', 'fleet'),
-         ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('updates-', 'updates'),
+         ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('decode:', 'ai'), ('updates-', 'updates'),
          ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'),
          ('cpu-hog:', 'fleet'))
 SNOOZE = ('http, Snooze 2 h, http://192.168.0.2/api/action/maintenance, method=POST, headers.X-Dashboard-Action=1, '
@@ -1318,6 +1389,16 @@ def main(argv):
         remember('test', 'Homelab alerts test', 'A test alert sent by hand to check ntfy delivery and the Ask AI button.', time.time())
         send('down', 'Homelab alerts test', detail, 2, key='test')
         return 0
+    if '--test-decode' in argv:
+        # One manual test notification for the decode-regression check: evaluates live data, sends once,
+        # writes no alert state (the 5-minute timer owns state/transitions).
+        cur = decode_regression_checks()
+        if 'decode:glimmerexl3' in cur:
+            bad, title, detail, prio = cur['decode:glimmerexl3']
+            send('down', title, 'TEST (manual --test-decode, no state written). Current check: bad=' + str(bad) + '. ' + detail, 3, key='decode:glimmerexl3')
+        else:
+            send('down', 'Muse-Glimmer decode check (test)', 'TEST (manual --test-decode, no state written). No judged data in the window, so the check would stay silent.', 3, key='decode:glimmerexl3')
+        return 0
     now = time.time()
     def safe(path):
         try:
@@ -1347,6 +1428,10 @@ def main(argv):
         pass
     current.update(broker_check())
     current.update(gpu_spill_check())
+    try:
+        current.update(decode_regression_checks(now))
+    except Exception:
+        pass  # broker DB unreachable: omit the key, never break the rest of the run
     try:
         current.update(cert_checks(now))
     except Exception:
