@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 
 import ai_history
 import ai_monitor
@@ -120,6 +121,14 @@ LEASE_MAX_S = 4 * 3600   # a lease with no progress (session died mid-turn) is c
 QUEUE_HOLD_S = 120       # a non-streaming request waits at most this long, then 503 + Retry-After
 QUEUE_KEEPALIVE_S = 15   # SSE comment every 15 s while queued: undici (pi family) kills a silent stream at 300 s
 GRANTED_UNUSED_S = 30   # a lease granted to a queue head whose request never lands (dead client) is passed on
+# GPU test jobs are different from chat sessions: they hold the lease without a request in flight. Their only
+# automatic expiry is the hard backstop below; jobd releases them explicitly after cleanup.
+JOB_BACKSTOP_S = 300
+JOB_WAIT_S = 60
+JOB_POLL_S = 1.0
+JOB_PREPARING_STALE_S = 1200  # a grant whose unload has run this long without finishing is abandoned (generous: drain 600 s + unloads)
+JOB_REFUSAL_TTL_S = 120       # a refused job id keeps answering "refused" for this long, so overlapping polls agree
+JOB_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 # within this long: one ghost entry can block the live line at most this much.
 # Pass-through clients (Ryan): never queue, never take or move the lease. They are served at once (evicting the
 # holder's cache as today); the holder keeps its lease and its queue place. Decided per client in ONE constant.
@@ -188,13 +197,73 @@ def session_key(headers, body, ip):
 # its last response was: working (tool calls came back = the turn continues), waiting (an ask card opened for
 # a person), done (the reply ended with no tool calls). Pass-through requests never read or write this.
 _lease = {'engine': None, 'key': None, 'client': None, 'since': 0.0, 'last_req': 0.0, 'release_at': float('inf'), 'state': None,
-          'entered': False, 'busy': 0}  # busy: holder requests in flight; entered=True: lease was granted from the queue head; no request has landed for it yet
+          'entered': False, 'busy': 0, 'job': None}  # busy: holder requests in flight; entered=True: lease was granted from the queue head; no request has landed for it yet
 _queue = []  # FIFO sessions: [{'key': str, 'client': str, 'first': float, 'expire': float?}]
 # 'expire' is set only by a non-streaming 503: the entry keeps its place only while that session could still
 # return inside QUEUE_HOLD_S; past that it is a ghost and the next lease_update drops it. A waiter whose socket
 # write fails (client hung up mid-park) removes its own entry the same tick; a lease granted to a dead head is
 # passed on by the unused rule, so no ghost can block the live line for more than ~GRANTED_UNUSED_S.
 _lease_cv = threading.Condition()
+_job_refusals = {}  # job key -> (reason, expires_at); guarded by _lease_cv
+_job_prepare_workers = {}  # job key -> launch token; one unload worker per job, guarded by _lease_cv
+
+
+def is_job_key(key):
+    """Job lease keys are reserved for the Proxmox-only /queue/job endpoints."""
+    return isinstance(key, str) and key.startswith('job:') and len(key) > 4
+
+
+def current_job():
+    """The current job metadata; call with _lease_cv held. None for an ordinary session holder."""
+    if not is_job_key(_lease.get('key')):
+        return None
+    job = _lease.get('job')
+    return dict(job) if isinstance(job, dict) else None
+
+
+def job_lease_active():
+    with _lease_cv:
+        return is_job_key(_lease.get('key'))
+
+
+def job_remaining_s(job, now=None):
+    now = time.time() if now is None else now
+    try:
+        return max(0.0, float(job.get('timeout_s', 1800)) - (now - float(job.get('since', now))))
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
+def job_busy_message(fallback_id='unknown'):
+    """'GPU busy' text from the LIVE job when there is one (its id and remaining time); the id remembered by a waiter
+    is only a fallback. Call with _lease_cv held."""
+    job = current_job()
+    if job is not None:
+        job_id, remaining = job.get('id', fallback_id), job_remaining_s(job)
+    else:
+        job_id, remaining = fallback_id, 0.0
+    minutes = max(1, int(round(remaining / 60))) if remaining > 0 else 0
+    return f'GPU busy: test job {job_id} running, ~{minutes} min left'
+
+
+def remember_job_refusal(key, reason, now=None):
+    """Keep a short record of a refused/abandoned job grant (call with _lease_cv held)."""
+    now = time.time() if now is None else now
+    for k in [k for k, (_, exp) in _job_refusals.items() if exp <= now]:
+        del _job_refusals[k]
+    _job_refusals[key] = (reason, now + JOB_REFUSAL_TTL_S)
+
+
+def job_refusal_for(key, now=None):
+    """The remembered refusal reason for this job key, or None (call with _lease_cv held)."""
+    now = time.time() if now is None else now
+    entry = _job_refusals.get(key)
+    if entry is None:
+        return None
+    if entry[1] <= now:
+        del _job_refusals[key]
+        return None
+    return entry[0]
 
 
 def one_shot(key):
@@ -215,16 +284,27 @@ def side_rider(key, client, engine):
     waited for its own conversation's lease to go idle (6-7 min on 5 Dec, then was discarded as stale). Such a
     request rides with the holder instead (see lease_wait). A different engine never rides: that would switch the
     GPU under the holder. Call under _lease_cv."""
+    if is_job_key(_lease.get('key')):
+        return False  # a pass-through request must never ride with a test job
     return (engine is not None and one_shot(key) and bool(_lease['key']) and not one_shot(_lease['key'])
             and _lease.get('client') == client and _lease.get('engine') == engine)
 
 
 def queue_add(entry):
-    """Put a waiter in line: a one-shot after the one-shots already at the front, everyone else at the back. The
-    holder is never interrupted, so its prompt cache is safe; a one-shot only skips other waiters."""
-    if one_shot(entry.get('key')):
+    """FIFO waiters, with two explicit priorities. Pass-through clients queued because of a job are served first
+    after that job; one-shot side requests retain their existing priority among ordinary sessions."""
+    if entry.get('pass_through'):
         i = 0
-        while i < len(_queue) and one_shot(_queue[i].get('key')):
+        while i < len(_queue) and _queue[i].get('pass_through'):
+            i += 1
+        _queue.insert(i, entry)
+        return
+    first_ordinary = 0
+    while first_ordinary < len(_queue) and _queue[first_ordinary].get('pass_through'):
+        first_ordinary += 1
+    if one_shot(entry.get('key')):
+        i = first_ordinary
+        while i < len(_queue) and one_shot(_queue[i].get('key')) and not _queue[i].get('pass_through'):
             i += 1
         _queue.insert(i, entry)
     else:
@@ -238,6 +318,22 @@ def lease_release(now):
     waiters the lease simply stays and costs nothing (the next request takes it either way)."""
     if not _lease['key']:
         return None
+    if is_job_key(_lease['key']):
+        job = _lease.get('job') or {}
+        try:
+            since = float(job.get('since', _lease['since']))
+            timeout_s = float(job.get('timeout_s', 1800))
+        except (TypeError, ValueError):
+            since, timeout_s = _lease['since'], 1800
+        if now - since >= timeout_s + JOB_BACKSTOP_S:
+            return 'job-backstop'
+        if not job.get('ready'):
+            if job.get('preparing'):
+                if now - float(job.get('preparing_at', since)) >= JOB_PREPARING_STALE_S:
+                    return 'job-prepare-stale'
+            elif now - since >= GRANTED_UNUSED_S:
+                return 'job-unclaimed'  # granted from the queue head but its poller never came to claim it
+        return None  # no idle, grace, fairness, unused, or LEASE_MAX_S expiry for a job
     if now - _lease['since'] >= LEASE_MAX_S:
         return 'max'
     if _lease['entered'] and now - _lease['since'] >= GRANTED_UNUSED_S and _queue:
@@ -274,14 +370,33 @@ def _lease_update(now):
         else:
             return
     old, old_client = _lease['key'], _lease['client']
+    old_job = current_job() if is_job_key(old) else None
+    if is_job_key(old) and reason in ('job-backstop', 'job-unclaimed', 'job-prepare-stale'):
+        _queue[:] = [q for q in _queue if q.get('key') != old]
+        if reason == 'job-backstop':
+            remember_job_refusal(old, 'GPU job backstop expired', now)
+    if reason == 'job-backstop':
+        log(f"queue: GPU JOB BACKSTOP after {(old_job or {}).get('timeout_s', '?')} s timeout + {JOB_BACKSTOP_S} s; "
+            f"releasing {old} loudly")
+    elif reason in ('job-unclaimed', 'job-prepare-stale'):
+        text = ('job grant was never claimed' if reason == 'job-unclaimed' else 'job grant preparation went stale')
+        remember_job_refusal(old, text, now)
+        log(f'queue: {old}: {text}; dropping it (not requeued)')
     if reason == 'fairness':
         _queue.append({'key': old, 'client': old_client, 'first': now})
     _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None, entered=False,
-                  busy=0)
+                  busy=0, job=None)
     if _queue:
         head = _queue.pop(0)
+        job = dict(head['job']) if isinstance(head.get('job'), dict) else None
+        if job is not None:
+            job['since'] = now  # the job timeout/backstop starts when the GPU lease is granted
+            job['ready'] = False
+            job.pop('preparing', None)
+            job.pop('preparing_at', None)
+            job.pop('prepare_token', None)
         _lease.update(engine=None, key=head['key'], client=head['client'], since=now, last_req=now, release_at=float('inf'),
-                      state='working', entered=True, busy=0)
+                      state='job' if job else 'working', entered=True, busy=0, job=job)
     log(f"queue: lease {(old or 'none')[:24]} ({old_client}) -> {_lease['key'][:24] if _lease['key'] else 'free'} "
         f"({reason})")
     _lease_cv.notify_all()
@@ -293,7 +408,7 @@ def lease_grant(key, client, now):
         if _lease['key']:  # raced: someone else took it a moment earlier
             return
         _lease.update(engine=None, key=key, client=client, since=now, last_req=now, release_at=float('inf'), state='working',
-                      entered=False, busy=0)  # a live request took the lease itself
+                      entered=False, busy=0, job=None)  # a live request took the lease itself
         log(f'queue: lease to {client} ({key[:24]})')
         _lease_cv.notify_all()
 
@@ -302,8 +417,8 @@ def lease_end(now, state, key):
     """What a holder's finished response was: update release_at for done/ask (only while someone waits), else keep
     working. key must still be the holder - a pass-through or a hand-over may have changed that during the stream."""
     with _lease_cv:
-        if _lease['key'] != key:
-            return  # no longer the holder (hand-over or pass-through evicted it during the stream): nothing to note
+        if _lease['key'] != key or is_job_key(key):
+            return  # no longer the holder, or a job lease (jobd releases it explicitly)
         if one_shot(key):
             # one request, one reply: no grace. With a waiter the lease moves on now; alone it simply stays.
             _lease['state'] = 'done'
@@ -330,8 +445,8 @@ def lease_finish(now, key, counted, ok, tail):
     finished turn: 7 Dec 2026 a Qwen4 load cut off by the PC's resume restart left its lease 'working' for 10 min while
     Ryan's next session waited. The session's retry simply takes the lease again or queues."""
     with _lease_cv:
-        if _lease['key'] != key:
-            return  # hand-over, pass-through or release moved the lease meanwhile
+        if _lease['key'] != key or is_job_key(key):
+            return  # hand-over, pass-through, release, or a job lease moved the lease meanwhile
         if counted:
             _lease['busy'] = max(0, _lease.get('busy', 0) - 1)
             _lease['last_req'] = now  # idle is measured from the end of the last request
@@ -349,11 +464,16 @@ def lease_snapshot():
     paused = ai_monitor.pause_snapshot()
     with _lease_cv:
         now = time.time()
+        lease_update(now, locked=True)  # status also enforces the job hard backstop
         holder = None
         if _lease['key']:
             holder = dict(session=_lease['key'], client=_lease['client'], state=_lease['state'],
                           hold_s=round(now - _lease['since'], 1), idle_s=round(now - _lease['last_req'], 1))
-        return dict(enabled=bool(QUEUE_ENABLED), holder=holder,
+        job = current_job()
+        if job is not None:
+            for internal in ('ready', 'preparing', 'preparing_at', 'prepare_token'):
+                job.pop(internal, None)  # internal grant state is not part of the public status
+        return dict(enabled=bool(QUEUE_ENABLED), holder=holder, job=job,
                     queue=[dict(position=n + 1, session=q['key'], client=q['client'], age_s=round(now - q['first'], 1))
                            for n, q in enumerate(_queue)],
                     **paused)
@@ -595,6 +715,24 @@ def release(engine):
         _inflight_cv.notify_all()
 
 
+class JobActive(RuntimeError):
+    """A GPU test job holds the lease: nothing may load an engine now. Carries the live job's id and time left."""
+    def __init__(self, job_id='unknown', remaining_s=0.0):
+        self.job_id, self.remaining_s = job_id, remaining_s
+        minutes = max(1, int(round(remaining_s / 60))) if remaining_s > 0 else 0
+        self.message = f'GPU busy: test job {job_id} running, ~{minutes} min left'
+        super().__init__(self.message)
+
+
+def _raise_if_job_active():
+    """Call with _switch_lock held. A job lease may have been granted after this request's own gate was passed."""
+    with _lease_cv:
+        key = _lease.get('key')
+        if is_job_key(key):
+            job = current_job()
+            raise JobActive((job or {}).get('id', key[4:]), job_remaining_s(job) if job else 0.0)
+
+
 def ensure(engine, hold=False, model=None):
     """Give the GPU to `engine` ('llama', 'kvllama', 'basalt' or 'inkbasalt'); serialised so concurrent requests cannot
     interleave a switch. Waits for other engines' streaming replies to finish, unloads every other engine, then loads a
@@ -602,6 +740,7 @@ def ensure(engine, hold=False, model=None):
     counted under the switch lock so no other swap can slip in between. Returns what it did, '+'-joined, or None."""
     did = []
     with _switch_lock:
+        _raise_if_job_active()  # re-checked under the switch lock: a job grant may have landed since the gate
         if not drain(engine):
             log(f'{engine} request: other engine still streaming after {DRAIN_TIMEOUT} s, switching anyway')
         with ai_monitor.gpu_switch():
@@ -642,6 +781,160 @@ def _switch(engine, model=None):
         did.append('load-' + engine)
         load_basalt(engine, model)
     return did
+
+
+class JobRefused(RuntimeError):
+    pass
+
+
+def job_refusal():
+    """Why a job may not take the GPU now, or None. Checked while the switch lock is held."""
+    if (ai_monitor.pause_state() or {}).get('paused') is True:
+        return 'Local AI is paused from the dashboard (gaming mode)'
+    if game_running():
+        return 'A game is running on the gaming PC'
+    return None
+
+
+def unload_all(check=job_refusal):
+    """Unload every Basalt and llama engine, then confirm each one is unloaded. Under _switch_lock no new reply can
+    start; every in-flight reply is drained first, and the optional check runs before AND after that wait (it can
+    take minutes), so Pause AI or a game cannot slip in between the refusal check and the unload."""
+    with _switch_lock:
+        if check is not None:
+            reason = check()
+            if reason:
+                raise JobRefused(reason)
+        if not drain(None):
+            raise RuntimeError(f'replies are still streaming after {DRAIN_TIMEOUT} s; not unloading under them')
+        if check is not None:
+            reason = check()
+            if reason:
+                raise JobRefused(reason)
+        with ai_monitor.gpu_switch():
+            did = _switch(None)
+        for engine in BASALT:
+            if basalt_loaded(engine):
+                raise RuntimeError(f'{engine} still reports loaded')
+        for name, busy_fn in (('llama', llama_busy), ('kvllama', kvllama_busy)):
+            deadline = time.time() + 120
+            while busy_fn():
+                if time.time() >= deadline:
+                    raise RuntimeError(f'{name} still reports a loaded model')
+                time.sleep(0.5)
+        return did
+
+
+def refuse_job_grant(key, reason, token=None):
+    """Drop a refused job and every waiter entry; never requeue it. A token prevents an old worker from dropping
+    a newer lease that happens to reuse the same job id."""
+    with _lease_cv:
+        if token is not None:
+            job = current_job() if _lease.get('key') == key else None
+            if job is None or job.get('prepare_token') != token:
+                return
+        now = time.time()
+        _queue[:] = [q for q in _queue if q.get('key') != key]
+        remember_job_refusal(key, reason, now)
+        if _lease.get('key') == key:
+            _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'),
+                          state=None, entered=False, busy=0, job=None)
+        lease_update(now, locked=True)  # hand over to the other waiters
+        _lease_cv.notify_all()
+    log(f'queue: job grant refused for {key}: {reason}')
+
+
+def _prepare_job_worker(key, token):
+    """Run the blocking unload outside the long-poll HTTP request."""
+    try:
+        with _lease_cv:
+            if _job_prepare_workers.get(key) != token:
+                return
+        prepare_job(key, token=token)
+    except Exception as exc:
+        with _lease_cv:
+            if _job_prepare_workers.get(key) != token:
+                return
+        refuse_job_grant(key, f'preparation worker failed: {exc}', token=token)
+    finally:
+        with _lease_cv:
+            if _job_prepare_workers.get(key) == token:
+                del _job_prepare_workers[key]
+            _lease_cv.notify_all()
+
+
+def prepare_job(key, wait_s=None, token=None):
+    """Unload and verify every engine, then publish readiness. Single-flight and token-scoped: overlapping polls
+    wait for one grant; an old worker cannot complete a newer lease with the same job id."""
+    deadline = time.time() + (JOB_WAIT_S if wait_s is None else wait_s)
+    claimed_token = token
+    with _lease_cv:
+        while True:
+            now = time.time()
+            lease_update(now, locked=True)  # also expires an unclaimed or stale grant
+            reason = job_refusal_for(key, now)
+            if reason is not None:
+                return {'state': 'refused', 'reason': reason}
+            job = current_job() if _lease.get('key') == key else None
+            if job is None:
+                entry = next((q for q in _queue if q.get('key') == key), None)
+                return {'state': 'queued', 'position': 1 + _queue.index(entry) if entry is not None else 1}
+            if job.get('ready'):
+                if token is not None and job.get('prepare_token') != token:
+                    return {'state': 'queued', 'position': 0}
+                return {'state': 'granted', 'position': 0}
+            if not job.get('preparing'):
+                if token is not None and job.get('prepare_token') not in (None, token):
+                    return {'state': 'queued', 'position': 0}
+                claimed_token = token or job.get('prepare_token') or uuid.uuid4().hex
+                _lease['job']['prepare_token'] = claimed_token
+                _lease['job']['preparing'] = True
+                _lease['job']['preparing_at'] = now
+                break
+            claimed_token = job.get('prepare_token')
+            if claimed_token is None:
+                claimed_token = uuid.uuid4().hex
+                _lease['job']['prepare_token'] = claimed_token
+            if token is not None and claimed_token != token:
+                return {'state': 'queued', 'position': 0}
+            if now >= deadline:
+                return {'state': 'queued', 'position': 0}
+            _lease_cv.wait(min(JOB_POLL_S, max(0.001, deadline - now)))
+
+    def still_ours():
+        # Lock order is switch -> lease, the same as ensure().
+        with _lease_cv:
+            job = current_job() if _lease.get('key') == key else None
+            if job is None:
+                return 'the job lease is no longer held'
+            if claimed_token is not None and job.get('prepare_token') != claimed_token:
+                return 'the job grant changed while its engines were unloading'
+            return None
+
+    try:
+        unload_all(check=lambda: job_refusal() or still_ours())
+    except JobRefused as exc:
+        reason = str(exc)
+    except Exception as exc:
+        reason = f'could not unload every engine: {exc}'
+    else:
+        with _lease_cv:
+            job = current_job() if _lease.get('key') == key else None
+            if job is not None and (claimed_token is None or job.get('prepare_token') == claimed_token):
+                ready_at = time.time()
+                _lease['since'] = ready_at
+                _lease['last_req'] = ready_at
+                _lease['job']['since'] = ready_at  # the job timeout starts when it can actually run
+                _lease['job']['preparing'] = False
+                _lease['job'].pop('preparing_at', None)
+                if not _lease['job'].get('ready'):
+                    _lease['job']['ready'] = True
+                    _lease_cv.notify_all()
+                    log(f'queue: GPU job {key} granted; every engine unloaded')
+                return {'state': 'granted', 'position': 0}
+            reason = 'the job lease was released or changed while its engines were unloading'
+    refuse_job_grant(key, reason, token=claimed_token)
+    return {'state': 'refused', 'reason': reason}
 
 
 def load_basalt(engine, model, sleep=time.sleep):
@@ -1131,6 +1424,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Every way out of a request that ran under the lease (reply, error, refusal, early return) reports to
         lease_finish, so a failed request can never keep its lease 'working' (see lease_finish)."""
         self._lease_counted, self._lease_run = False, None  # _lease_run: [key, ok, tail] once the lease is granted
+        self._queue_error = None
         try:
             return self._forward()
         finally:
@@ -1155,6 +1449,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         qpath = self.path.split('?', 1)[0].rstrip('/')
         if self.command == 'GET' and qpath == '/queue/status':
             return self.reply_json(lease_snapshot())
+        if self.command == 'POST' and qpath == '/queue/job':
+            return self.queue_job(body)
+        if self.command == 'POST' and qpath == '/queue/job/release':
+            return self.queue_job_release(body)
         if self.command == 'POST' and qpath == '/queue/release':
             return self.queue_release(body)
         extra = {}
@@ -1222,22 +1520,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # covers side requests too: compaction summaries and retries carry the same session key).
         lease_key = None
         waited = None
-        if generate and QUEUE_ENABLED and not is_pass_through(self.client_address[0]):
-            lease_key = session_key(self.headers, body, client_ip(self.client_address[0]))
+        job_busy = job_lease_active() if QUEUE_ENABLED else False
+        pass_client = is_pass_through(self.client_address[0])
+        # Ordinary generation keeps the old queue rule. While a job holds the lease, every GPU work request
+        # (including a Basalt /load) waits; pass-through clients get their own bounded wait instead of bypassing it.
+        if (generate or load) and QUEUE_ENABLED and ((generate and not pass_client) or job_busy):
+            if pass_client and job_busy:
+                lease_key = 'fb:job-pass-' + uuid.uuid4().hex
+            else:
+                lease_key = session_key(self.headers, body, client_ip(self.client_address[0]))
+            if is_job_key(lease_key):
+                return self.fail(403, 'job:<id> lease keys are reserved for GPU jobs')
             try:
                 streaming = bool(json.loads(body or b'{}').get('stream'))
             except Exception:
                 streaming = False
-            granted, waited = self.lease_wait(lease_key, streaming, engine)
+            # Do not commit an SSE response before a pass-through grant: its bounded wait can still end in 503.
+            wait_streaming = streaming and not (pass_client and job_busy)
+            granted, waited = self.lease_wait(lease_key, wait_streaming, engine,
+                                               pass_through=pass_client and job_busy)
             if not granted:
                 if waited is None:  # ghost: the waiter left the line itself (hung up); nothing reached the GPU
                     log(f'queue: {lease_key[:24]} ({client_ip(self.client_address[0])}) queued request abandoned')
                     return
-                remember(dict(ts=time.time(), engine=engine, model=ai_history.model_of(body) if generate and body else None,
-                            ok=0, status=503, swap='queued', queued_s=waited, wall_s=waited,
-                            client=client_ip(self.client_address[0])))
-                return self.fail(503, f'The GPU is held by another session; this non-streaming request waited its '
-                                      f'{QUEUE_HOLD_S} s queue hold and may try again', max(10, int(QUEUE_HOLD_S)))
+                if generate:
+                    remember(dict(ts=time.time(), engine=engine, model=ai_history.model_of(body) if body else None,
+                                ok=0, status=503, swap='queued', queued_s=waited, wall_s=waited,
+                                client=client_ip(self.client_address[0])))
+                message = self._queue_error or (
+                    f'The GPU is held by another session; this non-streaming request waited its '
+                    f'{QUEUE_HOLD_S} s queue hold and may try again')
+                return self.fail(503, message, max(10, int(QUEUE_HOLD_S)))
         if lease_key:
             self._lease_run = [lease_key, False, b'']
         if waited is not None:
@@ -1272,6 +1585,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if generate:
                     remember(dict(row, status=503, swap='paused', wall_s=time.time() - t0))
                 return self.fail(503, 'Local AI is paused from the dashboard (gaming mode). Resume it on Local AI.')
+            except JobActive as exc:
+                # a GPU test job took the lease after this request's gate: never load an engine under it
+                if generate:
+                    remember(dict(row, status=503, swap='job', wall_s=time.time() - t0))
+                return self.fail(503, exc.message, 30)
             except GamePaused:
                 if generate:
                     remember(dict(row, status=503, swap='game', wall_s=time.time() - t0))
@@ -1356,6 +1674,117 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     do_GET = do_POST = do_PUT = do_DELETE = do_OPTIONS = forward
 
+    def queue_job(self, body):
+        """POST /queue/job: enqueue one GPU job and long-poll for its grant. Only Proxmox may use this endpoint."""
+        if self.headers.get('X-Dashboard-Action', '') != '1':
+            return self.fail(401, 'X-Dashboard-Action: 1 required')
+        if client_ip(self.client_address[0]) != '192.168.0.3':
+            return self.fail(403, 'GPU job leases may only be submitted by Proxmox')
+        if not QUEUE_ENABLED:
+            return self.reply_json({'state': 'refused', 'reason': 'queue disabled'})
+        try:
+            data = json.loads(body) if body else {}
+        except (ValueError, AttributeError):
+            return self.fail(400, 'body must be a JSON object')
+        if not isinstance(data, dict):
+            return self.fail(400, 'body must be a JSON object')
+        job_id = data.get('id')
+        session_key_value = data.get('session_key')
+        timeout_s = data.get('timeout_s', 1800)
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+            return self.fail(400, 'id must be 1..128 letters, digits, dot, underscore or dash')
+        if not isinstance(session_key_value, str) or not session_key_value or len(session_key_value) > 200:
+            return self.fail(400, 'session_key must be a non-empty string of at most 200 characters')
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not 1 <= timeout_s <= 10800:
+            return self.fail(400, 'timeout_s must be between 1 and 10800 seconds')
+        key = 'job:' + job_id
+        deadline = time.time() + JOB_WAIT_S
+        while True:
+            with _lease_cv:
+                now = time.time()
+                lease_update(now, locked=True)
+                refused = job_refusal_for(key, now)
+                if refused is not None:  # an earlier or overlapping poll already got this refusal: same answer
+                    payload = {'state': 'refused', 'reason': refused}
+                    break
+                if _lease.get('key') != key:
+                    entry = next((q for q in _queue if q.get('key') == key), None)
+                    if entry is None:
+                        entry = {'key': key, 'client': '192.168.0.3', 'first': now,
+                                 'job': {'id': job_id, 'session_key': session_key_value, 'since': now,
+                                         'timeout_s': int(timeout_s), 'ready': False}}
+                        queue_add(entry)
+                        lease_update(now, locked=True)
+                if _lease.get('key') == key:
+                    job = current_job()
+                    if job is None:
+                        payload = {'state': 'refused', 'reason': 'invalid job lease state'}
+                        break
+                    if job.get('ready'):
+                        payload = {'state': 'granted', 'position': 0}
+                        break
+                    if key not in _job_prepare_workers:
+                        token = uuid.uuid4().hex
+                        _job_prepare_workers[key] = token
+                        _lease['job']['prepare_token'] = token
+                        threading.Thread(target=_prepare_job_worker, args=(key, token), daemon=True).start()
+                    # The unload can take longer than JOB_WAIT_S. Keep the HTTP poll bounded; the worker continues
+                    # and a later poll sees ready/refused without starting another unload.
+                    if now >= deadline:
+                        payload = {'state': 'queued', 'position': 0}
+                        break
+                    _lease_cv.wait(min(JOB_POLL_S, max(0, deadline - now)))
+                    continue
+                position = 1 + next((i for i, q in enumerate(_queue) if q.get('key') == key), 0)
+                if now >= deadline:
+                    payload = {'state': 'queued', 'position': position}
+                    break
+                _lease_cv.wait(min(JOB_POLL_S, max(0, deadline - now)))
+        return self.reply_json(payload)
+
+    def queue_job_release(self, body):
+        """POST /queue/job/release: release only the named job lease, then hand over as usual."""
+        if self.headers.get('X-Dashboard-Action', '') != '1':
+            return self.fail(401, 'X-Dashboard-Action: 1 required')
+        if client_ip(self.client_address[0]) != '192.168.0.3':
+            return self.fail(403, 'GPU job leases may only be released by Proxmox')
+        try:
+            data = json.loads(body) if body else {}
+        except (ValueError, AttributeError):
+            return self.fail(400, 'body must be a JSON object')
+        job_id = data.get('id') if isinstance(data, dict) else None
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+            return self.fail(400, 'id must be a valid job id')
+        if not QUEUE_ENABLED:
+            return self.reply_json({'released': False, 'reason': 'queue disabled'})
+        key = 'job:' + job_id
+        with _lease_cv:
+            now = time.time()
+            lease_update(now, locked=True)
+            job = current_job() if _lease.get('key') == key else None
+            if _lease.get('key') == key and job is not None:
+                old = _lease['key']
+                if job.get('preparing'):
+                    remember_job_refusal(key, 'job released while preparation was running', now)
+                _queue[:] = [q for q in _queue if q.get('key') != key]
+                _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'),
+                              state=None, entered=False, busy=0, job=None)
+                lease_update(now, locked=True)
+                payload = {'released': True, 'was': old, 'now_holder': _lease.get('key')}
+                new = _lease.get('key')
+                log(f'queue: GPU job lease released: {old} -> {new or "free"}')
+                _lease_cv.notify_all()
+            elif any(q.get('key') == key for q in _queue):
+                _queue[:] = [q for q in _queue if q.get('key') != key]
+                remember_job_refusal(key, 'job cancelled while queued', now)
+                lease_update(now, locked=True)
+                payload = {'released': True, 'was': key, 'now_holder': _lease.get('key'), 'queued': True}
+                log(f'queue: GPU job removed while queued: {key}')
+                _lease_cv.notify_all()
+            else:
+                payload = {'released': False, 'reason': 'not the job holder'}
+        return self.reply_json(payload)
+
     def queue_release(self, body):
         """POST /queue/release: drop the current lease. Needs X-Dashboard-Action: 1 plus the host/origin rules
         refuse() already enforces (same guard as the dashboard's other actions). With {"session": key} it releases
@@ -1373,6 +1802,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with _lease_cv:
             if not _lease['key']:
                 return self.reply_json(dict(released=False, reason='no holder'))
+            if is_job_key(_lease['key']):
+                return self.fail(409, 'GPU job leases must be released through /queue/job/release')
             if want is not None and want != _lease['key']:
                 return self.reply_json(dict(released=False, reason='not the holder'))
             if want is None and _lease['state'] == 'working':
@@ -1387,7 +1818,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         log(f'queue: lease released by action: {old[:24]} -> {new[:24] if new else "free"}')
         return self.reply_json(dict(released=True, was=old, now_holder=new))
 
-    def lease_wait(self, key, streaming, engine=None):
+    def lease_wait(self, key, streaming, engine=None, pass_through=False):
         """Park until this session may run: (True, waited_s), or (False, waited_s) for a non-streaming caller past
         QUEUE_HOLD_S (its entry keeps its place only until that session could plausibly return: expire=now+QUEUE_HOLD_S,
         past that the next tick drops it as a ghost), or (False, None) when the client hung up (its entry is removed
@@ -1412,6 +1843,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _lease['busy'] = _lease.get('busy', 0) + 1
                     self._lease_counted = True
                     return True, max(0.0, time.time() - t0)
+                if pass_through:
+                    waiting = next((q for q in _queue if q.get('key') == key), None)
+                    if waiting is not None and time.time() >= waiting.get('pass_deadline', float('inf')):
+                        _queue.remove(waiting)
+                        self._queue_error = job_busy_message(waiting.get('job_id', 'unknown'))
+                        _lease_cv.notify_all()
+                        return False, time.time() - t0
                 if not _lease['key']:
                     lease_grant(key, client_ip(self.client_address[0]), time.time())
                     _lease['engine'] = engine
@@ -1432,6 +1870,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 entry = next((q for q in _queue if q['key'] == key), None)
                 if entry is None:
                     entry = {'key': key, 'client': client_ip(self.client_address[0]), 'first': time.time()}
+                    if pass_through:
+                        job = current_job()
+                        remaining = job_remaining_s(job) if job is not None else 0.0
+                        job_id = job.get('id', 'unknown') if job is not None else 'unknown'
+                        entry.update(pass_through=True, job_id=job_id,
+                                     pass_deadline=time.time() + remaining + 60)
                     queue_add(entry)
                     # Joining can itself free the lease (the holder's turn already ended, or it sits idle): the
                     # check above ran before this entry existed. Without this a newcomer slept one full keepalive
@@ -1440,7 +1884,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if _lease['key'] == key:
                         continue  # granted on joining: the holder branch takes it on the next pass
                 entry.pop('expire', None)  # a retry inside QUEUE_HOLD_S: the place is kept, the ghost clock stops
-                if not streaming and time.time() - t0 >= QUEUE_HOLD_S:
+                if not streaming and not pass_through and time.time() - t0 >= QUEUE_HOLD_S:
                     entry['expire'] = time.time() + QUEUE_HOLD_S
                     return False, time.time() - t0  # the caller records the wait; the place is kept for QUEUE_HOLD_S
                 pos = 1 + next((i for i, q in enumerate(_queue) if q['key'] == key), 0)
@@ -1500,7 +1944,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if side_rider(key, client_ip(self.client_address[0]), engine):
                     _lease_cv.wait(RIDER_POLL_S)  # watching for a gap between the holder's requests
                 else:
-                    _lease_cv.wait(QUEUE_KEEPALIVE_S)
+                    _lease_cv.wait(min(QUEUE_KEEPALIVE_S, JOB_POLL_S) if pass_through else QUEUE_KEEPALIVE_S)
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True

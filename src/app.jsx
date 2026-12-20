@@ -409,7 +409,7 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
  // Gaming-mode pause + GPU-lease release (SPEC 2026-11-19 Parts 2 & 1): both act through the dashboard's action
  // guard and always open a confirm dialog first. The pause state rides the /api/ai/queue poll (manual_paused /
  // manual_pause_since / game_paused from the broker's lease snapshot), so it needs no extra route.
- const paused=queue?.manual_paused===true,pauseSince=queue?.manual_pause_since,gamePaused=queue?.game_paused===true;
+ const paused=queue?.manual_paused===true,pauseSince=queue?.manual_pause_since,gamePaused=queue?.game_paused===true,job=queue?.job;
  const [pausing,setPausing]=useState(false),[releasing,setReleasing]=useState(false),[unloading,setUnloading]=useState(false);
  const qErr=d=>typeof d?.error==='string'?d.error:d?.error?.message||null;
  const qWho=x=>{const people=[queue?.holder,...(queue?.queue||[])].filter(Boolean);const n=queueClients[x?.client]||x?.client||'a session';return people.filter(y=>y.client===x?.client).length>1&&x?.session?`${n} · …${String(x.session).slice(-4)}`:n};
@@ -471,10 +471,10 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
     {/* One compact GPU bar (design review 2026-11-27): who holds the card, who waits, what you can do about it. */}
     {queue&&<div className={'ai-queue-bar m3-state'+(queue.holder?' has-holder':'')} role="status">
      <Icon name="bolt" size={18}/>
-     <span className="ai-queue-bar__who">{queue.holder?who(queue.holder):'The GPU is free'}</span>
-     <span className="ai-queue-bar__state">{queue.holder?(queue.holder.state==='working'?'working':queue.holder.state==='waiting'?'waiting on you':`idle ${dur(queue.holder.idle_s)}`):queue.enabled?(queue.queue?.length?`${queue.queue.length} waiting`:'No one waiting'):'Queue off: requests run as they arrive'}</span>
+     <span className="ai-queue-bar__who">{job?`GPU job ${job.id} · ${dur(queue.holder?.hold_s)} of ${dur(job.timeout_s)}`:queue.holder?who(queue.holder):'The GPU is free'}</span>
+     <span className="ai-queue-bar__state">{job?'job running':queue.holder?(queue.holder.state==='working'?'working':queue.holder.state==='waiting'?'waiting on you':`idle ${dur(queue.holder.idle_s)}`):queue.enabled?(queue.queue?.length?`${queue.queue.length} waiting`:'No one waiting'):'Queue off: requests run as they arrive'}</span>
      {queue.enabled&&queue.queue?.length>0&&<span className="ai-queue-bar__wait">{queue.queue.length} waiting</span>}
-     {queue.holder&&<button className="m3-btn m3-btn--text m3-state text-button" disabled={releasing} onClick={()=>askRelease(queue.holder)}>{queue.holder.state==='working'?'Force release':'Release lease'}</button>}
+     {queue.holder&&!job&&<button className="m3-btn m3-btn--text m3-state text-button" disabled={releasing} onClick={()=>askRelease(queue.holder)}>{queue.holder.state==='working'?'Force release':'Release lease'}</button>}
      {queue.holder&&queue.enabled&&queue.queue?.length>0&&turnLeft(queue.holder)!==null&&<span className="ai-queue-bar__wait">next turn in about {dur(turnLeft(queue.holder))}</span>}
     </div>}
     <div className="ai-task__actions">{power}<button className={'m3-btn m3-btn--tonal m3-state secondary-button ai-pause-toggle'+(paused?' is-paused':'')} onClick={togglePause} disabled={pausing||unloading||!queue||(!pcOnline&&!paused)} title={paused?'Resume Local AI':!pcOnline?'The gaming PC is asleep or off':'Free the GPU for gaming'}>{paused?'Resume AI':'Pause AI · Free VRAM'}</button><button className="m3-btn m3-btn--tonal m3-state secondary-button ai-unload-all" onClick={confirmUnload} disabled={unloading||pausing||!pcOnline} title={!pcOnline?'The gaming PC is asleep or off':'Free VRAM and system RAM without pausing AI'}>{unloading?'Unloading…':'Unload all'}</button><span className="ai-task__links"><a className="m3-btn m3-btn--text m3-state text-button ai-launch" href={serviceUrl('openwebui')||'https://ai.lan'} target="_blank" rel="noreferrer">Open WebUI <Icon name="external" size={16}/></a></span></div>
