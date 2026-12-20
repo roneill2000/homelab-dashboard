@@ -37,6 +37,7 @@ def initialize():
         db.execute('CREATE TABLE IF NOT EXISTS capacity_samples (id TEXT, ts INTEGER, free_bytes REAL, size_bytes REAL, PRIMARY KEY(id, ts))')
         db.execute('CREATE TABLE IF NOT EXISTS samples (id TEXT, ts INTEGER, read_bps REAL, write_bps REAL, used_pct REAL, latency_ms REAL, PRIMARY KEY(id, ts))')
         db.execute(TEMP_TABLE)
+        db.execute(TEMP_INDEX)
 
     activity_monitor.initialize(connect)
     gpu_monitor.initialize(connect)
@@ -252,12 +253,15 @@ def exhaustion_estimate(rows,now):
 
 
 
-# ---------- unified 24-hour temperature history (SPEC-c200-temps-20261203) ----------
+# ---------- unified temperature history (SPEC-c200-temps-20261203; kept 90 days since 20 Dec 2026, chart shows 24 h) ----------
 # One normalized series per sensor, for every machine the homelab can read a temperature from: the Proxmox
 # and Unraid CPUs and the Unraid drives, the Orange Pi, and the CTERA C200 (two drives, board, SoC). Each
 # sample is taken from answers the dashboard already produces - Homepage /api/telemetry and the Proxmox
 # fleet probe's cached /api/fleet - so this costs no extra SSH and never wakes a spun-down disk.
 TEMP_TABLE = 'CREATE TABLE IF NOT EXISTS temp_samples (device TEXT NOT NULL, ts INTEGER NOT NULL, temp_c REAL NOT NULL, PRIMARY KEY (device, ts))'
+TEMP_INDEX = 'CREATE INDEX IF NOT EXISTS temp_samples_ts ON temp_samples (ts)'   # pruning and window reads filter on ts
+TEMP_KEEP_S = 90 * 86400   # 20 Dec 2026 (Ryan): keep 90 days, not 24 h, for before/after comparisons (~1.2M rows, ~50 MB); the chart still shows 24 h
+TEMP_PRUNE_EVERY_S = 3600   # prune at most hourly: one indexed DELETE an hour instead of one a minute
 TEMP_SAMPLE_SECONDS = 55     # about one new HTTP round per minute, not every 10 s tick
 TEMP_FRESH_S = 300           # a source older than this contributes nothing
 TEMP_LATEST_FRESH_S = 180    # three missed samples: the latest reading is shown as unknown
@@ -267,6 +271,7 @@ TEMP_HOSTS = ('proxmox_cpu', 'unraid_cpu', 'orangepi', 'c200_soc', 'c200_board')
 TEMP_DRIVES = ('c200_sda', 'c200_sdb', 'unraid_sdb', 'unraid_sdc', 'unraid_sdd')
 TEMP_DEVICES = TEMP_HOSTS + TEMP_DRIVES
 _temps_at = 0
+_temps_pruned_at = 0
 
 
 def _fresh(stamp, now, fresh_s=TEMP_FRESH_S):
@@ -332,11 +337,14 @@ def collect_temps(connect, now, telemetry, fleet):
 
 
 def record_temps(connect, readings, now):
-    """One row per sensor that answered, pruned with the other sample tables at 24 h."""
+    """One row per sensor that answered; rows older than TEMP_KEEP_S are pruned at most once per TEMP_PRUNE_EVERY_S."""
+    global _temps_pruned_at
     rows = [(device, now, readings[device]) for device in TEMP_DEVICES if device in readings]
     with connect() as db:
         db.executemany('INSERT OR REPLACE INTO temp_samples VALUES (?,?,?)', rows)
-        db.execute('DELETE FROM temp_samples WHERE ts < ?', (now - 86400,))
+        if now - _temps_pruned_at >= TEMP_PRUNE_EVERY_S or now < _temps_pruned_at:
+            db.execute('DELETE FROM temp_samples WHERE ts < ?', (now - TEMP_KEEP_S,))
+            _temps_pruned_at = now
     return rows
 
 
@@ -362,6 +370,7 @@ def temps_snapshot(connect, window, bucket, now=None):
     now = int(time.time()) if now is None else now
     with connect() as db:
         db.execute(TEMP_TABLE)
+        db.execute(TEMP_INDEX)
         rows = db.execute('SELECT device, ts, temp_c FROM temp_samples WHERE ts >= ? ORDER BY ts', (now - window,)).fetchall()
         first = db.execute('SELECT MIN(ts) FROM temp_samples').fetchone()[0]
         newest = db.execute('SELECT s.device, s.ts, s.temp_c FROM temp_samples s JOIN '

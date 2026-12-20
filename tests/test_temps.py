@@ -86,13 +86,24 @@ class TempHistoryTests(unittest.TestCase):
         self.connect = lambda: self.db
         self.addCleanup(self.db.close)
 
-    def test_record_watches_only_the_listed_devices_and_prunes_after_24_hours(self):
-        sm.record_temps(self.connect, {'proxmox_cpu': 39.0, 'c200_sda': 50.0, 'unraid_sda': 30.0}, T - 90_000)
-        rows = lambda: [tuple(r) for r in self.db.execute('SELECT device, ts, temp_c FROM temp_samples ORDER BY device')]
+    def test_record_watches_only_the_listed_devices_and_prunes_after_90_days(self):
+        sm._temps_pruned_at = 0
+        old = T - sm.TEMP_KEEP_S - 600
+        sm.record_temps(self.connect, {'proxmox_cpu': 39.0, 'c200_sda': 50.0, 'unraid_sda': 30.0}, old)
+        rows = lambda: [tuple(r) for r in self.db.execute('SELECT device, ts, temp_c FROM temp_samples ORDER BY device, ts')]
         # 'unraid_sda' is not a watched device: parity temperature comes from SMART, never invented here.
-        self.assertEqual(rows(), [('c200_sda', T - 90_000, 50.0), ('proxmox_cpu', T - 90_000, 39.0)])
-        sm.record_temps(self.connect, {'proxmox_cpu': 40.0}, T)   # a 24 h later tick prunes the old rows
-        self.assertEqual(rows(), [('proxmox_cpu', T, 40.0)])
+        self.assertEqual(rows(), [('c200_sda', old, 50.0), ('proxmox_cpu', old, 39.0)])
+        sm.record_temps(self.connect, {'proxmox_cpu': 41.0}, T - 86400 * 2)   # 2 days old: well inside 90 days
+        sm.record_temps(self.connect, {'proxmox_cpu': 40.0}, T)   # past 90 days for the first rows: pruned
+        self.assertEqual(rows(), [('proxmox_cpu', T - 86400 * 2, 41.0), ('proxmox_cpu', T, 40.0)])
+
+    def test_pruning_runs_at_most_hourly(self):
+        sm._temps_pruned_at = 0
+        sm.record_temps(self.connect, {'proxmox_cpu': 39.0}, T - sm.TEMP_KEEP_S - 10)
+        sm.record_temps(self.connect, {'proxmox_cpu': 40.0}, T - sm.TEMP_KEEP_S + 3000)  # prunes nothing yet
+        sm.record_temps(self.connect, {'proxmox_cpu': 41.0}, T)  # > 1 h after the last prune: old row goes
+        count = self.db.execute('SELECT count(*) FROM temp_samples').fetchone()[0]
+        self.assertEqual(count, 2)
 
     def test_history_merges_devices_into_one_point_per_bucket_with_explicit_gaps(self):
         rows = [('proxmox_cpu', T - 600, 40.0), ('proxmox_cpu', T - 590, 42.0), ('c200_sda', T - 600, 50.0),
