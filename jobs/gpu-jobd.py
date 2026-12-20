@@ -433,7 +433,7 @@ $result = [pscustomobject]@{{ vram_mib = $vram; game = [bool]$game; manifest = [
                   ' 2>&1 & echo %ERRORLEVEL% > ' + cmd_quote(rc_file) + '"'
         script = f"""
 $ErrorActionPreference = 'Stop'
-New-Item -ItemType Directory -Force -LiteralPath {ps_quote(job['result_dir'])} | Out-Null
+New-Item -ItemType Directory -Force -Path {ps_quote(job['result_dir'])} | Out-Null
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = {ps_quote(wrapped)}; CurrentDirectory = {ps_quote(job['cwd'])} }}
 'GPU_START=' + (ConvertTo-Json -InputObject @{{ pid = $r.ProcessId; rc = $r.ReturnValue }} -Compress)
 """

@@ -133,6 +133,8 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(job['_lease'])
         self.assertTrue(any('GPU_JOB_DIR=' in script for script in self.pc.scripts))
         self.assertTrue(any('Win32_Process' in script for script in self.pc.scripts))
+        self.assertTrue(any('New-Item -ItemType Directory -Force -Path' in script for script in self.pc.scripts))
+        self.assertFalse(any('New-Item -ItemType Directory -Force -LiteralPath' in script for script in self.pc.scripts))
         self.assertEqual([call[0] for call in self.broker.calls].count('/queue/job/release'), 1)
 
     def test_queued_cancel_releases_without_starting_pc_process(self):
