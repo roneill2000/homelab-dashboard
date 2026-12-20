@@ -463,7 +463,7 @@ $game = Test-Path -LiteralPath 'C:\llm\service\paused-for-game.txt'
 $logTail = @()
 $logSize = 0
 if (Test-Path -LiteralPath {ps_quote(job['log_file'])}) {{
-  $logTail = @(Get-Content -LiteralPath {ps_quote(job['log_file'])} -Tail 60)
+  $logTail = @(Get-Content -LiteralPath {ps_quote(job['log_file'])} -Tail 60 | ForEach-Object {{ [string]$_ }})
   $logSize = (Get-Item -LiteralPath {ps_quote(job['log_file'])}).Length
 }}
 $rc = $null

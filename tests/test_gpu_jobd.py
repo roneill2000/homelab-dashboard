@@ -165,6 +165,18 @@ exit 0
 """
         self.assertEqual(self.pc.scripts[-1], expected)
 
+    def test_poll_script_casts_log_lines_to_strings(self):
+        job = self.submit()
+        job['pid'] = 123
+        job['log_file'] = job['result_dir'] + r'\job.log'
+        job['rc_file'] = job['result_dir'] + r'\job.rc'
+        script = self.manager.poll_script(job)
+        expected = (
+            "$logTail = @(Get-Content -LiteralPath '" + job['log_file']
+            + "' -Tail 60 | ForEach-Object { [string]$_ })"
+        )
+        self.assertIn(expected, script)
+
     def test_successful_job_runs_and_cleans_up(self):
         job = self.submit()
         self.manager.process_job(job)
