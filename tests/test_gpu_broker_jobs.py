@@ -283,7 +283,7 @@ class JobLeaseTests(unittest.TestCase):
         with patch.object(g, 'drain', side_effect=lambda *a, **k: (events.append('drain'), drain_result)[1]), \
                 patch.object(g, '_switch', side_effect=lambda e, *a: (events.append('switch'), [])[1]) as switch, \
                 patch.object(g, 'basalt_loaded', return_value=False), \
-                patch.object(g, 'llama_busy', return_value=False), patch.object(g, 'kvllama_busy', return_value=False), gs:
+                patch.object(g, 'llama_busy', return_value=False), gs:
             try:
                 g.unload_all(check=check)
             finally:
@@ -302,7 +302,7 @@ class JobLeaseTests(unittest.TestCase):
     def test_unload_all_drains_every_engine(self):
         with patch.object(g, 'drain', return_value=True) as drain, patch.object(g, '_switch', return_value=[]), \
                 patch.object(g, 'basalt_loaded', return_value=False), patch.object(g, 'llama_busy', return_value=False), \
-                patch.object(g, 'kvllama_busy', return_value=False), patch.object(g.ai_monitor, 'gpu_switch'):
+                patch.object(g.ai_monitor, 'gpu_switch'):
             g.unload_all(check=None)
         drain.assert_called_once_with(None)
         self.assertEqual(g.drain.__defaults__[0], g.DRAIN_TIMEOUT)

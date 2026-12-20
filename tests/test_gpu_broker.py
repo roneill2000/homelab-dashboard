@@ -177,59 +177,21 @@ class BrokerTests(unittest.TestCase):
         finally:
             basalt.shutdown(); basalt.server_close()
 
-    def test_kvllama_listener_has_parity_with_llama_listener(self):
-        kv = serve(g.Server(('127.0.0.1', 0), 'kvllama', ('127.0.0.1', self.pc.server_address[1])))
-        try:
-            c = http.client.HTTPConnection('127.0.0.1', kv.server_address[1], timeout=10)
-            with patch.object(g, 'ensure') as ensure:
-                c.request('GET', '/v1/models', headers={'Authorization': 'Bearer client-key'})
-                r = c.getresponse()
-                self.assertEqual((r.status, r.read()), (200, b'{"data":[]}'))
-                ensure.assert_not_called()
-            self.assertEqual(FakePC.seen[0], ('GET', '/v1/models', 'Bearer client-key', None))
-            FakePC.seen = []
-            c = http.client.HTTPConnection('127.0.0.1', kv.server_address[1], timeout=10)
-            c.request('POST', '/v1/chat/completions',
-                      body=b'{"model":"qwen3.8-27b-long"}',
-                      headers={'Content-Type': 'application/json', 'Origin': 'http://evil.example'})
-            self.assertEqual(c.getresponse().status, 403)
-            self.assertEqual(FakePC.seen, [])
-            with patch.object(g, 'ensure') as ensure:
-                c = http.client.HTTPConnection('127.0.0.1', kv.server_address[1], timeout=10)
-                c.request('POST', '/v1/chat/completions',
-                          body=json.dumps({'model': 'qwen3.8-27b-long', 'reasoning_effort': 'off', 'stream': True}).encode(),
-                          headers={'Content-Type': 'application/json', 'Authorization': 'Bearer client-key'})
-                r = c.getresponse()
-                self.assertEqual(r.status, 200)
-                FakePC.release.set()
-                self.assertEqual(r.read(), b'data: one\n\ndata: two\n\n')
-            ensure.assert_called_once_with('kvllama', hold=True, model='qwen3.8-27b')
-            self.assertEqual(FakePC.seen[0][2], 'Bearer client-key')
-            sent = json.loads(FakePC.seen[0][3])
-            self.assertEqual(sent['model'], 'qwen3.8-27b')
-            self.assertEqual(sent['reasoning_effort'], 'medium')
-            self.assertEqual(sent['chat_template_kwargs'], {'reasoning_effort': 'medium'})
-        finally:
-            kv.shutdown(); kv.server_close()
-
-
 class EnsureTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
         p = patch.object(g.ai_monitor, 'GPU_LOCK', __import__('pathlib').Path(d.name) / 'gpu.lock'); p.start(); self.addCleanup(p.stop)
 
-    def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, kvllama_busy=False, model=None):
+    def run_ensure(self, engine, loaded, llama_busy, wait=True, game=False, model=None):
         """loaded: which Basalt engines are loaded, e.g. {'basalt': True}; returns the calls made, in order."""
         calls = []
         state = {'basalt': False, 'q4basalt': False, 'nemobasalt': False, 'glimmerexl3': False, **loaded}
         with patch.object(g, 'basalt_loaded', side_effect=lambda e='basalt': state[e]), \
              patch.object(g, 'llama_busy', return_value=llama_busy), \
-             patch.object(g, 'kvllama_busy', return_value=kvllama_busy), \
              patch.object(g, 'game_running', return_value=game), \
              patch.object(g.ai_monitor, 'basalt_post', side_effect=lambda p, port=8090, body=None: calls.append(f'{p}:{port}' + (f' {body["model"]}' if body else ''))), \
              patch.object(g.ai_monitor, 'unload_llama', side_effect=lambda: calls.append('unload-llama')), \
-             patch.object(g.ai_monitor, 'unload_kvllama', side_effect=lambda: calls.append('unload-kvllama')), \
              patch.object(g.ai_monitor, 'basalt', return_value={'loaded': False}), \
              patch.object(g.ai_monitor, 'wait_basalt', return_value=wait), \
              patch.object(g.time, 'sleep', lambda *_: None):
@@ -260,8 +222,8 @@ class EnsureTests(unittest.TestCase):
         self.assertEqual(self.run_ensure('llama', {'nemobasalt': True}, False), ['/unload:8096'])
         self.assertEqual(self.run_ensure('llama', {}, True), [])
 
-    def test_basalt_swaps_with_llama_and_kvllama(self):
-        # Basalt loaded -> a llama request unloads it (:8090); the reverse unloads llama/kvllama.
+    def test_basalt_swaps_with_llama(self):
+        # Basalt loaded -> a llama request unloads it (:8090); the reverse unloads llama.
         self.assertEqual(self.run_ensure('basalt', {}, False), ['/load:8090'])
         self.assertEqual(self.run_ensure('basalt', {}, True), ['unload-llama', '/load:8090'])
         self.assertEqual(self.run_ensure('llama', {'basalt': True}, False), ['/unload:8090'])
@@ -269,20 +231,10 @@ class EnsureTests(unittest.TestCase):
         with self.assertRaises(g.GamePaused):
             self.run_ensure('basalt', {}, False, game=True)
 
-    def test_kvllama_swaps_with_llama_and_basalt_servers(self):
-        self.assertEqual(self.run_ensure('kvllama', {}, True), ['unload-llama'])
-        self.assertEqual(self.run_ensure('kvllama', {'basalt': True}, True), ['/unload:8090', 'unload-llama'])
-        self.assertEqual(self.run_ensure('kvllama', {'nemobasalt': True}, False), ['/unload:8096'])
-        self.assertEqual(self.run_ensure('kvllama', {}, False, kvllama_busy=True), [])
-        self.assertEqual(self.run_ensure('llama', {}, False, kvllama_busy=True), ['unload-kvllama'])
-        self.assertEqual(self.run_ensure('basalt', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8090'])
-        self.assertEqual(self.run_ensure('nemobasalt', {}, False, kvllama_busy=True), ['unload-kvllama', '/load:8096'])
-
     def test_basalt_nemo_swaps_with_every_other_engine(self):
-        self.assertEqual(self.run_ensure('nemobasalt', {}, True, kvllama_busy=True), ['unload-llama', 'unload-kvllama', '/load:8096'])
+        self.assertEqual(self.run_ensure('nemobasalt', {}, True), ['unload-llama', '/load:8096'])
         self.assertEqual(self.run_ensure('nemobasalt', {'basalt': True}, False), ['/unload:8090', '/load:8096'])
         self.assertEqual(self.run_ensure('nemobasalt', {'nemobasalt': True}, False), [])
-        self.assertEqual(self.run_ensure('kvllama', {'nemobasalt': True}, False), ['/unload:8096'])
         self.assertEqual(self.run_ensure('basalt', {'nemobasalt': True}, False), ['/unload:8096', '/load:8090'])
         with self.assertRaises(g.GamePaused):
             self.run_ensure('nemobasalt', {}, False, game=True)
@@ -341,7 +293,7 @@ class UnifiedPortTests(unittest.TestCase):
         self.addCleanup(self._llama_ids.stop)
         self.pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         self.broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt', 'q4basalt', 'nemobasalt', 'glimmerexl3')}
+        self.broker.ports = {e: self.pc.server_address[1] for e in ('llama', 'basalt', 'inkbasalt', 'q4basalt', 'nemobasalt', 'glimmerexl3')}
         self.port = self.broker.server_address[1]
         self.patches = [patch.object(g, 'basalt_names', return_value=NAMES),
                         patch.object(g, 'llama_token', return_value='secret'),
@@ -368,10 +320,10 @@ class UnifiedPortTests(unittest.TestCase):
         self.assertEqual(g.route('flash-next-8b', NAMES), 'basalt')
         self.assertEqual(g.route('FLASH-NEXT-8B', NAMES), 'basalt')
         self.assertEqual(g.route('flash-next-coder-q2', {}), 'basalt')   # a name the servers no longer report
-        self.assertEqual(g.route('qwen3.8-27b', NAMES), 'kvllama')
-        self.assertEqual(g.route('qwen3.8-27b-long', NAMES), 'kvllama')
+        self.assertEqual(g.route('qwen3.8-27b', NAMES), 'llama')       # :8092 retired 20 Dec 2026
+        self.assertEqual(g.route('qwen3.8-27b-long', NAMES), 'llama')
         self.assertEqual(g.route('qwen3.8-27b-uncensored', NAMES), 'llama')  # retired: not on :8092
-        self.assertEqual(g.route('qwen3.8-27b-heretic', NAMES), 'kvllama')
+        self.assertEqual(g.route('qwen3.8-27b-heretic', NAMES), 'llama')
         self.assertEqual(g.route('gemma-4-26b-a4b', NAMES), 'llama')
         self.assertEqual(g.route(None, NAMES), 'llama')
 
@@ -403,35 +355,19 @@ class UnifiedPortTests(unittest.TestCase):
         FakePC.seen = []
         with patch.object(g, 'ensure') as ensure:
             self.assertEqual(self.post('qwen3.8-27b', auth='Bearer whatever')[0], 200)
-        ensure.assert_called_once_with('kvllama', hold=True, model='qwen3.8-27b')
+        ensure.assert_called_once_with('llama', hold=True, model='qwen3.8-27b')
         self.assertEqual(FakePC.seen[0][2], 'Bearer secret')
 
-    def test_kvllama_long_rewrites_model_and_applies_never_off_thinking(self):
+    def test_retired_27b_names_pass_through_to_llama_unchanged(self):
+        # :8092 is retired: no rewrite_kv_model, no never-off thinking; llama_body only normalises the effort.
         with patch.object(g, 'ensure') as ensure:
-            c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
-            c.request('POST', '/v1/chat/completions',
-                      body=json.dumps({'model': 'qwen3.8-27b-long', 'reasoning_effort': 'off'}).encode(),
-                      headers={'Content-Type': 'application/json'})
-            self.assertEqual(c.getresponse().status, 200)
-            ensure.assert_called_once_with('kvllama', hold=True, model='qwen3.8-27b')
-            sent = json.loads(FakePC.seen[-1][3])
-            self.assertEqual(sent['model'], 'qwen3.8-27b')
-            self.assertEqual(sent['reasoning_effort'], 'medium')
-            self.assertEqual(sent['chat_template_kwargs'], {'reasoning_effort': 'medium'})
             c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
             c.request('POST', '/v1/chat/completions',
                       body=json.dumps({'model': 'qwen3.8-27b-long', 'messages': []}).encode(),
                       headers={'Content-Type': 'application/json'})
             self.assertEqual(c.getresponse().status, 200)
-            self.assertEqual(json.loads(FakePC.seen[-1][3]), {'model': 'qwen3.8-27b', 'messages': []})
-            c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
-            c.request('POST', '/v1/chat/completions',
-                      body=json.dumps({'model': 'qwen3.8-27b', 'chat_template_kwargs': {'enable_thinking': False}}).encode(),
-                      headers={'Content-Type': 'application/json'})
-            self.assertEqual(c.getresponse().status, 200)
-            sent = json.loads(FakePC.seen[-1][3])
-            self.assertEqual(sent['reasoning_effort'], 'medium')
-            self.assertNotIn('enable_thinking', sent['chat_template_kwargs'])
+            ensure.assert_called_once_with('llama', hold=True, model='qwen3.8-27b-long')
+            self.assertEqual(json.loads(FakePC.seen[-1][3]), {'model': 'qwen3.8-27b-long', 'messages': []})
 
     def test_llama_reasoning_effort_is_normalized_and_copied_to_template_kwargs(self):
         with patch.object(g, 'ensure'):
@@ -447,19 +383,6 @@ class UnifiedPortTests(unittest.TestCase):
                          {'reasoning_effort': 'low', 'chat_template_kwargs': {'reasoning_effort': 'low'}})
         self.assertEqual(json.loads(g.llama_body(b'{"reasoning_effort":"off"}')),
                          {'reasoning_effort': 'none', 'chat_template_kwargs': {'enable_thinking': False}})
-
-    def test_qwen_27b_family_never_runs_without_thinking(self):
-        for model in ('qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-uncensored', 'qwen3.8-27b-heretic'):
-            for ask in ({'reasoning_effort': 'off'}, {'reasoning_effort': 'none'},
-                        {'chat_template_kwargs': {'enable_thinking': False}},
-                        {'reasoning_effort': 'none', 'chat_template_kwargs': {'enable_thinking': False, 'x': 1}}):
-                sent = json.loads(g.llama_body(json.dumps({'model': model, **ask}).encode()))
-                self.assertEqual(sent['reasoning_effort'], 'medium', (model, ask))
-                self.assertNotIn('enable_thinking', sent['chat_template_kwargs'], (model, ask))
-                self.assertEqual(sent['chat_template_kwargs']['reasoning_effort'], 'medium')
-        # levels other than off are kept; a plain request is passed through unchanged
-        self.assertEqual(json.loads(g.llama_body(b'{"model":"qwen3.8-27b","reasoning_effort":"low"}'))['reasoning_effort'], 'low')
-        self.assertEqual(g.llama_body(b'{"model":"qwen3.8-27b","messages":[]}'), b'{"model":"qwen3.8-27b","messages":[]}')
 
     def test_basalt_never_runs_without_thinking(self):
         for ask, gone in (({'reasoning_effort': 'none'}, 'reasoning_effort'), ({'reasoning_effort': 'OFF'}, 'reasoning_effort'),
@@ -498,25 +421,14 @@ class UnifiedPortTests(unittest.TestCase):
             ids = [m['id'] for m in json.loads(c.getresponse().read())['data']]
         self.assertEqual(ids, ['qwen3.8-27b', 'gemma-4-26b-a4b', g.FLASH_MODEL, NAMES['inkbasalt']])
 
-    def test_models_merges_kvllama_dedupes_drops_long_and_survives_8092_down(self):
+    def test_models_drops_long_from_llama(self):
         def fake_fetch(url, token=None):
-            if ':8092/' in url:
-                return {'data': [{'id': 'qwen3.8-27b', 'status': {'value': 'loaded'}}, {'id': 'qwen3.8-27b-long'}]}
             return {'data': [{'id': 'qwen3.8-27b', 'status': {'value': 'unloaded'}},
                              {'id': 'qwen3.8-27b-long'},
                              {'id': 'gemma-4-26b-a4b', 'status': {'value': 'unloaded'}}]}
         with patch.object(g.ai_monitor, 'fetch', side_effect=fake_fetch):
             data = g.all_models()['data']
         self.assertEqual([m['id'] for m in data], ['qwen3.8-27b', 'gemma-4-26b-a4b', g.FLASH_MODEL, NAMES['inkbasalt']])
-        self.assertEqual(data[0]['status'], {'value': 'loaded'})  # kvllama wins on duplicate id
-
-        def fake_fetch_kv_down(url, token=None):
-            if ':8092/' in url:
-                raise TimeoutError('down')
-            return {'data': [{'id': 'gemma-4-26b-a4b'}, {'id': 'qwen3.8-27b-long'}]}
-        with patch.object(g.ai_monitor, 'fetch', side_effect=fake_fetch_kv_down):
-            ids = [m['id'] for m in g.all_models()['data']]
-        self.assertEqual(ids, ['gemma-4-26b-a4b', g.FLASH_MODEL, NAMES['inkbasalt']])
 
     # ---- Part A (SPEC-flash-smart-dashboard-20261130): Flash Smart is the only Flash model on :8090 ----
 
@@ -643,16 +555,16 @@ class DrainTests(unittest.TestCase):
         self.assertFalse(done.wait(1.5))   # still waiting: the basalt reply is streaming
         g.release('basalt')
         self.assertTrue(done.wait(5))
-        self.assertEqual(g._inflight, {'llama': 1, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0, 'glimmerexl3': 0})
+        self.assertEqual(g._inflight, {'llama': 1, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0, 'glimmerexl3': 0})
         g.release('llama')
-        g.ensure('kvllama', hold=True)
+        g.ensure('q4basalt', hold=True)
         done2 = threading.Event()
         t2 = threading.Thread(target=lambda: (g.ensure('nemobasalt', hold=True), done2.set()))
         t2.start()
         self.assertFalse(done2.wait(0.3))
-        g.release('kvllama')
+        g.release('q4basalt')
         self.assertTrue(done2.wait(5))
-        self.assertEqual(g._inflight, {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 1, 'glimmerexl3': 0})
+        self.assertEqual(g._inflight, {'llama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 1, 'glimmerexl3': 0})
 
     def test_same_engine_requests_do_not_wait(self):
         g.ensure('basalt', hold=True)
@@ -729,14 +641,14 @@ class LoopGuardTests(unittest.TestCase):
         FakePC.seen = []
         pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        broker.ports = {e: pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt')}
+        broker.ports = {e: pc.server_address[1] for e in ('llama', 'basalt', 'inkbasalt', 'q4basalt')}
         FakePC.release.set()
         try:
             with patch.object(g, 'basalt_names', return_value=NAMES), patch.object(g, 'llama_token', return_value='t'), \
                  patch.object(g, 'llama_ids', return_value=['gemma-4-26b-a4b']), \
                  patch.object(g.pc_net, 'pc_awake', return_value=True), \
                  patch.object(g, 'ensure') as ensure, patch.object(g, 'remember') as remember:
-                def post(steps, model='qwen3.8-27b'):
+                def post(steps, model='qwen4-35b-a3b'):
                     c = http.client.HTTPConnection('127.0.0.1', broker.server_address[1], timeout=10)
                     c.request('POST', '/v1/chat/completions', headers={'Content-Type': 'application/json'},
                               body=json.dumps({'model': model, 'messages': _convo(steps)}).encode())
@@ -745,7 +657,7 @@ class LoopGuardTests(unittest.TestCase):
                 self.assertEqual(post(5)[0], 200)
                 self.assertIn('5 times in a row', json.loads(FakePC.seen[-1][3])['messages'][-1]['content'])
                 ensure.reset_mock(); FakePC.seen = []
-                for model in ('qwen3.8-27b', 'gemma-4-26b-a4b', NAMES['basalt']):    # kvllama, llama, Basalt
+                for model in ('qwen4-35b-a3b', 'gemma-4-26b-a4b', NAMES['basalt']):    # q4basalt, llama, Basalt
                     status, raw = post(6, model)
                     self.assertEqual(status, 409)
                     message = json.loads(raw)['error']['message']
@@ -873,7 +785,7 @@ class ThinkingTrimTest(unittest.TestCase):
         FakePC.seen = []
         pc = serve(http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakePC))
         broker = serve(g.Server(('127.0.0.1', 0), 'auto', ('127.0.0.1', 0)))
-        broker.ports = {e: pc.server_address[1] for e in ('llama', 'kvllama', 'basalt', 'inkbasalt', 'q4basalt')}
+        broker.ports = {e: pc.server_address[1] for e in ('llama', 'basalt', 'inkbasalt', 'q4basalt')}
         FakePC.release.set()
         try:
             with patch.object(g, 'basalt_names', return_value=NAMES), patch.object(g, 'llama_token', return_value='t'), \
@@ -883,7 +795,7 @@ class ThinkingTrimTest(unittest.TestCase):
                  patch.object(g, 'maybe_cancel_sleep'):
                 c = http.client.HTTPConnection('127.0.0.1', broker.server_address[1], timeout=10)
                 c.request('POST', '/v1/chat/completions', headers={'Content-Type': 'application/json'},
-                          body=json.dumps({'model': 'qwen3.8-27b', 'messages': _chat(_looped())}).encode())
+                          body=json.dumps({'model': 'gemma-4-26b-a4b', 'messages': _chat(_looped())}).encode())
                 self.assertEqual(c.getresponse().status, 200)
                 self.assertEqual(json.loads(FakePC.seen[-1][3])['messages'][2]['reasoning_content'], _opening())
                 self.assertTrue(any('thinking trim' in str(a) for a in log.call_args_list))

@@ -22,21 +22,21 @@ import qwen_context
 CONFIG = r.ROOT / 'qwen-token'
 BIND = ('192.168.0.4', 11438)
 ACTIVE = {'queued', 'loading', 'generating'}
-# Gaming PC llama.cpp router: Ask Qwen uses its 27B when the PC is on (8/10 vs 4-6/10 for the A310 4B in
+# Gaming PC Basalt router: Ask Qwen uses Qwen4-35B-A3B when the PC is on (the 27B family was deleted 20 Dec 2026; 8/10 vs 4-6/10 for the A310 4B in
 # evals/ask-qwen-2026-10-22) and falls back to the A310 when it is off, asleep or fails mid-answer.
 # Through the GPU broker's one URL for every model (gpu_broker.py :8000, since 2 Nov 2026): the request's model picks the
 # engine and the broker switches the GPU (unloading llama-server first) and adds the router token itself.
 LOCAL_API = 'http://192.168.0.2:8000'
 PC_API = LOCAL_API
-PC_MODEL = 'qwen3.8-27b'  # stock 27B since 13 Nov 2026 (Ryan trimmed the Ask menu); Cold Fusion 7-13 Nov
+PC_MODEL = 'qwen4-35b-a3b'  # Qwen4-35B-A3B NVFP4 on Basalt since 20 Dec 2026 (the 27B family is deleted; Ryan, 20 Dec)
 PC_TOKEN = r.ROOT / 'router-token'
-PC_LABEL = 'Qwen3.8 27B · gaming PC'
+PC_LABEL = 'Qwen4 35B · gaming PC'
 A310_LABEL = 'Nemotron Bolt E4B · Unraid'
-PC_NAMES = {'qwen3.8-27b': 'Qwen3.8 27B', 'qwen3.8-27b-heretic': 'Heretic 27B', 'gemma-4-26b-a4b': 'Gemma 4 26B',
-              'qwen3.8-flash-smart-basalt': 'Flash Smart', 'qwen3.8-flash-basalt': 'Flash IQ3 (retired)'}  # 30 Nov 2026: Flash Smart replaced IQ3 Flash
+PC_NAMES = {'qwen4-35b-a3b': 'Qwen4 35B', 'qwen4-35b-a3b-uncensored': 'Qwen4 Uncensored', 'gemma-4-26b-a4b': 'Gemma 4 26B',
+              'qwen3.8-flash-smart-basalt': 'Flash Smart', 'qwen3.8-flash-basalt': 'Flash IQ3 (retired)'}  # 20 Dec 2026: the 27B family deleted, Qwen4 pair added
 # Model choices: 'a310' (Nemotron Bolt E4B since 13 Nov 2026, Gemma 4 E4B before; 'a310-12b' from old browsers is answered the same, the 12B was retired 24 Oct 2026),
-# 'auto' (27B if the PC is on),
-# 'pc' (the 27B) or 'pc:<router model id>' for any model the gaming PC serves.
+# 'auto' (Qwen4 if the PC is on),
+# 'pc' (Qwen4) or 'pc:<router model id>' for any model the gaming PC serves.
 TARGET_RE = re.compile(r'^(a310|a310-12b|auto|pc|pc:[a-z0-9][a-z0-9.\-]{0,63})$')
 
 
@@ -124,7 +124,6 @@ def context(storage, now):
 # Per model family, measured 30 Oct 2026 (/mnt/share/model-validation, Ask A/B on the 10 eval questions): Google's
 # values for Gemma (A310 and PC), Qwen's thinking-mode values for Qwen.
 SAMPLING = {'gemma': dict(temperature=1.0, top_p=0.95, top_k=64), 'qwen': dict(temperature=0.6, top_p=0.95, top_k=20),  # 7 Nov: Cold Fusion maths 12/12 at 0.6 vs 10/12 at 1.0
-            'qwen-card': dict(temperature=1.0, top_p=0.95, top_k=20, min_p=0.0),  # 12 Nov: stock 27B follows its card's thinking mode
             'bolt': dict(temperature=1.0, top_p=0.95, top_k=0)}  # 13 Nov: NVIDIA's card values for Nemotron 3.5 Bolt (A310)
 
 
@@ -134,8 +133,6 @@ def family(model):
         return 'gemma'
     if 'nemotron' in m:
         return 'bolt'
-    if m.startswith('qwen3.8-27b') and 'uncensored' not in m:
-        return 'qwen-card'      # stock 27B and 27B Long; Cold Fusion keeps its measured 0.6
     return 'qwen'
 
 
@@ -159,7 +156,7 @@ def performance(response, elapsed):
 
 
 def pc_token(model=PC_MODEL):
-    """Router key if the gaming PC answers within 3 s and serves the 27B, else None."""
+    """Router key if the gaming PC answers within 3 s and serves PC_MODEL, else None."""
     try:token=PC_TOKEN.read_text().strip()
     except OSError:return None
     try:

@@ -46,11 +46,16 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(gpu_broker.route('inkling-2-mini', names=names), 'llama')
         self.assertEqual(gpu_broker.route('gemma-4-26b-a4b', names=names), 'llama')
 
-    def test_qwen_27b_and_long_route_to_kvllama(self):
+    def test_retired_qwen_27b_family_routes_to_llama(self):
+        # The KV-streaming router (:8092) is retired (20 Dec 2026): every 27B name falls through to llama-server.
         names = {'basalt': 'qwen3.8-flash-basalt', 'inkbasalt': 'inkling-2-mini'}
         for model in ('qwen3.8-27b', 'qwen3.8-27b-long', '  Qwen3.8-27B-Long \n', 'QWEN3.8-27B',
                       'qwen3.8-27b-heretic'):
-            self.assertEqual(gpu_broker.route(model, names=names), 'kvllama', model)
+            self.assertEqual(gpu_broker.route(model, names=names), 'llama', model)
+
+    def test_qwen4_uncensored_routes_to_q4basalt(self):
+        names = {'basalt': '', 'q4basalt': '', 'nemobasalt': '', 'glimmerexl3': ''}
+        self.assertEqual(gpu_broker.route('qwen4-35b-a3b-uncensored', names=names), 'q4basalt')
 
     def test_other_27b_variants_still_route_to_llama(self):
         names = {'basalt': '', 'inkbasalt': ''}

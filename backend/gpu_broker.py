@@ -1,8 +1,8 @@
 """GPU broker: one engine on the gaming PC's 16 GB card at a time, switched automatically.
 
-Listens on :8080 (llama-server router) and :8092 (KV-streaming llama-server router) on this host and forwards to the
+Listens on :8080 (llama-server router) on this host and forwards to the
 same ports on the PC. Before forwarding a generation request it makes sure the right engine holds the GPU: every
-other engine is unloaded first (both llama-servers' models, the other Basalt server), then a Basalt server is
+other engine is unloaded first (the llama-server's models, the other Basalt server), then a Basalt server is
 loaded if it isn't. Status reads (/models, /health, /slots, ...) pass straight through and never switch. Responses
 stream (SSE) as they arrive. Clients keep their own auth headers.
 
@@ -29,7 +29,7 @@ import ai_monitor
 import pc_net
 
 PC = '192.168.0.12'
-PORTS = {8080: 'llama', 8092: 'kvllama'}
+PORTS = {8080: 'llama'}
 # The Basalt servers (one model each, /health + /load + /unload; all start unloaded with --lazy). Only one is ever
 # loaded. 'basalt' (20 Nov 2026, opt-in): Basalt 0.5.0 serving the Qwen3.8 Flash weights as model
 # 'qwen3.8-flash-basalt' on :8090 (task Basalt-Flash on the PC). It has the Basalt control API, so it is driven the same way.
@@ -50,15 +50,13 @@ BASALT = {'basalt': 8090, 'q4basalt': 8095, 'nemobasalt': 8096, 'glimmerexl3': 8
 # model used. The retired id stays named here: old history rows carry it, and Claude removes it from the Basalt config.
 FLASH_MODEL = 'qwen3.8-flash-smart-basalt'
 FLASH_MODEL_RETIRED = 'qwen3.8-flash-basalt'   # IQ3 Flash, retired 30 Nov 2026: never served, never listed
-# The llama.cpp-API routers (main :8080, KV-streaming :8092). Only one engine holds the GPU at a time. The mainline
+# The llama.cpp-API router (main :8080). Only one engine holds the GPU at a time. The mainline
 # Qwen4 router (:8094, service llm-router-qwen4) is retired since 5 Dec 2026: Qwen4 now runs on Basalt ('q4basalt').
-LLAMA = {'llama': 8080, 'kvllama': 8092}
-# Models the KV-streaming router serves (18 Nov 2026: the stock 27B and Heretic at 262,144 context with MTP3). The old
-# 'qwen3.8-27b-long' name is an alias of 'qwen3.8-27b' (rewrite_kv_model).
-KV_MODELS = {'qwen3.8-27b', 'qwen3.8-27b-long', 'qwen3.8-27b-heretic'}  # Cold Fusion retired 18 Nov 2026 (file kept on H:)
-# The Qwen4-35B-A3B id (5 Dec 2026: NVFP4 on Basalt at 262,144 context, fp16 KV; the mainline llama.cpp router
-# :8094 is retired, kept stopped for rollback).
-QWEN4_MODELS = {'qwen4-35b-a3b'}
+# The KV-streaming router (:8092, the qwen3.8-27B family) is retired since 20 Dec 2026: the files are gone from the PC.
+LLAMA = {'llama': 8080}
+# The Qwen4-35B-A3B ids (5 Dec 2026: NVFP4 on Basalt; 20 Dec 2026: the abliterated SC117 pack joined as a second
+# model on the same :8095 server). The mainline llama.cpp router :8094 is retired, kept stopped for rollback.
+QWEN4_MODELS = {'qwen4-35b-a3b', 'qwen4-35b-a3b-uncensored'}
 # Inkling 2 Mini retired 18 Dec 2026.
 INK_MODELS = set()
 # NemoChonk-Nano-95B-A7B id (18 Dec 2026: custom 3-tier Basalt on :8096, 262,144 ctx, fp8 KV).
@@ -73,7 +71,7 @@ _names_lock = threading.Lock()
 _llama_ids = {'at': 0.0, 'ids': []}
 # Generation requests still streaming, per engine. A request for another engine waits (up to DRAIN_TIMEOUT) for these to
 # finish before its swap, so a swap never cuts a reply mid-stream (Sonnet audit, 2 Nov 2026: ping-pong between clients).
-_inflight = {'llama': 0, 'kvllama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0, 'glimmerexl3': 0}
+_inflight = {'llama': 0, 'q4basalt': 0, 'basalt': 0, 'nemobasalt': 0, 'glimmerexl3': 0}
 _inflight_cv = threading.Condition()
 DRAIN_TIMEOUT = 600
 # Requests that generate (and so need their engine on the GPU). Anything else is forwarded as-is.
@@ -559,13 +557,6 @@ def llama_busy():
         return False
 
 
-def kvllama_busy():
-    try:
-        return _llama_busy(f'http://{PC}:{LLAMA["kvllama"]}/v1/models', llama_token())
-    except Exception:
-        return False
-
-
 # Broker wake-on-request (12 Nov 2026): a sleeping gaming PC is woken by the first generation request itself, so
 # Ryan can leave it asleep overnight and still ask a model. Only generate/load requests wake; status reads never do.
 WAKE_TIMEOUT = 90  # the whole budget: PC coming up plus the requested engine answering its health URL
@@ -759,7 +750,7 @@ def _raise_if_job_active():
 
 
 def ensure(engine, hold=False, model=None):
-    """Give the GPU to `engine` ('llama', 'kvllama', 'basalt' or 'inkbasalt'); serialised so concurrent requests cannot
+    """Give the GPU to `engine` ('llama', 'basalt' or 'inkbasalt'); serialised so concurrent requests cannot
     interleave a switch. Waits for other engines' streaming replies to finish, unloads every other engine, then loads a
     Basalt server if needed. With hold=True the caller is counted as streaming on `engine` (call release() when done),
     counted under the switch lock so no other swap can slip in between. Returns what it did, '+'-joined, or None."""
@@ -789,7 +780,6 @@ def _switch(engine, model=None):
                 raise RuntimeError(f'{other} did not unload')
     for other, busy_fn, unload_fn in (
         ('llama', lambda: llama_busy(), lambda: ai_monitor.unload_llama()),
-        ('kvllama', lambda: kvllama_busy(), lambda: ai_monitor.unload_kvllama()),
     ):
         if other != engine and busy_fn():
             log(f'{engine} request: unloading {other}-server models')
@@ -841,7 +831,7 @@ def unload_all(check=job_refusal):
         for engine in BASALT:
             if basalt_loaded(engine):
                 raise RuntimeError(f'{engine} still reports loaded')
-        for name, busy_fn in (('llama', llama_busy), ('kvllama', kvllama_busy)):
+        for name, busy_fn in (('llama', llama_busy),):
             deadline = time.time() + 120
             while busy_fn():
                 if time.time() >= deadline:
@@ -1008,8 +998,7 @@ def basalt_names(max_age=60.0):
 
 def route(model, names=None):
     """The engine for a request's `model` on the unified port: a Basalt server's own model id, else any Flash-Next
-    name, else kvllama for KV_MODELS (the 27B family), else llama-server, whose router knows its own
-    models and answers unknown ones itself."""
+    name, else llama-server, whose router knows its own models and answers unknown ones itself."""
     m = (model or '').strip().lower()
     names = basalt_names() if names is None else names
     for engine in ('basalt', 'q4basalt', 'nemobasalt', 'glimmerexl3'):
@@ -1019,8 +1008,6 @@ def route(model, names=None):
         return 'basalt'
     if 'flash-next' in m:
         return 'basalt'
-    if m in KV_MODELS:
-        return 'kvllama'
     if m in QWEN4_MODELS:
         return 'q4basalt'
     if m in NEMO_MODELS:
@@ -1034,17 +1021,9 @@ LLAMA_EFFORT = {'off': 'none', 'none': 'none', 'minimal': 'low', 'low': 'low',
                 'medium': 'medium', 'high': 'xhigh', 'xhigh': 'xhigh', 'max': 'xhigh'}
 
 
-# Ryan, 11 Nov 2026: the Qwen 27B models (27B, 27B Long, Cold Fusion, Cold Fusion Fast) never run without reasoning.
-# Without it they repeated one tool call 80-96 times in a row; every turn with thinking on was fine. So a request that
-# asks for no thinking (reasoning_effort none/off, or enable_thinking false) gets medium instead. Gemma is not touched:
-# its template has no levels and it is used for chat.
-ALWAYS_THINK_PREFIX = 'qwen3.8-27b'
-
-
 def llama_body(body):
-    """Map reasoning_effort to the levels the 27B / Cold Fusion templates accept (low, medium, xhigh, or none)
-    and mirror it into chat_template_kwargs so Cold Fusion never 500s on 'high'/'minimal'/'max'/'off'.
-    For the Qwen 27B family, 'no thinking' in any form becomes medium (ALWAYS_THINK_PREFIX)."""
+    """Map reasoning_effort to the levels the llama-server templates accept (low, medium, xhigh, or none)
+    and mirror it into chat_template_kwargs so no template 500s on 'high'/'minimal'/'max'/'off'."""
     if not body:
         return body
     try:
@@ -1053,22 +1032,11 @@ def llama_body(body):
         return body
     if not isinstance(data, dict):
         return body
-    always = str(data.get('model') or '').strip().lower().startswith(ALWAYS_THINK_PREFIX)
     kwargs = data.get('chat_template_kwargs')
     kwargs = dict(kwargs) if isinstance(kwargs, dict) else {}
     raw = data.get('reasoning_effort')
     effort = LLAMA_EFFORT.get(raw.strip().lower()) if isinstance(raw, str) else None
-    if always:
-        if effort == 'none' or kwargs.get('enable_thinking') is False or kwargs.get('reasoning_effort') in ('none', 'off'):
-            effort = 'medium'
-            kwargs.pop('enable_thinking', None)
-            kwargs['reasoning_effort'] = 'medium'
-        if effort is None:
-            if 'chat_template_kwargs' in data and kwargs != data.get('chat_template_kwargs'):
-                data['chat_template_kwargs'] = kwargs
-                return json.dumps(data).encode()
-            return body
-    elif not effort:
+    if not effort:
         return body
     data['reasoning_effort'] = effort
     if effort == 'none':
@@ -1130,20 +1098,6 @@ def rewrite_flash_model(body):
         return body
     if isinstance(data, dict) and isinstance(data.get('model'), str) and data['model'] != FLASH_MODEL:
         data['model'] = FLASH_MODEL
-        return json.dumps(data).encode()
-    return body
-
-
-def rewrite_kv_model(body):
-    """Rewrite legacy 'qwen3.8-27b-long' to 'qwen3.8-27b' for kvllama (:8092 only serves 'qwen3.8-27b')."""
-    if not body:
-        return body
-    try:
-        data = json.loads(body)
-    except ValueError:
-        return body
-    if isinstance(data, dict) and isinstance(data.get('model'), str) and data['model'].strip().lower() == 'qwen3.8-27b-long':
-        data['model'] = 'qwen3.8-27b'
         return json.dumps(data).encode()
     return body
 
@@ -1375,11 +1329,10 @@ def _llama_models(port, label):
 
 
 def all_models():
-    """OpenAI /v1/models for every engine: kvllama (:8092), llama (:8080), plus the four Basalt servers
+    """OpenAI /v1/models for every engine: llama (:8080), plus the four Basalt servers
     (Flash :8090, Inkling :8093, Qwen4 :8095, NemoChonk :8096)."""
     data, seen = [], set()
-    for m in (_llama_models(LLAMA['kvllama'], 'kvllama-server')
-              + _llama_models(LLAMA['llama'], 'llama-server')):
+    for m in _llama_models(LLAMA['llama'], 'llama-server'):
         if m['id'] not in seen:
             seen.add(m['id'])
             data.append(m)
@@ -1523,11 +1476,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # the row and the /v1/load both name the model that actually runs (spec flash-smart-dashboard, A2).
         if generate and engine == 'basalt':
             body = rewrite_flash_model(body)
-        if generate and engine == 'kvllama':
-            body = rewrite_kv_model(body)
         # Inkling (Basalt) takes every effort level natively (none/minimal/low/medium/high/xhigh/max) and still thinks
-        # briefly at none, so its body passes unchanged; llama_body() is for llama-server / Qwen 27B.
-        if generate and engine in ('llama', 'kvllama'):
+        # briefly at none, so its body passes unchanged; llama_body() is for llama-server.
+        if generate and engine in ('llama',):
             body = llama_body(body)
         if generate and engine in ALWAYS_THINK_ENGINES:
             body = basalt_body(body)

@@ -97,7 +97,7 @@ class QwenTests(unittest.TestCase):
         self.assertIn('A310 answered',state['fallback'])
 
     def test_every_model_choice_is_validated_and_labelled(self):
-        for good in ('a310','a310-12b','auto','pc','pc:gemma-4-26b-a4b','pc:qwen3.8-27b-uncensored'):
+        for good in ('a310','a310-12b','auto','pc','pc:gemma-4-26b-a4b','pc:qwen4-35b-a3b-uncensored'):
             self.assertTrue(q.TARGET_RE.match(good),good)
         for bad in ('gpu','strata','pc:','pc:../etc','pc:A B','a310;rm'):
             self.assertIsNone(q.TARGET_RE.match(bad),bad)
@@ -120,11 +120,10 @@ class QwenTests(unittest.TestCase):
 
     def test_sampling_follows_the_model_family(self):
         self.assertEqual(q.body_for('x',{},'gemma-4-E4B-it-Q4_K_M')['top_k'],64)
-        self.assertEqual(q.body_for('x',{},'qwen3.8-27b')['top_k'],20)
+        self.assertEqual(q.body_for('x',{},'qwen4-35b-a3b')['top_k'],20)
         b=q.body_for('x',{},q.r.MODEL);self.assertEqual((b['temperature'],b['top_p'],b['top_k']),(1.0,0.95,0))  # A310 Bolt: card values
-        self.assertEqual(q.body_for('x',{},'qwen3.8-27b')['temperature'],1.0)   # stock 27B: the card's thinking values
-        self.assertEqual(q.body_for('x',{},'qwen3.8-27b-long')['temperature'],1.0)
-        self.assertEqual(q.body_for('x',{},'qwen3.8-27b-uncensored')['temperature'],0.6)   # Cold Fusion: measured 7 Nov
+        self.assertEqual(q.body_for('x',{},'qwen4-35b-a3b')['temperature'],0.6)   # Qwen4 pair: the measured qwen values
+        self.assertEqual(q.body_for('x',{},'qwen4-35b-a3b-uncensored')['temperature'],0.6)
 
     def test_retired_12b_choice_is_answered_on_e4b(self):
         broker=q.Broker()
