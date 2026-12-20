@@ -49,7 +49,7 @@ export function pocketSessionId(conversationId: number, dataDir = pocketDataDir(
             const doc = db.prepare(
                 "SELECT id FROM documents WHERE kind = ? AND scope_kind = 'conversation' " +
                 "AND owner_id = ? AND retired_at IS NULL LIMIT 1",
-            ).get('"pi.provider"', conversationId);
+            ).get('pi.provider', conversationId);
             if (doc === undefined) return undefined;
             const rev = db.prepare(
                 "SELECT content FROM document_revisions WHERE document_id = ? AND kind = 'base' " +

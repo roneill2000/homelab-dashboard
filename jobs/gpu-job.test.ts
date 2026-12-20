@@ -71,7 +71,7 @@ test("pocketSessionId reads the pi.provider affinity key from a temporary databa
         const db = new DatabaseSync(join(dir, "pocket.sqlite"));
         db.exec("CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT, scope_kind TEXT, owner_id INTEGER, retired_at TEXT);" +
             "CREATE TABLE document_revisions (document_id INTEGER, kind TEXT, seq INTEGER, content TEXT);");
-        db.prepare("INSERT INTO documents VALUES (7, ?, 'conversation', 42, NULL)").run('"pi.provider"');
+        db.prepare("INSERT INTO documents VALUES (7, ?, 'conversation', 42, NULL)").run('pi.provider');
         db.prepare("INSERT INTO document_revisions VALUES (7, 'base', 1, ?)").run('{"sessionId":"affinity-42"}');
         db.close();
         assert.equal(pocketSessionId(42, dir), "affinity-42");
