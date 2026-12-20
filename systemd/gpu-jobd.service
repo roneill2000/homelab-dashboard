@@ -1,0 +1,14 @@
+[Unit]
+Description=GPU test job runner (broker lease and gaming PC cleanup)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/gpu-jobd
+WorkingDirectory=/usr/local/bin
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
