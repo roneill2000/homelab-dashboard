@@ -47,7 +47,7 @@ def ps_quote(value):
 def cmd_quote(value):
     """Quote one argument for cmd.exe; user-supplied expansion/quote characters are rejected."""
     value = str(value)
-    if any(c in value for c in ('"', '%', '\r', '\n', '\x00')):
+    if any(c in value for c in ('"', '%', '!', '\r', '\n', '\x00')):
         raise ValueError('unsafe character in Windows command argument')
     trailing = len(value) - len(value.rstrip('\\'))
     return '"' + value + ('\\' * trailing) + '"'
@@ -109,9 +109,9 @@ def validate_job(data, allowlist):
         if path is None:
             raise ValueError('results paths must be under H:\\llm\\ or H:\\Basalt\\')
         clean_results.append(path)
-    # cmd.exe percent expansion is not a shell argument interface. Reject it rather than silently changing an arg.
-    if any('%' in x or '"' in x for x in [python, script] + args):
-        raise ValueError('args and script may not contain % or double quotes (cmd.exe expansion)')
+    # cmd.exe percent and delayed expansion are not a shell argument interface.
+    if any('%' in x or '!' in x or '"' in x for x in [python, script] + args):
+        raise ValueError('args and script may not contain %, !, or double quotes (cmd.exe expansion)')
     return {'session_key': data['session_key'], 'pocket_session': data['pocket_session'],
             'title': title, 'python': python, 'script': script, 'args': args, 'cwd': cwd,
             'timeout_s': int(timeout), 'results': clean_results}
@@ -429,8 +429,8 @@ $result = [pscustomobject]@{{ vram_mib = $vram; game = [bool]$game; manifest = [
         rc_file = job['result_dir'] + r'\job.rc'
         command = ' '.join(cmd_quote(x) for x in [job['python'], job['script']] + job['args'])
         env = 'set GPU_JOB_DIR=' + job['result_dir'] + '&& '
-        wrapped = 'cmd /V:OFF /c ""' + env + command + ' > ' + cmd_quote(log_file) + \
-                  ' 2>&1 & echo %ERRORLEVEL% > ' + cmd_quote(rc_file) + '"'
+        wrapped = 'cmd /V:ON /c "' + env + command + ' > ' + cmd_quote(log_file) + \
+                  ' 2>&1 & echo !ERRORLEVEL! > ' + cmd_quote(rc_file) + '"'
         script = f"""
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path {ps_quote(job['result_dir'])} | Out-Null
@@ -507,6 +507,7 @@ for ($n = 0; $n -lt 20; $n++) {{
   if ($ids.Count -eq $before) {{ break }}
 }}
 foreach ($id in $ids) {{ Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }}
+exit 0
 """
         self.pc.run_ps(script, timeout=60)
 

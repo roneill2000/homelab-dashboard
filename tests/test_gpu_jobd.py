@@ -124,6 +124,47 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.cmd_quote('bad%PATH%')
 
+    def test_start_wrapper_exact_command(self):
+        job = self.submit()
+        self.manager.start_process(job)
+        start = next(script for script in self.pc.scripts if 'GPU_START=' in script)
+        expected = (
+            'cmd /V:ON /c "set GPU_JOB_DIR=' + job['result_dir'] + '&& '
+            + '"' + job['python'] + '" "' + job['script'] + '" > "'
+            + job['result_dir'] + r'\job.log" 2>&1 & echo !ERRORLEVEL! > "'
+            + job['result_dir'] + r'\job.rc""'
+        )
+        self.assertIn("CommandLine = '" + expected + "'", start)
+        self.assertNotIn('cmd /V:ON /c ""set', start)
+        self.assertNotIn('%ERRORLEVEL%', start)
+
+    def test_rejects_delayed_expansion_in_arguments_and_script(self):
+        for change in ({'args': ['bad!']}, {'script': r'H:\llm\bad!.py'}):
+            data = valid_data()
+            data.update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, '!'):
+                g.validate_job(data, g.DEFAULT_PYTHON)
+        with self.assertRaises(ValueError):
+            g.cmd_quote('bad!')
+
+    def test_kill_tree_script_has_exact_exit_zero_ending(self):
+        job = self.submit()
+        job['pid'] = 123
+        self.manager.kill_tree(job)
+        expected = f"""
+$all = @(Get-CimInstance Win32_Process)
+$ids = @({job['pid']})
+for ($n = 0; $n -lt 20; $n++) {{
+  $before = $ids.Count
+  $ids = @($ids + @($all | Where-Object {{ $ids -contains $_.ParentProcessId }} | ForEach-Object {{ $_.ProcessId }}))
+  $ids = @($ids | Sort-Object -Unique)
+  if ($ids.Count -eq $before) {{ break }}
+}}
+foreach ($id in $ids) {{ Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }}
+exit 0
+"""
+        self.assertEqual(self.pc.scripts[-1], expected)
+
     def test_successful_job_runs_and_cleans_up(self):
         job = self.submit()
         self.manager.process_job(job)
