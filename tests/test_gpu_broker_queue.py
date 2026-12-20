@@ -92,7 +92,8 @@ class QueueIT(unittest.TestCase):
     def setUp(self):
         StubEngine.seen = []
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0),
+                     ('tool_since', None)):
             g._lease[k] = v
         del g._queue[:]
         self.rows = []
@@ -284,6 +285,29 @@ class QueueIT(unittest.TestCase):
             c.request('POST', '/queue/release', body=json.dumps({'session': 'T'}).encode(), headers=hdr)
             self.assertEqual(json.loads(c.getresponse().read())['released'], True)  # exact by session id
         self.assertIsNone(g.lease_snapshot()['holder'])
+
+    def test_tool_endpoint_rules(self):
+        hdr = {'Content-Type': 'application/json', 'X-Dashboard-Action': '1'}
+        body = lambda sess, running: json.dumps({'session': sess, 'running': running}).encode()
+        with closing(self.conn()) as c:
+            c.request('POST', '/queue/tool', body=body('T', True), headers={'Content-Type': 'application/json'})
+            self.assertEqual(c.getresponse().status, 401)  # no action header: refused
+            c.request('POST', '/queue/tool', body=b'{"session": "T"}', headers=hdr)
+            self.assertEqual(c.getresponse().status, 400)  # running must be a bool
+            c.request('POST', '/queue/tool', body=body('T', True), headers=hdr)
+            self.assertEqual(json.loads(c.getresponse().read())['holder'], False)  # nobody holds yet
+            self.assertEqual(send_recv(c, 'T')[0], 200)
+            c.request('POST', '/queue/tool', body=body('OTHER', True), headers=hdr)
+            self.assertEqual(json.loads(c.getresponse().read())['holder'], False)  # only the holder's report counts
+            self.assertIsNone(g._lease['tool_since'])
+            c.request('POST', '/queue/tool', body=body('T', True), headers=hdr)
+            self.assertEqual(json.loads(c.getresponse().read()), {'holder': True, 'running': True})
+            self.assertIsNotNone(g._lease['tool_since'])
+            self.assertIsNotNone(g.lease_snapshot()['holder']['tool_s'])
+            c.request('POST', '/queue/tool', body=body('T', False), headers=hdr)
+            self.assertEqual(json.loads(c.getresponse().read())['running'], False)
+            self.assertIsNone(g._lease['tool_since'])
+            self.assertIsNone(g.lease_snapshot()['holder']['tool_s'])
 
     def test_plain_release_works_after_a_finished_reply(self):
         with closing(self.conn()) as c:
@@ -601,9 +625,54 @@ class LeaseClock(unittest.TestCase):
     """The real 600/600/600/1800/4h rules at their exact boundaries, driven by an explicit now."""
     def setUp(self):
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0),
+                     ('tool_since', None)):
             g._lease[k] = v
         del g._queue[:]
+
+    U1 = '01a29160-85c7-73dc-914d-4cfb6af3b917'
+    U2 = '01a293f4-283c-755d-9e0f-5294965a86e8'
+
+    def test_running_tool_keeps_the_lease_from_another_session(self):
+        g.lease_grant(self.U1, 'x', 0)
+        g._lease['tool_since'] = 5  # the holder's own command started (POST /queue/tool running=true)
+        g._queue.append({'key': self.U2, 'client': 'x', 'first': 6})
+        self.assertIsNone(g.lease_release(100))   # past LEASE_IDLE_S: no idle hand-over while the tool runs
+        self.assertIsNone(g.lease_release(400))   # past FAIR_HOLD_S: no fairness hand-over either
+        self.assertEqual(g.lease_release(5 + g.TOOL_HOLD_MAX_S), 'idle')  # the per-command cap ends the hold
+        g._lease['tool_since'] = None               # tool ended: the old rules apply again at once
+        self.assertEqual(g.lease_release(100), 'idle')
+
+    def test_running_tool_also_waits_for_a_gpu_job(self):
+        g.lease_grant(self.U1, 'x', 0)
+        g._lease['tool_since'] = 5
+        g._queue.append({'key': 'job:abc', 'client': 'x', 'first': 6})
+        self.assertIsNone(g.lease_release(100))
+
+    def test_running_tool_never_holds_against_a_test_script(self):
+        # a tool that tests a model through the broker uses its own key: it must not wait on its own session
+        g.lease_grant(self.U1, 'x', 0)
+        g._lease['tool_since'] = 5
+        for key in ('claude-rca-glimmer', 'fb:0123456789abcdef0123'):
+            del g._queue[:]
+            g._queue.append({'key': key, 'client': 'x', 'first': 6})
+            self.assertEqual(g.lease_release(100), 'idle')
+
+    def test_a_new_holder_starts_without_a_tool_flag(self):
+        g.lease_grant(self.U1, 'x', 0)
+        g._lease['tool_since'] = 5
+        g._queue.append({'key': self.U2, 'client': 'x', 'first': 6})
+        g.lease_update(5 + g.TOOL_HOLD_MAX_S)
+        self.assertEqual(g._lease['key'], self.U2)
+        self.assertIsNone(g._lease['tool_since'])
+
+    def test_stream_finished_needs_a_finish(self):
+        self.assertTrue(g.stream_finished(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'))
+        self.assertTrue(g.stream_finished(b'event: message_stop\ndata: {"type": "message_stop"}\n\n'))
+        self.assertTrue(g.stream_finished(b'event: response.completed\ndata: {}\n\n'))
+        self.assertFalse(g.stream_finished(b'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}\n\n'))
+        self.assertFalse(g.stream_finished(b': queued, position 1\n\n'))
+        self.assertFalse(g.stream_finished(b''))
 
     def test_done_grace_only_matters_with_a_waiter(self):
         g.lease_grant('A', 'x', 0)
@@ -735,7 +804,8 @@ class GhostRules(unittest.TestCase):
     fail; none of these may cost the next waiter more than ~GRANTED_UNUSED_S."""
     def setUp(self):
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
-                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0)):
+                     ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0),
+                     ('tool_since', None)):
             g._lease[k] = v
         del g._queue[:]
         self.patches = [patch.object(g, 'QUEUE_ENABLED', True), patch.object(g, 'QUEUE_KEEPALIVE_S', 0.05),

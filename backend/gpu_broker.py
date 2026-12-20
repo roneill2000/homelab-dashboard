@@ -120,6 +120,8 @@ LOAD_RESTART_WAIT_S = 90  # how long to wait for a restarting Basalt server to a
 LEASE_MAX_S = 4 * 3600   # a lease with no progress (session died mid-turn) is cut after 4 h, queue or not
 QUEUE_HOLD_S = 120       # a non-streaming request waits at most this long, then 503 + Retry-After
 QUEUE_KEEPALIVE_S = 15   # SSE comment every 15 s while queued: undici (pi family) kills a silent stream at 300 s
+TOOL_HOLD_MAX_S = 1800   # holder's own tool call running (rh-queue POST /queue/tool): idle/fairness wait up to this per command
+SESSION_KEY_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')  # pi-family session keys (uuid)
 GRANTED_UNUSED_S = 30   # a lease granted to a queue head whose request never lands (dead client) is passed on
 # GPU test jobs are different from chat sessions: they hold the lease without a request in flight. Their only
 # automatic expiry is the hard backstop below; jobd releases them explicitly after cleanup.
@@ -197,7 +199,7 @@ def session_key(headers, body, ip):
 # its last response was: working (tool calls came back = the turn continues), waiting (an ask card opened for
 # a person), done (the reply ended with no tool calls). Pass-through requests never read or write this.
 _lease = {'engine': None, 'key': None, 'client': None, 'since': 0.0, 'last_req': 0.0, 'release_at': float('inf'), 'state': None,
-          'entered': False, 'busy': 0, 'job': None}  # busy: holder requests in flight; entered=True: lease was granted from the queue head; no request has landed for it yet
+          'entered': False, 'busy': 0, 'job': None, 'tool_since': None}  # tool_since: the holder's own tool call started (rh-queue); busy: holder requests in flight; entered=True: lease was granted from the queue head; no request has landed for it yet
 _queue = []  # FIFO sessions: [{'key': str, 'client': str, 'first': float, 'expire': float?}]
 # 'expire' is set only by a non-streaming 503: the entry keeps its place only while that session could still
 # return inside QUEUE_HOLD_S; past that it is a ghost and the next lease_update drops it. A waiter whose socket
@@ -311,6 +313,28 @@ def queue_add(entry):
         _queue.append(entry)
 
 
+def tool_holds(now):
+    """True while the holder's own tool call runs (the rh-queue drop-in reports it through POST /queue/tool) and the
+    queue head is another pi-family session or a GPU job: then the idle and fairness rules wait, up to TOOL_HOLD_MAX_S
+    per command (Ryan, 20 Dec 2026: a holder keeps the GPU while its own command runs). Any other waiter - a test
+    script with its own key, an 'fb:' one-shot - still gets the GPU by the old rules, so a tool that tests a model
+    through this broker never waits on its own session."""
+    since = _lease.get('tool_since')
+    if since is None or not _queue or now - since >= TOOL_HOLD_MAX_S:
+        return False
+    head = _queue[0].get('key') or ''
+    return bool(SESSION_KEY_RE.match(head)) or is_job_key(head)
+
+
+def stream_finished(tail):
+    """Did a streamed reply end properly? OpenAI chat/completions: a non-null finish_reason; Anthropic messages:
+    message_stop; Responses API: response.completed. A stream that just stops (engine crash, router reset) has none,
+    and pi reports 'Stream ended without finish_reason' (20 Dec 2026: such a cut was recorded as ok)."""
+    text = (tail or b'').decode('utf-8', 'replace')
+    return bool(re.search(r'"finish_reason"\s*:\s*"[^"]+"', text) or re.search(r'"type"\s*:\s*"message_stop"', text)
+                or 'response.completed' in text)
+
+
 def lease_release(now):
     """Why the holder may lose the lease now, or None. idle: no request for LEASE_IDLE_S. grace: a done/ask
     signal older than DONE/ASK_GRACE_S (release_at). max: LEASE_MAX_S of continuous holding. fairness: Ryan's
@@ -340,9 +364,9 @@ def lease_release(now):
         return 'unused'  # granted head never sent a request: dead lease, pass it to the live line
     if now >= _lease['release_at'] and _queue:
         return 'grace'
-    if not _lease.get('busy') and now - _lease['last_req'] >= LEASE_IDLE_S and _queue:
+    if not _lease.get('busy') and now - _lease['last_req'] >= LEASE_IDLE_S and _queue and not tool_holds(now):
         return 'idle'
-    if not _lease.get('busy') and now - _lease['since'] >= FAIR_HOLD_S and _queue:
+    if not _lease.get('busy') and now - _lease['since'] >= FAIR_HOLD_S and _queue and not tool_holds(now):
         return 'fairness'
     return None
 
@@ -385,7 +409,7 @@ def _lease_update(now):
     if reason == 'fairness':
         _queue.append({'key': old, 'client': old_client, 'first': now})
     _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None, entered=False,
-                  busy=0, job=None)
+                  busy=0, tool_since=None, job=None)
     if _queue:
         head = _queue.pop(0)
         job = dict(head['job']) if isinstance(head.get('job'), dict) else None
@@ -396,7 +420,7 @@ def _lease_update(now):
             job.pop('preparing_at', None)
             job.pop('prepare_token', None)
         _lease.update(engine=None, key=head['key'], client=head['client'], since=now, last_req=now, release_at=float('inf'),
-                      state='job' if job else 'working', entered=True, busy=0, job=job)
+                      state='job' if job else 'working', entered=True, busy=0, tool_since=None, job=job)
     log(f"queue: lease {(old or 'none')[:24]} ({old_client}) -> {_lease['key'][:24] if _lease['key'] else 'free'} "
         f"({reason})")
     _lease_cv.notify_all()
@@ -408,7 +432,7 @@ def lease_grant(key, client, now):
         if _lease['key']:  # raced: someone else took it a moment earlier
             return
         _lease.update(engine=None, key=key, client=client, since=now, last_req=now, release_at=float('inf'), state='working',
-                      entered=False, busy=0, job=None)  # a live request took the lease itself
+                      entered=False, busy=0, tool_since=None, job=None)  # a live request took the lease itself
         log(f'queue: lease to {client} ({key[:24]})')
         _lease_cv.notify_all()
 
@@ -468,7 +492,8 @@ def lease_snapshot():
         holder = None
         if _lease['key']:
             holder = dict(session=_lease['key'], client=_lease['client'], state=_lease['state'],
-                          hold_s=round(now - _lease['since'], 1), idle_s=round(now - _lease['last_req'], 1))
+                          hold_s=round(now - _lease['since'], 1), idle_s=round(now - _lease['last_req'], 1),
+                          tool_s=round(now - _lease['tool_since'], 1) if _lease.get('tool_since') is not None else None)
         job = current_job()
         if job is not None:
             for internal in ('ready', 'preparing', 'preparing_at', 'prepare_token'):
@@ -838,7 +863,7 @@ def refuse_job_grant(key, reason, token=None):
         remember_job_refusal(key, reason, now)
         if _lease.get('key') == key:
             _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'),
-                          state=None, entered=False, busy=0, job=None)
+                          state=None, entered=False, busy=0, tool_since=None, job=None)
         lease_update(now, locked=True)  # hand over to the other waiters
         _lease_cv.notify_all()
     log(f'queue: job grant refused for {key}: {reason}')
@@ -1455,6 +1480,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.queue_job_release(body)
         if self.command == 'POST' and qpath == '/queue/release':
             return self.queue_release(body)
+        if self.command == 'POST' and qpath == '/queue/tool':
+            return self.queue_tool(body)
         extra = {}
         if engine == 'auto':
             path = self.path.split('?', 1)[0].rstrip('/')
@@ -1612,11 +1639,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             headers = {k: v for k, v in headers.items() if k.lower() not in ('authorization', 'x-api-key')}
             headers.update(extra)
         conn = http.client.HTTPConnection(host, port, timeout=ai_monitor.SWITCH_TIMEOUT)
-        started = False
+        started = sse = False
         try:
             conn.request(self.command, self.path, body=body, headers=headers)
             upstream = conn.getresponse()
             started = True
+            sse = 'text/event-stream' in (upstream.getheader('Content-Type') or '')
             confirm_awake()  # any upstream answer (any engine, any status) proves the PC is up for the next 15 s
             if not getattr(self, '_sse_committed', False):
                 self.send_response(upstream.status, upstream.reason)
@@ -1670,7 +1698,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # done/waiting signal for the lease from the reply's own tail (finish_reason / ask tool call);
                     # forward() reports it (or the failure) through lease_finish once this request has ended.
                     self._lease_run[1:] = [bool(row.get('ok')), tail]
-                remember(dict(row, ttfb_s=first - t1 if first else None, wall_s=time.time() - t0, **(ai_history.timings(tail) if row['ok'] else {})))
+                hist = row
+                if row.get('ok') and sse and not stream_finished(tail):
+                    # the lease keeps the real result (a cut stream is not a finished turn); the history says failed
+                    hist = dict(row, ok=0)
+                    log(f'{self.command} {self.path} ({engine}): stream ended without a finish (engine cut it)')
+                remember(dict(hist, ttfb_s=first - t1 if first else None, wall_s=time.time() - t0, **(ai_history.timings(tail) if hist['ok'] else {})))
 
     do_GET = do_POST = do_PUT = do_DELETE = do_OPTIONS = forward
 
@@ -1768,7 +1801,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     remember_job_refusal(key, 'job released while preparation was running', now)
                 _queue[:] = [q for q in _queue if q.get('key') != key]
                 _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'),
-                              state=None, entered=False, busy=0, job=None)
+                              state=None, entered=False, busy=0, tool_since=None, job=None)
                 lease_update(now, locked=True)
                 payload = {'released': True, 'was': old, 'now_holder': _lease.get('key')}
                 new = _lease.get('key')
@@ -1811,12 +1844,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                       'done/idle rules release it')
             old = _lease['key']
             _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None,
-                          entered=False, busy=0)
+                          entered=False, busy=0, tool_since=None)
             lease_update(time.time(), locked=True)  # hand the freed lease to the queue head at once
             _lease_cv.notify_all()
             new = _lease['key']
         log(f'queue: lease released by action: {old[:24]} -> {new[:24] if new else "free"}')
         return self.reply_json(dict(released=True, was=old, now_holder=new))
+
+    def queue_tool(self, body):
+        """POST /queue/tool {"session": key, "running": true|false}: the rh-queue drop-in reports that the holder's own
+        tool call started (true) or its last one ended (false). Same guard as /queue/release. Only the holder's report
+        counts. Either edge restarts the idle clock: a long command that just ended is not idle, and the reply that
+        follows it lands within seconds."""
+        if self.headers.get('X-Dashboard-Action', '') != '1':
+            return self.fail(401, 'X-Dashboard-Action: 1 required')
+        try:
+            data = json.loads(body) if body else {}
+        except ValueError:
+            data = None
+        want = data.get('session') if isinstance(data, dict) else None
+        running = data.get('running') if isinstance(data, dict) else None
+        if not isinstance(want, str) or not want or not isinstance(running, bool):
+            return self.fail(400, 'body must be JSON {"session": key, "running": true|false}')
+        if not QUEUE_ENABLED:
+            return self.reply_json(dict(holder=False, reason='queue disabled'))
+        with _lease_cv:
+            now = time.time()
+            if want != _lease['key'] or is_job_key(want):
+                return self.reply_json(dict(holder=False))
+            _lease['last_req'] = max(_lease['last_req'], now)
+            if running:
+                if _lease.get('tool_since') is None:
+                    _lease['tool_since'] = now
+            else:
+                _lease['tool_since'] = None
+            lease_update(now, locked=True)
+            _lease_cv.notify_all()
+        return self.reply_json(dict(holder=True, running=running))
 
     def lease_wait(self, key, streaming, engine=None, pass_through=False):
         """Park until this session may run: (True, waited_s), or (False, waited_s) for a non-streaming caller past
