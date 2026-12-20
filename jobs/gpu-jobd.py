@@ -593,7 +593,7 @@ $files = @($paths | Sort-Object -Unique | ForEach-Object {{
 }})
 $logTail = @()
 if (Test-Path -LiteralPath {ps_quote(log_file)}) {{
-  $logTail = @(Get-Content -LiteralPath {ps_quote(log_file)} -Tail 60)
+  $logTail = @(Get-Content -LiteralPath {ps_quote(log_file)} -Tail 60 | ForEach-Object {{ [string]$_ }})
 }}
 'GPU_RESULTS=' + (ConvertTo-Json -InputObject @{{ files = [array]$files; log_tail = [array]$logTail }} -Compress -Depth 5)
 """

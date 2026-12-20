@@ -165,7 +165,7 @@ exit 0
 """
         self.assertEqual(self.pc.scripts[-1], expected)
 
-    def test_poll_script_casts_log_lines_to_strings(self):
+    def test_both_log_scripts_cast_lines_to_strings(self):
         job = self.submit()
         job['pid'] = 123
         job['log_file'] = job['result_dir'] + r'\job.log'
@@ -176,6 +176,9 @@ exit 0
             + "' -Tail 60 | ForEach-Object { [string]$_ })"
         )
         self.assertIn(expected, script)
+        self.manager.collect_results(job)
+        results_script = self.pc.scripts[-1]
+        self.assertIn(expected, results_script)
 
     def test_successful_job_runs_and_cleans_up(self):
         job = self.submit()
