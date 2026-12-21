@@ -11,3 +11,11 @@
 .gj-link { background: none; border: 0; padding: 8px 0; font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; }
 .gj-link.gj-bad { color: var(--warn); }
 .gj-log { margin: 4px 0 0; max-height: 45vh; overflow: auto; font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gj p { margin: 0; }
+.gj-h { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+.gj-done { display: flex; gap: 10px; align-items: baseline; width: 100%; min-height: 44px; padding: 10px 12px; text-align: left; font: inherit; font-size: 14px; color: inherit; background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; cursor: pointer; }
+.gj-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gj-when { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.gj h3 + .gj-done { border-top: 0; }
+.gj-h ~ .gj-done, .gj-h ~ .gj-job { margin-top: -10px; }
+.gj-h ~ .gj-job { margin-top: 0; }

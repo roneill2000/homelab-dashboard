@@ -57,6 +57,11 @@ class FakePC:
             return 'GPU_START=' + json.dumps({'pid': 123, 'rc': 0})
         if 'GPU_POLL=' in script:
             return 'GPU_POLL=' + json.dumps(self.poll)
+        if 'GPU_UNLOAD=' in script:
+            self.live_loaded, was = False, getattr(self, 'live_loaded', False)
+            return 'GPU_UNLOAD=' + json.dumps({'unloaded': [8096] if was else []})
+        if 'GPU_VRAM=' in script and getattr(self, 'live_loaded', False):
+            return 'GPU_VRAM=' + json.dumps({'vram_mib': 15000})
         if 'GPU_VRAM=' in script:
             return 'GPU_VRAM=' + json.dumps({'vram_mib': 100})
         if 'GPU_MANIFEST=' in script:
@@ -286,6 +291,18 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(outcome['state'], 'failed')
         self.assertIn('stalled', outcome['reason'])
         self.assertIn('waiting: loaded=False', outcome['reason'])
+
+    def test_a_cancel_unloads_the_live_engine_and_stays_cancelled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pc = FakePC()
+            pc.live_loaded = True
+            manager = make_manager(directory, pc=pc)
+            job = dict(manager.submit(g.validate_job(valid_data(), g.DEFAULT_PYTHON)))
+            job = manager.jobs[job['id']]
+            job.update(pid=1, started_epoch=time.time(), log_file='x', rc_file='y')
+            manager.cleanup_job(job, {'state': 'cancelled', 'reason': 'cancelled'})
+            self.assertEqual((job['state'], job['reason']), ('cancelled', 'cancelled'))
+            self.assertIn(':8096', job['notes'][-1])
 
     def test_stall_limit_zero_never_ends_the_job(self):
         self.assertEqual(self.run_quiet(stall_timeout_s=0)[0]['reason'], 'timeout')

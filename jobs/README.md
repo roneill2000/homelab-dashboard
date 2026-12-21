@@ -19,6 +19,7 @@ The service listens on `192.168.0.3:8996`. It accepts only `192.168.0.21` and `1
 - `args` is a list of strings, not a shell command. `%`, `!`, and double quotes are rejected to prevent cmd.exe expansion.
 - `timeout_s` defaults to 1800 seconds and has a maximum of 10800 seconds.
 - **Stalls:** a running job with no new log line, GPU use under 5%, no VRAM change and no CPU time in its process tree is marked `stalled_s` after 120 s and ended after `stall_timeout_s` (default 600, 60..10800, 0 = never). Repeating one line does not count as output.
+- Cleanup also unloads a live engine the job left loaded (cancel, crash), and says so in `notes`.
 - Up to three failed polls of the PC in a row are tolerated and noted in `notes`; the fourth fails the job.
 - The live engines load only on request: a script that uses one must `POST /v1/load` first. Waiting for `loaded=true` alone never ends.
 - One job runs at a time; at most three jobs are queued per session and eight total.

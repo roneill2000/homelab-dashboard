@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import {
-    buildGpuJob, formatPayload, jobdRequest, jobsView, pocketSessionId, readRecords, validateId, writeJson,
+    buildGpuJob, formatPayload, jobdRequest, jobsView, errorLine, pocketSessionId, readRecords, validateId, writeJson,
 } from "./gpu-job.ts";
 
 function tempDir(): string {
@@ -179,6 +179,14 @@ test("jobsView puts live jobs first, trims the log, and drops the session key", 
     assert.equal(view[0].log_tail.length, 40);
     assert.equal(view[0].log_tail.at(-1), "l59");
     assert.equal("session_key" in view[0], false);
+});
+
+test("errorLine finds what broke, not the exit code or later noise", () => {
+    const failed = (log_tail: string[]) => ({ state: "failed", reason: "process exited nonzero", log_tail });
+    assert.equal(errorLine(failed(["Traceback (most recent call last):", "ConnectionAbortedError: [WinError 10053] aborted",
+        "[baseline] probe rc=1; unloading x", "  unload: (200, {'error': None})"])), "ConnectionAbortedError: [WinError 10053] aborted");
+    assert.equal(errorLine(failed(["  waiting: loaded=False", "TIMEOUT waiting for engine load", "[baseline] engine stopped"])), "TIMEOUT waiting for engine load");
+    assert.equal(errorLine({ state: "failed", reason: "timeout", log_tail: ["ValueError: x"] }), undefined);
 });
 
 test("the status line prefers this session's running job and flags a stall", async () => {

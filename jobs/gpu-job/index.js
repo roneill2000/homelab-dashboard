@@ -14,6 +14,14 @@ const RECENT_MS = 10 * 60_000; // a finished job stays in the status line this l
 export const isLive = (job) => !TERMINAL.has(job.state);
 export const mins = (s) => (s < 90 ? `${Math.max(0, Math.round(s))} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
 
+/** "4:02 PM" today, "Dec 20, 4:02 PM" before. */
+export function when(iso, now = new Date()) {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return "";
+    const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return at.toDateString() === now.toDateString() ? time : `${at.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
 /** One job in a few words, with a tone: what the status line and the chip say. */
 export function describe(job, now = Date.now()) {
     const since = Date.parse(job.started ?? job.created);
@@ -80,6 +88,7 @@ export default function setup(pocket) {
     }
 
     function Job({ job }) {
+        const [more, setMore] = useState(false);
         const [asking, setAsking] = useState(false);
         const [open, setOpen] = useState(isLive(job));
         const now = describe(job);
@@ -89,8 +98,9 @@ export default function setup(pocket) {
             job.duration_s != null ? `took ${mins(job.duration_s)}` : null,
             isLive(job) && job.vram_mib != null ? `${(job.vram_mib / 1024).toFixed(1)} GiB VRAM` : null,
             isLive(job) && job.gpu_util != null ? `GPU ${job.gpu_util}%` : null,
-            job.rc != null ? `exit ${job.rc}` : null,
+            job.rc ? `exit ${job.rc}` : null,
         ].filter(Boolean);
+        const why = job.error_line ?? (job.reason === job.state ? null : job.reason);
         const cancel = async () => {
             setAsking(false);
             try {
@@ -102,10 +112,18 @@ export default function setup(pocket) {
             }
         };
 
+        if (!isLive(job) && !more) {
+            return html`<button class="gj-done" aria-expanded="false" onClick=${() => setMore(true)}>
+                <span class="gj-title">${job.title || "GPU test"}</span>
+                <span class="gj-when">${when(job.finished ?? job.updated)}</span>
+                <span class=${`gj-state ${now.tone ?? "ok"}`}>${now.words}</span>
+            </button>`;
+        }
+
         return html`<div class="gj-job">
             <div class="gj-head"><b>${job.title || "GPU test"}</b><span class=${`gj-state ${now.tone ?? "ok"}`}>${now.words}</span></div>
-            <div class="gj-meta">${facts.join(" · ")}${facts.length ? " · " : ""}${job.id}</div>
-            ${job.reason ? html`<div class="gj-reason">${job.reason}</div>` : null}
+            <div class="gj-meta">${[when(isLive(job) ? job.created : job.finished ?? job.updated), ...facts, job.id].filter(Boolean).join(" · ")}</div>
+            ${why ? html`<div class="gj-reason">${why}</div>` : null}
             <div class="gj-row">
                 <button class="gj-link" onClick=${() => setOpen(!open)}>${open ? "Hide log" : "Show log"}</button>
                 <button class="gj-link" onClick=${() => pocket.openConversation(Number(job.pocket_session))}>Open session</button>
@@ -114,6 +132,7 @@ export default function setup(pocket) {
                         ? html`<button class="gj-link gj-bad" onClick=${cancel}>Yes, cancel it</button><button class="gj-link" onClick=${() => setAsking(false)}>Keep running</button>`
                         : html`<button class="gj-link gj-bad" onClick=${() => setAsking(true)}>Cancel job</button>`
                     : null}
+                ${isLive(job) ? null : html`<button class="gj-link" onClick=${() => setMore(false)}>Close</button>`}
             </div>
             ${open ? html`<pre class="gj-log">${(job.log_tail ?? []).join("\n") || "No output yet."}</pre>` : null}
         </div>`;
@@ -126,10 +145,14 @@ export default function setup(pocket) {
             void poll();
             return () => listeners.delete(setNow);
         }, []);
+        const live = now.jobs.filter(isLive), done = now.jobs.filter((job) => !isLive(job));
         return html`<div class="gj">
             ${now.error ? html`<p class="gj-reason">The job service does not answer: ${now.error}</p>` : null}
             ${!now.jobs.length && !now.error ? html`<p class="gj-meta">No GPU jobs yet.</p>` : null}
-            ${now.jobs.map((job) => html`<${Job} key=${job.id} job=${job} />`)}
+            ${!live.length && done.length ? html`<p class="gj-meta">No GPU job is running.</p>` : null}
+            ${live.map((job) => html`<${Job} key=${job.id} job=${job} />`)}
+            ${done.length ? html`<h3 class="gj-h">Finished</h3>` : null}
+            ${done.map((job) => html`<${Job} key=${job.id} job=${job} />`)}
         </div>`;
     }
 

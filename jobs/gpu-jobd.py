@@ -592,6 +592,25 @@ foreach ($connection in $connections) {{
 """
         self.pc.run_ps(script, timeout=60)
 
+    def unload_live(self, job):
+        """A job may use a live engine, and a cancelled or crashed one leaves its model loaded: that VRAM never falls by
+        itself (21 Dec 2026: a cancel was reported as 'failed'). The job still holds the lease, so no chat uses it."""
+        script = r"""
+$unloaded = @()
+foreach ($port in 8090, 8095, 8096, 8098) {
+  try { $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3 } catch { continue }
+  if ($health.loaded -ne $true -and $health.loading -ne $true) { continue }
+  try {
+    Invoke-RestMethod -Uri "http://127.0.0.1:$port/unload" -Method Post -ContentType 'application/json' -Body '{}' -TimeoutSec 45 | Out-Null
+    $unloaded += $port
+  } catch { }
+}
+'GPU_UNLOAD=' + (ConvertTo-Json -InputObject @{ unloaded = [array]$unloaded } -Compress)
+"""
+        ports = self.pc.result(self.pc.run_ps(script, timeout=90), 'GPU_UNLOAD=').get('unloaded') or []
+        if ports:
+            job['notes'].append('unloaded the live engine the job left loaded: ' + ', '.join(':%s' % p for p in ports))
+
     def wait_vram(self, job):
         script = r"""
 $vram = $null
@@ -666,10 +685,11 @@ if (Test-Path -LiteralPath {ps_quote(log_file)}) {{
         steps = (
             ('kill process tree', self.kill_tree),
             ('kill listeners', self.kill_listeners),
+            ('unload live engines', self.unload_live),
             ('wait for VRAM', self.wait_vram),
         )
         for label, step in steps:
-            if label == 'wait for VRAM' and not (job.get('_preflight_done') or job.get('pid')):
+            if label in ('unload live engines', 'wait for VRAM') and not (job.get('_preflight_done') or job.get('pid')):
                 continue
             try:
                 step(job)

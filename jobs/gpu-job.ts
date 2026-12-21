@@ -149,6 +149,15 @@ export async function jobdRequest(baseUrl: string, path: string, init: any = {},
     return data;
 }
 
+/** The line that says why a job failed: the last error-looking line of its log (a traceback ends in one). */
+export function errorLine(job: any): string | undefined {
+    if (job?.state !== "failed" || job?.reason !== "process exited nonzero") return undefined;
+    const lines = (Array.isArray(job.log_tail) ? job.log_tail : []).map((x: any) => String(x).trim());
+    const hit = lines.findLast((x: string) => /^(\w+\.)*\w*(Error|Exception|Interrupt)\b(:|$)/.test(x)) ??
+        lines.findLast((x: string) => /\b(error|fatal|timeout|failed)\b/i.test(x) && !/^\s*unload/.test(x));
+    return hit?.slice(0, 300);
+}
+
 /** What the panel and PiP need of gpu-jobd's records: live jobs first, then the newest, with a short log. */
 export function jobsView(jobs: any[], limit = 12, logLines = 40): any[] {
     const at = (job: any) => String(job?.created ?? "");
@@ -160,7 +169,7 @@ export function jobsView(jobs: any[], limit = 12, logLines = 40): any[] {
             id: job.id, title: job.title, state: job.state, pocket_session: job.pocket_session,
             created: job.created, updated: job.updated, started: job.started, finished: job.finished,
             duration_s: job.duration_s, timeout_s: job.timeout_s, stalled_s: job.stalled_s, rc: job.rc,
-            reason: job.reason, vram_mib: job.vram_mib, gpu_util: job.gpu_util,
+            reason: job.reason, error_line: errorLine(job), vram_mib: job.vram_mib, gpu_util: job.gpu_util,
             cancel_requested: job.cancel_requested === true,
             log_tail: (Array.isArray(job.log_tail) ? job.log_tail : []).slice(-logLines).map((x: any) => String(x).slice(0, 500)),
         }));
