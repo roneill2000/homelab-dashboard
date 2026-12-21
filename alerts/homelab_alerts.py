@@ -891,6 +891,25 @@ def broker_check(ok=None):
                             'On LXC 104: systemctl restart homelab-gpu-broker; journalctl -u homelab-gpu-broker.', 4)}
 
 
+
+def dvr_check(status=None):
+    """iptv-dvr (LXC 102 :8791): service down, low disk, or a recording that failed."""
+    if status is None:
+        try:
+            with urllib.request.urlopen("http://192.168.0.13:8791/api/status", timeout=6) as r:
+                status = json.load(r)
+        except Exception:
+            return {"dvr-down": (True, "iptv-dvr is not answering",
+                "GET http://192.168.0.13:8791/api/status failed. On LXC 102: systemctl status iptv-dvr; journalctl -u iptv-dvr.", 4)}
+    out = {}
+    if status.get("low_disk"):
+        out["dvr-low-disk"] = (True, "iptv-dvr disk is low",
+            f"/mnt/UNRAID free {status.get('disk_free_bytes')} bytes, below the {status.get('disk_min_free_bytes')} byte floor. No new recordings start.", 3)
+    errs = [m for _t, m in (status.get("last_errors") or []) if "failed" in str(m).lower() or "no data" in str(m).lower()]
+    if errs:
+        out["dvr-failed"] = (True, "iptv-dvr recording failed", str(errs[-1])[:200], 3)
+    return out
+
 SPILL_UTIL_PCT = 85   # GPU busy...
 SPILL_POWER_W = 100   # ...but drawing little (7 Nov: spill ~85 W; healthy Gemma QAT dips to 117 W, median 220; CF 260+): a llama model that no longer fits VRAM (Windows moved part of it to RAM;
                       # measured ~85 W at 100 % with 1-60 tok/s; normal Cold Fusion/Gemma generation draws far more)
@@ -1427,6 +1446,7 @@ def main(argv):
     except Exception:
         pass
     current.update(broker_check())
+    current.update(dvr_check())
     current.update(gpu_spill_check())
     try:
         current.update(decode_regression_checks(now))
