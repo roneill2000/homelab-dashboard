@@ -160,7 +160,23 @@ def webui():
     return dict(version=str(result.get('version', ''))[:40])
 
 
+# Engines Ryan retired. Their ports are never contacted: Windows drops the packets (no refusal), so each check costs a
+# full timeout. 21 Dec 2026: the broker asks every engine before each request, and :8090 (Flash Smart, retired 19 Dec)
+# added 4.0 s to every turn of every local model for two days. Take a port out of here to bring its engine back.
+RETIRED_PORTS = frozenset({8090})
+CONNECT_TIMEOUT = 1.5  # a live PC accepts in ms; one lost SYN is retried after 1 s
+
+
+
+def reach(port):
+    """Open and close a connection to an engine's port, so a dead one fails after CONNECT_TIMEOUT, not fetch()'s 4 s."""
+    socket.create_connection(('192.168.0.12', port), timeout=CONNECT_TIMEOUT).close()
+
+
 def basalt(port=8090):
+    if port in RETIRED_PORTS:
+        raise ConnectionRefusedError(f'the engine on :{port} is retired')
+    reach(port)
     result = fetch(f'http://192.168.0.12:{port}/health')
     # The three Basalt servers answer the /health shape with service 'basalt'.
     if result.get('service') != 'basalt':

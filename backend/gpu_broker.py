@@ -1480,6 +1480,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = basalt_body(body)
         # A Basalt chat page has its own Load button; it must free the GPU of llama models first, like a request.
         load = engine in BASALT and self.command == 'POST' and self.path.split('?', 1)[0].rstrip('/') == '/load'
+        if (generate or load) and BASALT.get(engine) in ai_monitor.RETIRED_PORTS:
+            # refused before the queue and before any swap: it must not unload a working engine for one that is gone
+            return self.fail(410, 'This model is retired. Pick another one from /v1/models.')
         t0, held = time.time(), False
         row = dict(ts=t0, engine=engine, model=ai_history.model_of(body) if generate and body else None, ok=0,
                    status=None, client=client_ip(self.client_address[0]), queued_s=None)

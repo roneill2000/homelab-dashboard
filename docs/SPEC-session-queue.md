@@ -91,6 +91,8 @@ once evict each other on every turn: each turn re-reads the whole conversation (
   (switch failed, wake failed, upstream error) ends its hold at once (`lease_finish`): a failed Qwen4 load
   had kept its lease 'working' for 10 min. A Basalt load cut off by a server restart (the PC's resume task)
   waits for the server and is asked again (`load_basalt`, 3 attempts).
+- **21 Dec 2026: retired engines** go into `RETIRED_PORTS` (`ai_monitor.py`): never contacted, requests get 410. The
+  retired :8090 had added a 4.0 s timeout to every turn of every engine since 19 Dec.
 - **21 Dec 2026 (Ryan): fairness removed.** A working holder keeps the GPU until its turn ends, it is idle 180 s (`LEASE_IDLE_S`, was 60)
   (its own running tool counts as use), or the 4 h maximum. The next bullet is history.
 - **Fairness (`FAIR_HOLD_S = 900`, was 1800 until 15 Nov):** when the holder has held the lease longer than 15 min **and** someone is

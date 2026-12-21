@@ -9,6 +9,18 @@ from unittest.mock import patch
 import gpu_broker as g
 
 
+# Most tests here drive the 'basalt' engine (Flash, :8090) as a working one; it is retired since 19 Dec 2026.
+_retired = patch.object(g.ai_monitor, 'RETIRED_PORTS', frozenset())
+
+
+def setUpModule():
+    _retired.start()
+
+
+def tearDownModule():
+    _retired.stop()
+
+
 class FakePC(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     seen = []
@@ -346,6 +358,24 @@ class UnifiedPortTests(unittest.TestCase):
             self.assertEqual(self.post(NAMES['basalt'])[0], 200)
         ensure.assert_called_once_with('basalt', hold=True, model=g.FLASH_MODEL)
         self.assertIsNone(FakePC.seen[0][2])
+
+    def test_a_retired_engine_is_never_contacted_nor_swapped_in(self):
+        # 21 Dec 2026: probing the retired :8090 timed out for 4 s before every request to every other engine.
+        dialled = []
+        def dial(address, timeout=None):
+            dialled.append(address[1])
+            raise ConnectionRefusedError()
+        with patch.object(g.ai_monitor, 'RETIRED_PORTS', frozenset({8090})), \
+             patch.object(g.ai_monitor.socket, 'create_connection', dial):
+            for engine in g.BASALT:
+                self.assertFalse(g.basalt_loaded(engine))
+        self.assertEqual(dialled, [8095, 8096, 8098])
+        with patch.object(g.ai_monitor, 'RETIRED_PORTS', frozenset({8090})), patch.object(g, 'ensure') as ensure:
+            status, body = self.post(NAMES['basalt'])
+        self.assertEqual(status, 410)
+        self.assertIn(b'retired', body)
+        ensure.assert_not_called()
+        self.assertEqual(FakePC.seen, [])
 
     def test_llama_request_gets_the_brokers_token_not_the_clients(self):
         with patch.object(g, 'ensure') as ensure, patch.object(g, 'llama_ids', return_value=['gemma-4-26b-a4b']):

@@ -4,12 +4,20 @@ import unittest
 from unittest.mock import patch
 import ai_monitor as a
 
-_game_patch = None
+# The health replies here are fakes: no connection check, and Flash (:8090, retired 19 Dec 2026) still parses.
+_module_patches = [patch.object(a, 'game_paused_cached', return_value=False),
+                   patch.object(a, 'RETIRED_PORTS', frozenset()), patch.object(a, 'reach', lambda port: None)]
+
+
 def setUpModule():
- global _game_patch
- _game_patch = patch.object(a, 'game_paused_cached', return_value=False); _game_patch.start()
+    for p in _module_patches:
+        p.start()
+
+
 def tearDownModule():
- if _game_patch is not None: _game_patch.stop()
+    for p in _module_patches:
+        p.stop()
+
 
 class AITests(unittest.TestCase):
  def setUp(self):

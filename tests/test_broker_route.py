@@ -7,6 +7,20 @@ from unittest.mock import patch
 import gpu_broker
 
 
+# The health replies here are fakes: no connection check, and Flash (:8090, retired 19 Dec 2026) still parses.
+_offline = [patch.object(gpu_broker.ai_monitor, 'RETIRED_PORTS', frozenset()), patch.object(gpu_broker.ai_monitor, 'reach', lambda port: None)]
+
+
+def setUpModule():
+    for p in _offline:
+        p.start()
+
+
+def tearDownModule():
+    for p in _offline:
+        p.stop()
+
+
 class RouteTests(unittest.TestCase):
     # names injected straight into route(): deterministic, no HTTP.
 

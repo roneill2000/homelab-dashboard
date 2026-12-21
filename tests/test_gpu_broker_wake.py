@@ -10,6 +10,18 @@ from unittest.mock import patch
 import gpu_broker as g
 
 
+# Most tests here drive the 'basalt' engine (Flash, :8090) as a working one; it is retired since 19 Dec 2026.
+_retired = patch.object(g.ai_monitor, 'RETIRED_PORTS', frozenset())
+
+
+def setUpModule():
+    _retired.start()
+
+
+def tearDownModule():
+    _retired.stop()
+
+
 class Pure(unittest.TestCase):
     def setUp(self):
         # The 'PC confirmed awake' stamp is process state; every test starts unserved so probes are not skipped.
