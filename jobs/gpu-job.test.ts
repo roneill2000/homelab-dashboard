@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import {
-    buildGpuJob, formatPayload, jobdRequest, pocketSessionId, readRecords, validateId, writeJson,
+    buildGpuJob, formatPayload, jobdRequest, jobsView, pocketSessionId, readRecords, validateId, writeJson,
 } from "./gpu-job.ts";
 
 function tempDir(): string {
@@ -169,4 +169,29 @@ test("status, list, and cancel actions use the jobd API", async () => {
     assert.match(calls[1].url, /\?session=affinity-42$/);
     assert.match(calls[2].url, /\/jobs\/abc123\/cancel$/);
     rmSync(dir, { recursive: true, force: true });
+});
+
+test("jobsView puts live jobs first, trims the log, and drops the session key", () => {
+    const job = (id: string, state: string, created: string) =>
+        ({ id, state, created, session_key: "secret-ish", log_tail: Array.from({ length: 60 }, (_, i) => `l${i}`) });
+    const view = jobsView([job("a", "done", "2026-12-21T10"), job("b", "running", "2026-12-21T09"), job("c", "failed", "2026-12-21T11")]);
+    assert.deepEqual(view.map((each) => each.id), ["b", "c", "a"]);
+    assert.equal(view[0].log_tail.length, 40);
+    assert.equal(view[0].log_tail.at(-1), "l59");
+    assert.equal("session_key" in view[0], false);
+});
+
+test("the status line prefers this session's running job and flags a stall", async () => {
+    const { describe, pick } = await import("./gpu-job/index.js");
+    const now = Date.parse("2026-12-21T12:00:00Z");
+    const job = (id: string, state: string, session: string, extra = {}) =>
+        ({ id, state, pocket_session: session, created: "2026-12-21T11:50:00Z", updated: "2026-12-21T11:59:00Z", ...extra });
+    const jobs = [job("a", "running", "1"), job("b", "queued", "2"), job("c", "failed", "3")];
+    assert.equal(pick(jobs, 1, now)?.id, "a");
+    assert.equal(pick(jobs, 2, now)?.id, "b");
+    assert.equal(pick(jobs, null, now)?.id, "a");
+    assert.equal(pick([jobs[2]], 3, now)?.id, "c");
+    assert.equal(pick([jobs[2]], 1, now), undefined);
+    assert.equal(describe(job("a", "running", "1", { started: "2026-12-21T11:56:00Z" }), now).words, "running 4 min");
+    assert.deepEqual(describe(job("a", "running", "1", { stalled_s: 180 }), now), { words: "stalled 3 min", tone: "error" });
 });

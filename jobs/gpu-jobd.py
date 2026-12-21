@@ -34,6 +34,33 @@ DEFAULT_PYTHON = [
 ROOTS = ('H:\\llm\\', 'H:\\Basalt\\')
 TERMINAL = {'done', 'failed', 'cancelled', 'lost'}
 MAX_BODY = 1024 * 1024
+STALL_WARN_S = 120        # no sign of life for this long: the job is shown as stalled
+STALL_TIMEOUT_S = 600     # ... and this long ends it (per job: stall_timeout_s, 0 = never)
+POLL_FAILURES_MAX = 4     # polls of the PC that may fail in a row before the job is given up
+
+
+class Progress:
+    """Is a running job doing anything? Signs of life: a log line not seen before, GPU use, a VRAM change, or CPU time
+    in the job's process tree. A log that only repeats one line is not one (21 Dec 2026: two jobs held the GPU while
+    printing the same 'waiting: loaded=False' line; the first did so for its full 20 minutes)."""
+    def __init__(self, now):
+        self.seen, self.vram, self.cpu, self.at = set(), None, None, now
+
+    def update(self, poll, now):
+        lines = {str(x).strip() for x in poll.get('log_tail') or []} - {''}
+        alive = bool(lines - self.seen)
+        self.seen |= lines
+        alive = alive or (poll.get('gpu_util') or 0) >= 5
+        vram, cpu = poll.get('vram_mib'), poll.get('cpu_s')
+        if vram is not None:
+            alive = alive or (self.vram is not None and abs(vram - self.vram) >= 256)
+            self.vram = vram
+        if cpu is not None:
+            alive = alive or (self.cpu is not None and cpu - self.cpu >= 1)
+            self.cpu = cpu
+        if alive:
+            self.at = now
+        return now - self.at
 
 
 def now_iso():
@@ -96,6 +123,9 @@ def validate_job(data, allowlist):
     timeout = data.get('timeout_s', 1800)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 10800:
         raise ValueError('timeout_s must be between 1 and 10800 seconds')
+    stall = data.get('stall_timeout_s', STALL_TIMEOUT_S)
+    if isinstance(stall, bool) or not isinstance(stall, (int, float)) or not (stall == 0 or 60 <= stall <= 10800):
+        raise ValueError('stall_timeout_s must be 0 (never) or between 60 and 10800 seconds')
     python = norm_win(data['python'])
     allowed = {norm_win(x).lower() for x in allowlist if norm_win(x)}
     if python is None or python.lower() not in allowed:
@@ -114,7 +144,7 @@ def validate_job(data, allowlist):
         raise ValueError('args and script may not contain %, !, or double quotes (cmd.exe expansion)')
     return {'session_key': data['session_key'], 'pocket_session': data['pocket_session'],
             'title': title, 'python': python, 'script': script, 'args': args, 'cwd': cwd,
-            'timeout_s': int(timeout), 'results': clean_results}
+            'timeout_s': int(timeout), 'stall_timeout_s': int(stall), 'results': clean_results}
 
 
 def load_config(path=CONFIG_PATH):
@@ -459,6 +489,11 @@ $alive = @($all | Where-Object {{ $ids -contains $_.ProcessId }}).Count -gt 0
 $text = (& nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
 $vram = $null
 if ($null -ne $text -and $text.Trim() -match '^\d+') {{ $vram = [int]$matches[0] }}
+$text = (& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
+$util = $null
+if ($null -ne $text -and $text.Trim() -match '^\d+') {{ $util = [int]$matches[0] }}
+$cpu = 0.0
+$all | Where-Object {{ $ids -contains $_.ProcessId }} | ForEach-Object {{ $cpu += ([double]$_.KernelModeTime + [double]$_.UserModeTime) / 1e7 }}
 $game = Test-Path -LiteralPath 'C:\llm\service\paused-for-game.txt'
 $logTail = @()
 $logSize = 0
@@ -468,14 +503,31 @@ if (Test-Path -LiteralPath {ps_quote(job['log_file'])}) {{
 }}
 $rc = $null
 if (Test-Path -LiteralPath {ps_quote(job['rc_file'])}) {{ $rc = (Get-Content -LiteralPath {ps_quote(job['rc_file'])} -Raw).Trim() }}
-'GPU_POLL=' + (ConvertTo-Json -InputObject @{{ alive = $alive; vram_mib = $vram; game = [bool]$game; log_size = $logSize; log_tail = [array]$logTail; rc = $rc }} -Compress -Depth 5)
+'GPU_POLL=' + (ConvertTo-Json -InputObject @{{ alive = $alive; vram_mib = $vram; gpu_util = $util; cpu_s = [math]::Round($cpu, 1); game = [bool]$game; log_size = $logSize; log_tail = [array]$logTail; rc = $rc }} -Compress -Depth 5)
 """
 
     def poll_process(self, job):
+        progress, failures = Progress(time.time()), 0
         while not self.stopping.is_set():
             if job.get('cancel_requested'):
                 return {'state': 'cancelled', 'reason': 'cancelled'}
-            result = self.pc.result(self.pc.run_ps(self.poll_script(job), timeout=30), 'GPU_POLL=')
+            try:
+                result = self.pc.result(self.pc.run_ps(self.poll_script(job), timeout=30), 'GPU_POLL=')
+                failures = 0
+            except RuntimeError as exc:
+                failures += 1  # one slow or dropped SSH call must not kill a healthy job
+                job['notes'].append('poll failed (%d in a row): %s' % (failures, str(exc)[:200]))
+                self.save(job)
+                if failures >= POLL_FAILURES_MAX:
+                    raise
+                if time.time() - job.get('started_epoch', time.time()) >= job['timeout_s']:
+                    return {'state': 'failed', 'reason': 'timeout', 'rc': None}
+                with self.cv:
+                    self.cv.wait(getattr(self, 'poll_s', 15))
+                continue
+            quiet = progress.update(result, time.time())
+            job['gpu_util'] = result.get('gpu_util')
+            job['stalled_s'] = round(quiet) if quiet >= STALL_WARN_S else None
             job['log_tail'] = result.get('log_tail') or []
             job['vram_mib'] = result.get('vram_mib')
             job['log_size'] = result.get('log_size', 0)
@@ -490,6 +542,11 @@ if (Test-Path -LiteralPath {ps_quote(job['rc_file'])}) {{ $rc = (Get-Content -Li
                 return {'state': 'done' if rc == 0 else 'failed', 'reason': None if rc == 0 else 'process exited nonzero', 'rc': rc}
             if time.time() - job.get('started_epoch', time.time()) >= job['timeout_s']:
                 return {'state': 'failed', 'reason': 'timeout', 'rc': None}
+            limit = job.get('stall_timeout_s', STALL_TIMEOUT_S)
+            if limit and quiet >= limit:
+                last = next((x for x in reversed(job['log_tail']) if str(x).strip()), '(no output)')
+                return {'state': 'failed', 'rc': None,
+                        'reason': 'stalled: no new output and GPU and CPU idle for %d s; last line: %s' % (quiet, str(last).strip()[:200])}
             with self.cv:
                 self.cv.wait(getattr(self, 'poll_s', 15))
         return {'state': 'lost', 'reason': 'gpu-jobd stopped; cleanup required'}
@@ -653,6 +710,7 @@ if (Test-Path -LiteralPath {ps_quote(log_file)}) {{
         job['finished'] = now_iso()
         job['duration_s'] = round(time.time() - job['started_epoch'], 3) if job.get('started_epoch') else None
         job['_recovering'] = False
+        job['stalled_s'] = None
         self.save(job)
 
     def process_job(self, job):

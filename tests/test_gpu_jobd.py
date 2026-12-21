@@ -255,6 +255,67 @@ exit 0
         self.assertFalse(interrupted['_lease'])
 
 
+class ProgressTests(unittest.TestCase):
+    def poll(self, line='waiting', **kw):
+        return dict(dict(log_tail=[line], vram_mib=300, gpu_util=0, cpu_s=2.0), **kw)
+
+    def test_a_repeated_line_is_not_progress(self):
+        p = g.Progress(0)
+        self.assertEqual(p.update(self.poll(), 15), 0)
+        self.assertEqual(p.update(self.poll(log_tail=['waiting'] * 40), 615), 600)
+
+    def test_each_sign_of_life_resets_the_clock(self):
+        for sign in ({'log_tail': ['waiting', 'step 2']}, {'gpu_util': 40}, {'vram_mib': 900}, {'cpu_s': 9.0}):
+            p = g.Progress(0)
+            p.update(self.poll(), 15)
+            with self.subTest(sign=sign):
+                self.assertEqual(p.update(self.poll(**sign), 500), 0)
+
+    def run_quiet(self, **limits):
+        with tempfile.TemporaryDirectory() as directory:
+            pc = FakePC()
+            pc.poll = dict(pc.poll, alive=True, rc=None, log_tail=['waiting: loaded=False'], gpu_util=0, cpu_s=1.0)
+            manager = make_manager(directory, pc=pc)
+            manager.poll_s = 0.01
+            manager.save = lambda job: None
+            job = dict(id='a', pid=1, notes=[], log_file='x', rc_file='y', started_epoch=time.time(), timeout_s=1, **limits)
+            return manager.poll_process(job), job
+
+    def test_a_stalled_job_fails_with_its_last_line(self):
+        outcome, job = self.run_quiet(stall_timeout_s=0.2)
+        self.assertEqual(outcome['state'], 'failed')
+        self.assertIn('stalled', outcome['reason'])
+        self.assertIn('waiting: loaded=False', outcome['reason'])
+
+    def test_stall_limit_zero_never_ends_the_job(self):
+        self.assertEqual(self.run_quiet(stall_timeout_s=0)[0]['reason'], 'timeout')
+
+    def test_one_failed_poll_is_survived_and_four_are_not(self):
+        for failures, survives in ((1, True), (g.POLL_FAILURES_MAX, False)):
+            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as directory:
+                pc, left, real = FakePC(), [failures], FakePC.run_ps
+                def flaky(script, timeout=60, pc=pc, left=left):
+                    if 'GPU_POLL=' in script and left[0]:
+                        left[0] -= 1
+                        raise RuntimeError('pcps failed or timed out')
+                    return real(pc, script, timeout)
+                pc.run_ps = flaky
+                manager = make_manager(directory, pc=pc)
+                manager.poll_s = 0.01
+                job = dict(id='a', pid=1, notes=[], log_file='x', rc_file='y', started_epoch=time.time(), timeout_s=30)
+                if survives:
+                    self.assertEqual(manager.poll_process(job)['state'], 'done')
+                    self.assertEqual(len(job['notes']), 1)
+                else:
+                    self.assertRaises(RuntimeError, manager.poll_process, job)
+
+    def test_stall_timeout_is_validated(self):
+        self.assertEqual(g.validate_job(valid_data(), g.DEFAULT_PYTHON)['stall_timeout_s'], g.STALL_TIMEOUT_S)
+        self.assertEqual(g.validate_job(dict(valid_data(), stall_timeout_s=0), g.DEFAULT_PYTHON)['stall_timeout_s'], 0)
+        for bad in (5, 99999, True, 'x'):
+            self.assertRaises(ValueError, g.validate_job, dict(valid_data(), stall_timeout_s=bad), g.DEFAULT_PYTHON)
+
+
 class HTTPTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

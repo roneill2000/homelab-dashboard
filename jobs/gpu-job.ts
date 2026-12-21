@@ -149,6 +149,23 @@ export async function jobdRequest(baseUrl: string, path: string, init: any = {},
     return data;
 }
 
+/** What the panel and PiP need of gpu-jobd's records: live jobs first, then the newest, with a short log. */
+export function jobsView(jobs: any[], limit = 12, logLines = 40): any[] {
+    const at = (job: any) => String(job?.created ?? "");
+    const live = (job: any) => !TERMINAL.has(job?.state);
+    return [...jobs]
+        .sort((a, b) => Number(live(b)) - Number(live(a)) || at(b).localeCompare(at(a)))
+        .slice(0, limit)
+        .map((job) => ({
+            id: job.id, title: job.title, state: job.state, pocket_session: job.pocket_session,
+            created: job.created, updated: job.updated, started: job.started, finished: job.finished,
+            duration_s: job.duration_s, timeout_s: job.timeout_s, stalled_s: job.stalled_s, rc: job.rc,
+            reason: job.reason, vram_mib: job.vram_mib, gpu_util: job.gpu_util,
+            cancel_requested: job.cancel_requested === true,
+            log_tail: (Array.isArray(job.log_tail) ? job.log_tail : []).slice(-logLines).map((x: any) => String(x).slice(0, 500)),
+        }));
+}
+
 export type GpuJobOptions = {
     stateDir?: string;
     baseUrl?: string;
@@ -218,7 +235,10 @@ export function buildGpuJob(host: any, options: GpuJobOptions = {}) {
             "session_key and pocket_session from this Pocket session; provide python, script, cwd, and optional args, " +
             "results, title, timeout_s. Only local models need it; a Claude model in pi may also use it. After submit, " +
             "end your turn now and do not call GPU or engine commands. You will get one [via gpu-job] message with the " +
-            "results; your next reply reloads the model through the broker.",
+            "results; your next reply reloads the model through the broker. Every engine is unloaded when the job starts, and " +
+            "the live engines load only on request: a script that uses one must POST /v1/load first, not wait for it. Print " +
+            "a new line at each step: a job with no new output and an idle GPU and CPU is ended after stall_timeout_s. Try a " +
+            "new script with a short timeout_s and small inputs before a long run.",
         parameters: obj({
             action: str({ description: "submit, status, cancel, or list." }),
             id: opt(str({ description: "Job id for status or cancel." })),
@@ -227,6 +247,7 @@ export function buildGpuJob(host: any, options: GpuJobOptions = {}) {
             args: opt(arr(str())),
             cwd: opt(str({ description: "Working directory under H:\\llm\\ or H:\\Basalt\\." })),
             timeout_s: opt(num({ description: "1..10800 seconds; default 1800." })),
+            stall_timeout_s: opt(num({ description: "End the job after this long without a sign of life: 60..10800, 0 = never; default 600." })),
             results: opt(arr(str({ description: "Additional result paths under H:\\llm\\ or H:\\Basalt\\." }))),
             title: opt(str()),
         }),
@@ -254,6 +275,7 @@ export function buildGpuJob(host: any, options: GpuJobOptions = {}) {
                         session_key: key, pocket_session: String(conversationId), title: args.title ?? "GPU test",
                         python: args.python, script: args.script, args: args.args ?? [], cwd: args.cwd,
                         timeout_s: args.timeout_s ?? 1800, results: args.results ?? [],
+                        ...(args.stall_timeout_s === undefined ? {} : { stall_timeout_s: args.stall_timeout_s }),
                     }),
                 });
                 const id = validateId(response.id);
@@ -299,5 +321,16 @@ export default function createGpuJob(host: any, web: any) {
     }, POLL_MS);
     if (typeof web.onDispose === "function") web.onDispose(() => clearInterval(timer));
     void built.scanOnce().catch(() => {});
+    // The browser half (21 Dec 2026): status item, session chip and the "GPU jobs" panel.
+    if (typeof web.route === "function" && typeof web.client === "function") {
+        web.route("GET", "jobs", async () => ({ jobs: jobsView((await built.request("/jobs")).jobs ?? []) }), { access: "owner" });
+        web.route("POST", "jobs/:id/cancel", async (request: any) => {
+            const id = String(request.params?.id ?? "");
+            if (!ID_RE.test(id)) throw web.error(400, "bad job id");
+            const job = await built.request(`/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
+            return { id, state: job.state, cancel_requested: true };
+        }, { access: "owner" });
+        web.client("gpu-job", { access: "owner" });
+    }
     return defineExtension({ name: "gpu-job", tools: built.tools, sections: [built.section] });
 }

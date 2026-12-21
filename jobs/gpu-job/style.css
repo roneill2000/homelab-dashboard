@@ -1,0 +1,13 @@
+.gj { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto; }
+.gj-job { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.gj-head { display: flex; gap: 8px; align-items: baseline; }
+.gj-head b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.gj-state { font-size: 12px; white-space: nowrap; color: var(--ok); }
+.gj-state.muted { color: var(--muted); }
+.gj-state.error, .gj-reason, .gj-bad { color: var(--warn); }
+.gj-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.gj-reason { font-size: 13px; margin-top: 6px; overflow-wrap: anywhere; }
+.gj-row { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 4px; }
+.gj-link { background: none; border: 0; padding: 8px 0; font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; }
+.gj-link.gj-bad { color: var(--warn); }
+.gj-log { margin: 4px 0 0; max-height: 45vh; overflow: auto; font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
