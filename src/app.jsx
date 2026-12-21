@@ -413,7 +413,6 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
  const qErr=d=>typeof d?.error==='string'?d.error:d?.error?.message||null;
  const qWho=x=>{const people=[queue?.holder,...(queue?.queue||[])].filter(Boolean);const n=queueClients[x?.client]||x?.client||'a session';return people.filter(y=>y.client===x?.client).length>1&&x?.session?`${n} · …${String(x.session).slice(-4)}`:n};
  const who=qWho;
- const turnLeft=h=>h&&queue?.enabled&&(queue.queue||[]).length&&valid(h.hold_s)?Math.max(0,queueTurnS-h.hold_s):null;
  async function runPause(v){window.dispatchEvent(new Event('homelab-ai-action'));setPausing(true);try{const d=await postAction('/api/action/ai-pause',{paused:v});ask(null);if(d.ok)notify(v?'AI paused: models unloaded, requests held until you resume.':'Local AI is running again.');else notify(qErr(d)||'The pause state could not be set.');refreshQueue?.()}catch{ask(null);notify('The pause state could not be set.');}finally{setPausing(false)}}
  function togglePause(){const v=!paused;ask({type:'ai-pause',icon:v?'pause':'play_arrow',title:v?'Unload models & pause AI?':'Resume Local AI?',text:v?'Unloads any model in RTX 5070 Ti VRAM and holds incoming pi, Pocket and Open WebUI requests until you resume. Useful before launching a game.':'Allows pi, Pocket and Open WebUI requests to load models on the gaming PC again.',confirmLabel:v?'Pause AI · Free VRAM':'Resume AI',run:()=>runPause(v)})}
  async function runUnload(){window.dispatchEvent(new Event('homelab-ai-action'));setUnloading(true);try{const d=await postAction('/api/action/ai-unload',{});ask(null);if(d.ok){const u=d.unloaded||{};const vals=Object.values(u);const failed=Object.entries(u).filter(([,v])=>v==='failed').map(([k])=>k);notify(failed.length?`Unload finished with errors (${failed.join(', ')}).`:vals.length&&vals.every(v=>v==='unreachable')?'Gaming PC engines unreachable (PC asleep or off).':'All AI engines unloaded — RAM & VRAM free.');}else notify(qErr(d)||'The engines could not be unloaded.');refreshQueue?.()}catch{ask(null);notify('The engines could not be unloaded.');}finally{setUnloading(false)}}
@@ -474,7 +473,6 @@ function LocalAI({ai,gpu,live:liveFeed,queue,liveErr,queueErr,power,ask,notify,r
      <span className="ai-queue-bar__state">{job?'job running':queue.holder?(queue.holder.state==='working'?'working':queue.holder.state==='waiting'?'waiting on you':`idle ${dur(queue.holder.idle_s)}`):queue.enabled?(queue.queue?.length?`${queue.queue.length} waiting`:'No one waiting'):'Queue off: requests run as they arrive'}</span>
      {queue.enabled&&queue.queue?.length>0&&<span className="ai-queue-bar__wait">{queue.queue.length} waiting</span>}
      {queue.holder&&!job&&<button className="m3-btn m3-btn--text m3-state text-button" disabled={releasing} onClick={()=>askRelease(queue.holder)}>{queue.holder.state==='working'?'Force release':'Release lease'}</button>}
-     {queue.holder&&queue.enabled&&queue.queue?.length>0&&turnLeft(queue.holder)!==null&&<span className="ai-queue-bar__wait">next turn in about {dur(turnLeft(queue.holder))}</span>}
     </div>}
     <div className="ai-task__actions">{power}<button className={'m3-btn m3-btn--tonal m3-state secondary-button ai-pause-toggle'+(paused?' is-paused':'')} onClick={togglePause} disabled={pausing||unloading||!queue||(!pcOnline&&!paused)} title={paused?'Resume Local AI':!pcOnline?'The gaming PC is asleep or off':'Free the GPU for gaming'}>{paused?'Resume AI':'Pause AI · Free VRAM'}</button><button className="m3-btn m3-btn--tonal m3-state secondary-button ai-unload-all" onClick={confirmUnload} disabled={unloading||pausing||!pcOnline} title={!pcOnline?'The gaming PC is asleep or off':'Free VRAM and system RAM without pausing AI'}>{unloading?'Unloading…':'Unload all'}</button><span className="ai-task__links"><a className="m3-btn m3-btn--text m3-state text-button ai-launch" href={serviceUrl('openwebui')||'https://ai.lan'} target="_blank" rel="noreferrer">Open WebUI <Icon name="external" size={16}/></a></span></div>
     <SourceNote source={web}/>
@@ -511,10 +509,9 @@ function TableScroll({children}){
   return()=>{el.removeEventListener('scroll',upd);ro&&ro.disconnect()}},[]);
  return <div ref={ref} className={'table-scroll'+edge}>{children}</div>}
 const secs=v=>valid(v)?(v<10?`${num(v,1)} s`:`${num(v)} s`):'—';
-// GPU queue card: friendly client names (broker CLIENTS), human durations, the broker's fairness turn (FAIR_HOLD_S).
+// GPU queue card: friendly client names (broker CLIENTS), human durations.
 const queueClients={'192.168.0.21':'pi (agents)','192.168.0.16':'Open WebUI','192.168.0.4':'Ask AI · Unraid','192.168.0.3':'Proxmox','192.168.0.2':'Dashboard','127.0.0.1':'Dashboard'};
 const webuiUrl=serviceUrl('openwebui')||'https://ai.lan';
-const queueTurnS=900;
 const dur=v=>!valid(v)?'—':v<90?`${Math.round(v)} s`:v<3600?`${Math.round(v/60)} min`:`${Math.floor(v/3600)} h${Math.round(v%3600/60)?` ${Math.round(v%3600/60)} min`:''}`;
 // Request history (redesigned 18 Nov 2026, Ryan): one card per engine for the week, then recent requests grouped into
 // sessions (same model, no gap over 10 min; built by ai_history.sessions_of), each a disclosure with its requests.

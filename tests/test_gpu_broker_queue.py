@@ -1,6 +1,6 @@
 """Session lease + queue rules (SPEC-session-queue, 14 Nov 2026). Socket tests use a stub engine and patched
 small constants (same shape as Phase 1's 600/600/600/1800/4h/120/15 s); the lease state machine is checked
-with an explicit fake `now`, so grace/idle/fairness/max boundaries are tested to the second, not by sleeping."""
+with an explicit fake `now`, so grace/idle/max boundaries are tested to the second, not by sleeping."""
 import http.client
 import http.server
 import json
@@ -100,7 +100,7 @@ class QueueIT(unittest.TestCase):
         self.patches = [patch.object(g, 'QUEUE_ENABLED', True), patch.object(g, 'QUEUE_KEEPALIVE_S', 0.05),
                         patch.object(g, 'GRANTED_UNUSED_S', 0.2),
                         patch.object(g, 'DONE_GRACE_S', 0.3), patch.object(g, 'ASK_GRACE_S', 0.3),
-                        patch.object(g, 'LEASE_IDLE_S', 0.3), patch.object(g, 'FAIR_HOLD_S', 0.5),
+                        patch.object(g, 'LEASE_IDLE_S', 0.3),
                         patch.object(g, 'LEASE_MAX_S', 1.0), patch.object(g, 'QUEUE_HOLD_S', 0.3),
                         patch.object(g.pc_net, 'pc_awake', return_value=True),
                         patch.object(g, 'llama_ids', return_value=[]),
@@ -223,10 +223,10 @@ class QueueIT(unittest.TestCase):
         self.assertEqual(StubEngine.seen, ['A', None, 'A'])
 
     def test_non_streaming_wait_caps_at_503_retry_after_and_keeps_its_place(self):
-        for name, val in (('LEASE_IDLE_S', 5.0), ('LEASE_MAX_S', 5.0), ('FAIR_HOLD_S', 5.0)):
+        for name, val in (('LEASE_IDLE_S', 5.0), ('LEASE_MAX_S', 5.0)):
             patch.object(g, name, val).start()
         self.addCleanup(lambda: [setattr(g, n, v) for n, v in
-                                 (('LEASE_IDLE_S', 600), ('LEASE_MAX_S', 4 * 3600), ('FAIR_HOLD_S', 900))])
+                                 (('LEASE_IDLE_S', 600), ('LEASE_MAX_S', 4 * 3600))])
         with closing(self.conn()) as c:
             self.assertEqual(send_recv(c, 'T')[0], 200)  # working holder (bash tool call)
         with closing(self.conn()) as c:
@@ -240,26 +240,6 @@ class QueueIT(unittest.TestCase):
         with closing(self.conn()) as c:
             self.assertEqual(send_recv(c, 'B2', stream=False)[0], 200)  # the retry is the head: granted
         self.assertEqual(StubEngine.seen[-1], 'B2')
-
-    def test_fairness_demotes_the_holder_to_the_back_of_the_queue(self):
-        # Widen idle/max/hold for this test only: the holder must not idle out before fairness fires.
-        for name, val in (('LEASE_IDLE_S', 5.0), ('LEASE_MAX_S', 5.0), ('QUEUE_HOLD_S', 5.0)):
-            patch.object(g, name, val).start()
-        self.addCleanup(lambda: [setattr(g, n, v) for n, v in
-                                 (('LEASE_IDLE_S', 600), ('LEASE_MAX_S', 4 * 3600), ('QUEUE_HOLD_S', 120))])
-        with closing(self.conn()) as c:
-            self.assertEqual(send_recv(c, 'T')[0], 200)  # holder working (bash tool call)
-        tb, boxB = self.thread_send('B')  # B queues behind the working holder
-        time.sleep(0.6)  # past FAIR_HOLD_S (0.5) with B waiting
-        tc, boxC = self.thread_send('T')  # holder's next request: demoted to the back, it parks
-        time.sleep(0.15)
-        snap = g.lease_snapshot()
-        self.assertEqual(snap['holder']['session'], 'B')  # the queue head took the lease...
-        self.assertEqual([q['session'] for q in snap['queue']], ['T'])  # demoted holder is last in line
-        for t, box in ((tb, boxB), (tc, boxC)):
-            t.join(8)
-            self.assertEqual(box['result'][0], 200)  # B served now; T served after B's done-grace
-        self.assertEqual(StubEngine.seen, ['T', 'B', 'T'])
 
     def test_lease_max_cuts_a_stuck_holder_even_without_a_waiter(self):
         with closing(self.conn()) as c:
@@ -349,7 +329,7 @@ class QueueIT(unittest.TestCase):
 
     def test_a_503_never_retried_does_not_block_the_line(self):
         # The holder stays working (idle far away): B2 must reach the 503, and its never-retried entry must not
-        # hold up C. C's path: fairness demotes T, the ghost B2 gets head, the unused rule cuts it at once.
+        # hold up C. C's path: LEASE_MAX_S (1 s here) cuts T, the ghost B2 gets head, the unused rule cuts it at once.
         patch.object(g, 'LEASE_IDLE_S', 5.0).start()
         self.addCleanup(setattr, g, 'LEASE_IDLE_S', 600)
         with closing(self.conn()) as c:
@@ -529,8 +509,6 @@ class QueueIT(unittest.TestCase):
         # it: with the re-check the waiter serves ~0.5 s after the release; without it, ~2 s after (a full tick).
         patch.object(g, 'LEASE_IDLE_S', 30.0).start()
         self.addCleanup(setattr, g, 'LEASE_IDLE_S', 600)
-        patch.object(g, 'FAIR_HOLD_S', 30.0).start()
-        self.addCleanup(setattr, g, 'FAIR_HOLD_S', 900)
         patch.object(g, 'GRANTED_UNUSED_S', 30.0).start()
         self.addCleanup(setattr, g, 'GRANTED_UNUSED_S', 30)
         patch.object(g, 'LEASE_MAX_S', 60.0).start()
@@ -622,7 +600,7 @@ class QueueIT(unittest.TestCase):
 
 
 class LeaseClock(unittest.TestCase):
-    """The real 600/600/600/1800/4h rules at their exact boundaries, driven by an explicit now."""
+    """The real grace/idle/4h rules at their exact boundaries, driven by an explicit now."""
     def setUp(self):
         for k, v in (('key', None), ('client', None), ('since', 0.0), ('last_req', 0.0),
                      ('release_at', float('inf')), ('state', None), ('entered', False), ('engine', None), ('busy', 0),
@@ -637,17 +615,16 @@ class LeaseClock(unittest.TestCase):
         g.lease_grant(self.U1, 'x', 0)
         g._lease['tool_since'] = 5  # the holder's own command started (POST /queue/tool running=true)
         g._queue.append({'key': self.U2, 'client': 'x', 'first': 6})
-        self.assertIsNone(g.lease_release(100))   # past LEASE_IDLE_S: no idle hand-over while the tool runs
-        self.assertIsNone(g.lease_release(400))   # past FAIR_HOLD_S: no fairness hand-over either
+        self.assertIsNone(g.lease_release(g.LEASE_IDLE_S + 40))   # past LEASE_IDLE_S: no idle hand-over while the tool runs
         self.assertEqual(g.lease_release(5 + g.TOOL_HOLD_MAX_S), 'idle')  # the per-command cap ends the hold
         g._lease['tool_since'] = None               # tool ended: the old rules apply again at once
-        self.assertEqual(g.lease_release(100), 'idle')
+        self.assertEqual(g.lease_release(g.LEASE_IDLE_S + 40), 'idle')
 
     def test_running_tool_also_waits_for_a_gpu_job(self):
         g.lease_grant(self.U1, 'x', 0)
         g._lease['tool_since'] = 5
         g._queue.append({'key': 'job:abc', 'client': 'x', 'first': 6})
-        self.assertIsNone(g.lease_release(100))
+        self.assertIsNone(g.lease_release(g.LEASE_IDLE_S + 40))
 
     def test_running_tool_never_holds_against_a_test_script(self):
         # a tool that tests a model through the broker uses its own key: it must not wait on its own session
@@ -656,7 +633,7 @@ class LeaseClock(unittest.TestCase):
         for key in ('claude-rca-glimmer', 'fb:0123456789abcdef0123'):
             del g._queue[:]
             g._queue.append({'key': key, 'client': 'x', 'first': 6})
-            self.assertEqual(g.lease_release(100), 'idle')
+            self.assertEqual(g.lease_release(g.LEASE_IDLE_S + 40), 'idle')
 
     def test_a_new_holder_starts_without_a_tool_flag(self):
         g.lease_grant(self.U1, 'x', 0)
@@ -744,12 +721,12 @@ class LeaseClock(unittest.TestCase):
         g._queue.append({'key': 'B', 'client': 'x', 'first': 605})
         self.assertEqual(g.lease_release(605), 'grace')  # now the hand-over can happen
 
-    def test_working_holder_graces_never_only_idle_fairness_max(self):
+    def test_working_holder_graces_never_only_idle_max(self):
         g.lease_grant('A', 'x', 0)
         g.lease_end(10, 'working', 'A')
         self.assertIsNone(g.lease_release(1799))
         g._queue.append({'key': 'B', 'client': 'x', 'first': 1800})
-        self.assertEqual(g.lease_release(1800), 'idle')  # 1800 s of no request: idle (600) beats fairness (1800)
+        self.assertEqual(g.lease_release(1800), 'idle')  # 1800 s of no request: idle
 
     def test_idle_with_a_waiter_releases_at_the_second(self):
         g.lease_grant('A', 'x', 0)
@@ -758,33 +735,22 @@ class LeaseClock(unittest.TestCase):
         self.assertIsNone(g.lease_release(idle - 1))
         self.assertEqual(g.lease_release(idle), 'idle')
         g._lease['busy'] = 1
-        self.assertIsNone(g.lease_release(g.FAIR_HOLD_S - 1))  # a request in flight is never idle
+        self.assertIsNone(g.lease_release(299))  # a request in flight is never idle
         g._lease['busy'] = 0
         g.lease_update(idle)
         self.assertEqual(g._lease['key'], 'B')
 
-    def test_fairness_waits_for_in_flight_request_to_finish(self):
+    def test_a_working_holder_is_never_timed_out_by_a_waiter(self):
+        # 21 Dec 2026 (Ryan): no fairness hand-over. A chat 14 min into its turn lost the GPU 1.4 s after a prompt
+        # landed in another chat, and two busy chats swapped engines every 5 min.
         g.lease_grant('A', 'x', 0)
-        g._lease['busy'] = 1
-        g._lease['last_req'] = g.FAIR_HOLD_S
-        g._queue.append({'key': 'B', 'client': 'x', 'first': g.FAIR_HOLD_S})
-        # Past FAIR_HOLD_S, but A has a request in flight: do not preempt mid-generation.
-        self.assertIsNone(g.lease_release(g.FAIR_HOLD_S + 10))
-        g.lease_update(g.FAIR_HOLD_S + 10)
-        self.assertEqual(g._lease['key'], 'A')
-        # The moment A's generation ends (even mid-turn / working), fairness hands over at once.
-        g.lease_finish(g.FAIR_HOLD_S + 12, 'A', True, True, b'')
+        g._queue.append({'key': 'B', 'client': 'x', 'first': 1})
+        for now in range(30, 4 * 3600 - 60, 30):
+            g._lease['last_req'] = now - 5  # A between two requests of a long turn
+            g.lease_update(now)
+            self.assertEqual(g._lease['key'], 'A')
+        g.lease_finish(now, 'A', True, True, b'"finish_reason":"stop"')  # its turn ends: B gets the GPU at once
         self.assertEqual(g._lease['key'], 'B')
-        self.assertEqual([q['key'] for q in g._queue], ['A'])
-
-    def test_fairness_handover_puts_the_demoted_holder_last_in_line(self):
-        g.lease_grant('A', 'x', 0)
-        g.lease_end(10, 'working', 'A')
-        g._queue.append({'key': 'B', 'client': 'x', 'first': 600})  # fresh waiter (idle would grab at 600 first)
-        g._lease['last_req'] = 1800  # holder kept requesting (working): no idle; only fairness applies
-        g.lease_update(1801)
-        self.assertEqual(g._lease['key'], 'B')
-        self.assertEqual([q['key'] for q in g._queue], ['A'])
 
     def test_max_hold_4h_cuts_even_without_a_waiter(self):
         g.lease_grant('A', 'x', 0)
@@ -810,7 +776,7 @@ class GhostRules(unittest.TestCase):
         del g._queue[:]
         self.patches = [patch.object(g, 'QUEUE_ENABLED', True), patch.object(g, 'QUEUE_KEEPALIVE_S', 0.05),
                         patch.object(g, 'GRANTED_UNUSED_S', 0.3), patch.object(g, 'LEASE_IDLE_S', 5.0),
-                        patch.object(g, 'FAIR_HOLD_S', 100.0), patch.object(g, 'LEASE_MAX_S', 100.0)]
+                        patch.object(g, 'LEASE_MAX_S', 100.0)]
         for p in self.patches:
             p.start()
         self.addCleanup(lambda: [p.stop() for p in reversed(self.patches)])

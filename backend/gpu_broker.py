@@ -106,19 +106,20 @@ def client_allowed(address):
 QUEUE_ENABLED = os.environ.get('QUEUE_ENABLED', '0').strip().lower() in ('1', 'true', 'on', 'yes')
 # 7 Dec 2026 (Ryan: "allow new sessions to just work"): a holder keeps the GPU only while it is using it. A waiting
 # session gets the lease as soon as the holder's turn ends (no grace), when the holder has had no request in
-# flight for LEASE_IDLE_S mid-turn (a long tool run), or after FAIR_HOLD_S of continuous holding. Losing the lease
+# flight for LEASE_IDLE_S mid-turn (a long tool run). Losing the lease
 # costs the old session one re-read of its history when it comes back (27B ~1,550 tok/s, Qwen4 ~7,900 tok/s).
-# History: grace was 600 s (done) / 180 s (ask), idle 600 s from request start, fairness 15 min.
-LEASE_IDLE_S = 60        # holder mid-turn with nothing in flight for this long while someone waits: lease passes
+# History: grace was 600 s (done) / 180 s (ask), idle 600 s from request start, fairness 15 min
+# (then 5). 21 Dec 2026 (Ryan): the fairness hand-over is gone - swapping two busy sessions every few minutes only
+# thrashed the GPU. A working holder keeps it until its turn ends, it goes idle, or LEASE_MAX_S.
+LEASE_IDLE_S = 180       # (60 until 21 Dec 2026, Ryan) holder mid-turn with nothing in flight for this long while someone waits: lease passes
 ASK_GRACE_S = 0          # after an ask card the lease passes at once if someone waits
 DONE_GRACE_S = 0         # after a finished reply the lease passes at once if someone waits
-FAIR_HOLD_S = 300        # >5 min held with someone waiting -> handover (the holder re-queues and pays one re-read)
 LOAD_ATTEMPTS = 3        # a Basalt load cut off by a server restart (the PC's resume task) is asked again
 LOAD_RESTART_WAIT_S = 90  # how long to wait for a restarting Basalt server to answer before the next attempt
 LEASE_MAX_S = 4 * 3600   # a lease with no progress (session died mid-turn) is cut after 4 h, queue or not
 QUEUE_HOLD_S = 120       # a non-streaming request waits at most this long, then 503 + Retry-After
 QUEUE_KEEPALIVE_S = 15   # SSE comment every 15 s while queued: undici (pi family) kills a silent stream at 300 s
-TOOL_HOLD_MAX_S = 1800   # holder's own tool call running (rh-queue POST /queue/tool): idle/fairness wait up to this per command
+TOOL_HOLD_MAX_S = 1800   # holder's own tool call running (rh-queue POST /queue/tool): the idle rule waits up to this per command
 SESSION_KEY_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')  # pi-family session keys (uuid)
 GRANTED_UNUSED_S = 30   # a lease granted to a queue head whose request never lands (dead client) is passed on
 # GPU test jobs are different from chat sessions: they hold the lease without a request in flight. Their only
@@ -313,7 +314,7 @@ def queue_add(entry):
 
 def tool_holds(now):
     """True while the holder's own tool call runs (the rh-queue drop-in reports it through POST /queue/tool) and the
-    queue head is another pi-family session or a GPU job: then the idle and fairness rules wait, up to TOOL_HOLD_MAX_S
+    queue head is another pi-family session or a GPU job: then the idle rule waits, up to TOOL_HOLD_MAX_S
     per command (Ryan, 20 Dec 2026: a holder keeps the GPU while its own command runs). Any other waiter - a test
     script with its own key, an 'fb:' one-shot - still gets the GPU by the old rules, so a tool that tests a model
     through this broker never waits on its own session."""
@@ -335,8 +336,8 @@ def stream_finished(tail):
 
 def lease_release(now):
     """Why the holder may lose the lease now, or None. idle: no request for LEASE_IDLE_S. grace: a done/ask
-    signal older than DONE/ASK_GRACE_S (release_at). max: LEASE_MAX_S of continuous holding. fairness: Ryan's
-    hand-over - held past FAIR_HOLD_S while someone waits. idle/grace only matter with a waiting queue: with no
+    signal older than DONE/ASK_GRACE_S (release_at). max: LEASE_MAX_S of continuous holding.
+    No time limit for a working holder (Ryan, 21 Dec 2026). idle/grace only matter with a waiting queue: with no
     waiters the lease simply stays and costs nothing (the next request takes it either way)."""
     if not _lease['key']:
         return None
@@ -355,7 +356,7 @@ def lease_release(now):
                     return 'job-prepare-stale'
             elif now - since >= GRANTED_UNUSED_S:
                 return 'job-unclaimed'  # granted from the queue head but its poller never came to claim it
-        return None  # no idle, grace, fairness, unused, or LEASE_MAX_S expiry for a job
+        return None  # no idle, grace, unused, or LEASE_MAX_S expiry for a job
     if now - _lease['since'] >= LEASE_MAX_S:
         return 'max'
     if _lease['entered'] and now - _lease['since'] >= GRANTED_UNUSED_S and _queue:
@@ -364,14 +365,11 @@ def lease_release(now):
         return 'grace'
     if not _lease.get('busy') and now - _lease['last_req'] >= LEASE_IDLE_S and _queue and not tool_holds(now):
         return 'idle'
-    if not _lease.get('busy') and now - _lease['since'] >= FAIR_HOLD_S and _queue and not tool_holds(now):
-        return 'fairness'
     return None
 
 
 def lease_update(now, locked=False):
-    """Under the lock: recheck the lease and hand it to the queue head when it expired; a fairness hand-over also
-    puts the demoted holder at the back of the queue (it pays one re-read later). Wakes every parked waiter.
+    """Under the lock: recheck the lease and hand it to the queue head when it expired; wakes every parked waiter.
     locked=True: the caller already holds _lease_cv (lease_wait, queue_release); bare callers (replay, tests) take
     the lock themselves. No private Condition API: the caller states its ownership instead."""
     if locked:
@@ -404,8 +402,6 @@ def _lease_update(now):
         text = ('job grant was never claimed' if reason == 'job-unclaimed' else 'job grant preparation went stale')
         remember_job_refusal(old, text, now)
         log(f'queue: {old}: {text}; dropping it (not requeued)')
-    if reason == 'fairness':
-        _queue.append({'key': old, 'client': old_client, 'first': now})
     _lease.update(engine=None, key=None, client=None, since=0.0, last_req=0.0, release_at=float('inf'), state=None, entered=False,
                   busy=0, tool_since=None, job=None)
     if _queue:

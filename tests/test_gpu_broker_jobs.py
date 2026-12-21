@@ -57,7 +57,6 @@ class JobLeaseTests(unittest.TestCase):
             patch.object(g, 'JOB_POLL_S', 0.01),
             patch.object(g, 'QUEUE_KEEPALIVE_S', 0.01),
             patch.object(g, 'LEASE_IDLE_S', 1000),
-            patch.object(g, 'FAIR_HOLD_S', 1000),
             patch.object(g, 'LEASE_MAX_S', 1000),
         ]
         for item in self.patches:
@@ -162,7 +161,7 @@ class JobLeaseTests(unittest.TestCase):
     def test_job_backstop_ignores_normal_expiry_and_hands_over(self):
         now = self.hold_job(timeout_s=30, since=100)
         g._queue.append({'key': 'B', 'client': 'x', 'first': now})
-        with patch.object(g, 'LEASE_MAX_S', 1), patch.object(g, 'LEASE_IDLE_S', 1), patch.object(g, 'FAIR_HOLD_S', 1):
+        with patch.object(g, 'LEASE_MAX_S', 1), patch.object(g, 'LEASE_IDLE_S', 1):
             g.lease_update(100 + 30 + 299)
             self.assertEqual(g._lease['key'], 'job:j1')
             g.lease_update(100 + 30 + 300)
