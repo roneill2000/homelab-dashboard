@@ -893,18 +893,29 @@ class C200HealthAlertTests(unittest.TestCase):
         self.assertEqual(set(temps) & self.HEALTH_KEYS, set())
 
 class DecodeRegressionTests(unittest.TestCase):
+    def row(self, ctx, ms_step, gen_n=120, draft_n=120):
+        # steps = draft_n/12 = 10; gen_tps = 1000*gen_n/ms_step/steps
+        steps = draft_n / 12 if draft_n else 1
+        return [ctx, 0, gen_n, 1000 * gen_n / ms_step / steps, draft_n]
     def check(self, rows):
         return a.decode_regression_checks(now=1700000000, fetch_rows=lambda e, s: rows)
-    def test_short_context_below_45_alerts(self):
-        self.assertTrue(self.check([[1000, 0, 50, 20.0]] * 6)["decode:glimmerexl3"][0])
-    def test_mid_context_uses_35_not_45(self):
-        self.assertFalse(self.check([[50000, 0, 50, 40.0]] * 6)["decode:glimmerexl3"][0])
-        self.assertTrue(self.check([[50000, 0, 50, 30.0]] * 6)["decode:glimmerexl3"][0])
-    def test_above_96k_is_not_judged(self):
-        self.assertEqual(self.check([[120000, 0, 50, 10.0]] * 6), {})
+    def test_normal_and_2x_at_50k(self):
+        self.assertFalse(self.check([self.row(50000, 40.0)] * 6)["decode:glimmerexl3"][0])
+        self.assertTrue(self.check([self.row(50000, 80.0)] * 6)["decode:glimmerexl3"][0])
+    def test_threshold_is_more_than_35_percent_above_normal(self):
+        self.assertFalse(self.check([self.row(0, 32.0 * 1.34)] * 6)["decode:glimmerexl3"][0])
+        self.assertTrue(self.check([self.row(0, 32.0 * 1.36)] * 6)["decode:glimmerexl3"][0])
+    def test_interpolation_and_clamp_above_219k(self):
+        self.assertFalse(self.check([self.row(99000, 48.0 * 1.2)] * 6)["decode:glimmerexl3"][0])
+        self.assertTrue(self.check([self.row(99000, 48.0 * 2)] * 6)["decode:glimmerexl3"][0])
+        self.assertFalse(self.check([self.row(250000, 63.0 * 1.2)] * 6)["decode:glimmerexl3"][0])
+        self.assertTrue(self.check([self.row(250000, 63.0 * 2)] * 6)["decode:glimmerexl3"][0])
     def test_too_few_rows_or_short_generations_are_silent(self):
-        self.assertEqual(self.check([[1000, 0, 50, 10.0]] * 2), {})
-        self.assertEqual(self.check([[1000, 0, 10, 10.0]] * 6), {})
+        self.assertEqual(self.check([self.row(1000, 100.0)] * 4), {})
+        self.assertEqual(self.check([self.row(1000, 100.0, gen_n=59)] * 6), {})
+        self.assertEqual(self.check([self.row(1000, 100.0, draft_n=0)] * 6), {})
     def test_context_is_prompt_plus_cache(self):
-        self.assertTrue(self.check([[20000, 20000, 50, 30.0]] * 6)["decode:glimmerexl3"][0])  # 40k: 35 threshold
+        # 20k prompt + 30k cache = 50k (normal 40); 52 ms is 1.30x at 50k, but 1.48x at 20k alone.
+        rows = [[20000, 30000, 120, 1000 * 120 / 52.0 / 10, 120]] * 6
+        self.assertFalse(self.check(rows)["decode:glimmerexl3"][0])
         self.assertEqual(a.page_for("decode:glimmerexl3"), "ai")

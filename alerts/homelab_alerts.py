@@ -945,22 +945,35 @@ def gpu_spill_check(live=live_ai, now=None):
                           'settings in C:\\llm\\models.ini.', 3)}
 
 
-# Decode-regression alert (19 Dec 2026): broker ai_requests on LXC 104. Thresholds are per context band
-# (prompt_n + cache_n) because Glimmer's real decode falls with context (~85 tok/s at 8-32k, ~75 at 32-96k,
-# ~46 above 96k in broker history): a flat threshold would false-alarm on long sessions. Bands are
-# (upper bound exclusive, threshold tok/s); context at/above the last bound is not judged. Per-engine config
-# so other engines can be added later.
+# Decode-regression alert: broker ai_requests on LXC 104, judged on ms per
+# drafted step (gen_tps swings with the text). steps = draft_n / 12,
+# ms_step = 1000 * gen_n / gen_tps / steps, context = prompt_n + cache_n.
+# Normal ms/step since 21 Dec 18:00, interpolated between these points:
+# short 32, 50k 40, 99k 48, 159k 57, 219k 63. Bad when the median ratio to
+# normal for each request's own context exceeds 1.35 (35% above normal).
+# Per-engine config so other engines can be added later.
 DECODE_REGRESSION = {
-    'glimmerexl3': {'window_h': 6, 'min_gen': 20, 'min_samples': 5,
-                    'bands': [(32768, 45.0), (98304, 35.0)], 'label': 'Muse-Glimmer'},
+    'glimmerexl3': {'window_h': 6, 'min_gen': 60, 'min_samples': 5,
+                    'normal': [(0, 32.0), (50000, 40.0), (99000, 48.0), (159000, 57.0), (219000, 63.0)],
+                    'slow_factor': 1.35, 'label': 'Muse-Glimmer'},
 }
+
+
+def _normal_ms_step(ctx, points):
+    """Normal ms/step at `ctx`: linear interpolation between points, clamped at the ends."""
+    if ctx <= points[0][0]:
+        return points[0][1]
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if ctx <= x1:
+            return y0 + (y1 - y0) * (ctx - x0) / (x1 - x0)
+    return points[-1][1]
 
 
 def _decode_rows(engine, since):
     """Successful ai_requests rows for one engine since `since`, via pct exec on LXC 104. Raises on failure."""
     code = ("import sqlite3,json,sys; c=sqlite3.connect('/var/lib/homelab-dashboard/metrics.sqlite3'); "
-            "print(json.dumps(c.execute('SELECT prompt_n,cache_n,gen_n,gen_tps FROM ai_requests "
-            "WHERE engine=? AND ok=1 AND ts>=? AND gen_n>=? AND gen_tps IS NOT NULL', "
+            "print(json.dumps(c.execute('SELECT prompt_n,cache_n,gen_n,gen_tps,draft_n FROM ai_requests "
+            "WHERE engine=? AND ok=1 AND ts>=? AND gen_n>=? AND gen_tps IS NOT NULL AND draft_n IS NOT NULL', "
             "(sys.argv[1], float(sys.argv[2]), int(sys.argv[3]))).fetchall()))")
     out = subprocess.run(['pct', 'exec', '104', '--', 'python3', '-c', code, engine, str(since), '1'],
                          capture_output=True, text=True, timeout=30)
@@ -970,10 +983,10 @@ def _decode_rows(engine, since):
 
 
 def decode_regression_checks(now=None, fetch_rows=None):
-    """One key per configured engine: bad when a judged context band's median gen_tps (last `window_h`,
-    gen_n >= min_gen) falls below its band threshold, with at least min_samples rows in that band. Missing
-    data / too few rows omits the key (no false alert, no false recovery). fetch_rows(engine, since) is
-    injectable for tests; the default reads the broker DB on LXC 104."""
+    """One key per configured engine: bad when the median ms/step ratio to normal (last `window_h`,
+    gen_n >= min_gen) exceeds slow_factor, with at least min_samples rows. Missing data / too few rows
+    omits the key (no false alert, no false recovery). fetch_rows(engine, since) is injectable for tests;
+    the default reads the broker DB on LXC 104."""
     now = time.time() if now is None else now
     out = {}
     for engine, cfg in DECODE_REGRESSION.items():
@@ -981,36 +994,26 @@ def decode_regression_checks(now=None, fetch_rows=None):
             rows = (fetch_rows or _decode_rows)(engine, now - cfg['window_h'] * 3600)
         except Exception:
             continue
-        bands = []
-        for (prompt_n, cache_n, gen_n, gen_tps) in rows:
-            if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (prompt_n, cache_n, gen_n, gen_tps)):
+        ratios, ms_steps = [], []
+        for row in rows:
+            if len(row) != 5:
                 continue
-            if gen_n < cfg['min_gen'] or gen_tps <= 0:
+            prompt_n, cache_n, gen_n, gen_tps, draft_n = row
+            if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (prompt_n, cache_n, gen_n, gen_tps, draft_n)):
                 continue
-            ctx = prompt_n + cache_n
-            for upper, threshold in cfg['bands']:
-                if ctx < upper:
-                    bands.append((threshold, gen_tps))
-                    break
-            # context at/above the last band bound: not judged
-        if not bands:
-            continue
-        judged = {}
-        for threshold, gen_tps in bands:
-            judged.setdefault(threshold, []).append(gen_tps)
-        if not any(len(v) >= cfg['min_samples'] for v in judged.values()):
-            continue
-        parts, bad = [], False
-        for threshold, vals in sorted(judged.items()):
-            if len(vals) < cfg['min_samples']:
+            if gen_n < cfg['min_gen'] or gen_tps <= 0 or draft_n <= 0:
                 continue
-            med = statistics.median(vals)
-            parts.append(f'{med:.0f} tok/s (n={len(vals)}, threshold {threshold:.0f})')
-            bad = bad or med < threshold
-        if not parts:
+            steps = draft_n / 12
+            ms_step = 1000 * gen_n / gen_tps / steps
+            ratios.append(ms_step / _normal_ms_step(prompt_n + cache_n, cfg['normal']))
+            ms_steps.append(ms_step)
+        if len(ratios) < cfg['min_samples']:
             continue
+        med_ratio = statistics.median(ratios)
+        bad = med_ratio > cfg['slow_factor']
         out[f'decode:{engine}'] = (bad, f'{cfg["label"]} decode is slow',
-            f"Median decode over the last {cfg['window_h']} h by context band: " + '; '.join(parts) + '. '
+            f"Median ms/step over the last {cfg['window_h']} h is {med_ratio:.2f}x normal for each request's context "
+            f"(median {statistics.median(ms_steps):.1f} ms/step, n={len(ratios)}, threshold {cfg['slow_factor']:.2f}x). "
             'A lost patch, a VRAM spill or a driver change is the usual cause; check :8098 /health and the exllamav3 patch check.', 3)
     return out
 
