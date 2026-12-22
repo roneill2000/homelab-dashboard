@@ -647,7 +647,9 @@ $keep = {ps_quote(keep)}
 $key = {ps_quote(key)}
 if (Test-Path -LiteralPath $keep) {{
   $lines = @(Get-Content -LiteralPath $keep | Where-Object {{ $_ -ne $key }})
-  Set-Content -LiteralPath $keep -Value $lines
+  # idle-sleep.ps1 only checks that the file exists: an empty one would keep the PC awake for good
+  if (@($lines | Where-Object {{ $_.Trim() }}).Count) {{ Set-Content -LiteralPath $keep -Value $lines }}
+  else {{ Remove-Item -LiteralPath $keep -Force }}
 }}
 """
         self.pc.run_ps(script, timeout=30)
