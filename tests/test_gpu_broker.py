@@ -618,6 +618,18 @@ def _convo(steps, result='same answer', args='{"command": "grep -n foo x"}', tai
     return msgs + list(tail)
 
 
+def _cycle(order, steps, result=None):
+    """`steps` tool steps that go round `order`; every letter is its own command with its own answer."""
+    msgs = _convo(steps, result=result or (lambda n: 'answer ' + order[n % len(order)]))
+    for n in range(steps):
+        msgs[2 + 2 * n]['tool_calls'][0]['function']['arguments'] = json.dumps({'command': order[n % len(order)]})
+    return msgs
+
+
+def _body(msgs):
+    return json.dumps({'model': 'm', 'messages': msgs}).encode()
+
+
 class LoopGuardTests(unittest.TestCase):
     """11 Nov 2026: one tool call repeated with the same result 55-80 times. Normal sessions never repeat a step
     more than twice, so the 3rd identical step gets a note and the 6th is refused before any GPU swap."""
@@ -654,8 +666,9 @@ class LoopGuardTests(unittest.TestCase):
     def test_the_note_goes_on_the_last_result_from_the_third_step(self):
         for steps in (1, 2):
             body = json.dumps({'model': 'm', 'messages': _convo(steps)}).encode()
-            self.assertEqual(g.loop_guard(body), (body, steps))   # untouched
-        sent, run = g.loop_guard(json.dumps({'model': 'm', 'messages': _convo(3)}).encode())
+            self.assertEqual(g.loop_guard(body), (body, 0, False))   # untouched
+        sent, run, stop = g.loop_guard(json.dumps({'model': 'm', 'messages': _convo(3)}).encode())
+        self.assertFalse(stop)
         msgs = json.loads(sent)['messages']
         self.assertEqual(run, 3)
         self.assertEqual(msgs[:-1], _convo(3)[:-1])               # the cached prefix is unchanged
@@ -665,7 +678,34 @@ class LoopGuardTests(unittest.TestCase):
         msgs = json.loads(g.loop_guard(json.dumps({'messages': listed}).encode())[0])['messages']
         self.assertEqual(msgs[-1]['content'][0], {'type': 'text', 'text': 'same'})
         self.assertIn('Do not call it again', msgs[-1]['content'][-1]['text'])
-        self.assertEqual(g.loop_guard(b'not json'), (b'not json', 0))
+        self.assertEqual(g.loop_guard(b'not json'), (b'not json', 0, False))
+
+    def test_a_cycle_of_a_few_steps_is_noted_then_refused(self):
+        # 23 Dec 2026: sed / grep / sed / other grep, over 2,000 steps; no step ever matched the one before it
+        for order in ('ABAC', 'AB', 'ABC', 'ABCD'):
+            self.assertEqual(g.loop_run(_cycle(order, 40)), 1)
+            self.assertEqual(g.loop_guard(_body(_cycle(order, 11)))[1:], (0, False), order)
+            sent, run, stop = g.loop_guard(_body(_cycle(order, 12)))
+            self.assertEqual((run, stop), (12, False), order)
+            msgs = json.loads(sent)['messages']
+            self.assertEqual(msgs[:-1], _cycle(order, 12)[:-1])          # the cached prefix is unchanged
+            self.assertIn(f'the same {len(set(order))} tool calls over and over', msgs[-1]['content'])
+            self.assertEqual(g.loop_guard(_body(_cycle(order, 19)))[2], False, order)
+            self.assertEqual(g.loop_guard(_body(_cycle(order, 20)))[1:], (20, True), order)
+
+    def test_work_that_moves_on_is_not_a_cycle(self):
+        polling = _cycle('AB', 40, result=lambda n: f'{n} percent')      # same calls, new results each time
+        five = _cycle('ABCDE', 40)                                       # more kinds than a cycle has
+        fresh = _cycle('ABAC', 40) + _cycle('Z', 1)[2:]                  # it just tried something new
+        spoke = _cycle('ABAC', 40) + [{'role': 'user', 'content': 'go on'}]
+        after = _cycle('ABAC', 40) + [{'role': 'user', 'content': 'go on'}] + _cycle('ABAC', 4)[2:]
+        for msgs in (polling, five, fresh, spoke, after):
+            self.assertEqual(g.loop_guard(_body(msgs))[1:], (0, False))
+
+    def test_steps_before_the_cycle_do_not_count(self):
+        msgs = _cycle('XYZ', 3) + _cycle('AB', 11)[2:]
+        self.assertEqual(g.loop_guard(_body(msgs))[1:], (0, False))
+        self.assertEqual(g.loop_guard(_body(_cycle('XYZ', 3) + _cycle('AB', 12)[2:]))[1], 12)
 
     def test_the_sixth_identical_step_is_refused_before_any_swap(self):
         FakePC.seen = []
@@ -681,14 +721,16 @@ class LoopGuardTests(unittest.TestCase):
                 def post(steps, model='qwen4-35b-a3b'):
                     c = http.client.HTTPConnection('127.0.0.1', broker.server_address[1], timeout=10)
                     c.request('POST', '/v1/chat/completions', headers={'Content-Type': 'application/json'},
-                              body=json.dumps({'model': model, 'messages': _convo(steps)}).encode())
+                              body=json.dumps({'model': model, 'messages': steps if isinstance(steps, list)
+                                               else _convo(steps)}).encode())
                     r = c.getresponse()
                     return r.status, r.read()
                 self.assertEqual(post(5)[0], 200)
                 self.assertIn('5 times in a row', json.loads(FakePC.seen[-1][3])['messages'][-1]['content'])
                 ensure.reset_mock(); FakePC.seen = []
-                for model in ('qwen4-35b-a3b', 'gemma-4-26b-a4b', NAMES['basalt']):    # q4basalt, llama, Basalt
-                    status, raw = post(6, model)
+                for model, msgs in (('qwen4-35b-a3b', 6), ('gemma-4-26b-a4b', 6), (NAMES['basalt'], 6),
+                                    ('qwen4-35b-a3b', _cycle('ABAC', 20))):    # q4basalt, llama, Basalt; a cycle
+                    status, raw = post(msgs, model)
                     self.assertEqual(status, 409)
                     message = json.loads(raw)['error']['message']
                     self.assertIn('Loop guard', message)

@@ -1232,6 +1232,17 @@ LOOP_STOP_AT = 6
 LOOP_NOTE = ('\n\n[Homelab broker: you have now made exactly this tool call and got exactly this result {n} times in '
              'a row. Repeating it will not change the answer. Do not call it again: use what you already have, '
              'try a different approach, or tell Ryan what is blocking you.]')
+# Cycles (23 Dec 2026): a Glimmer session went round A-B-A-C for two hours, over 2,000 steps, and the run above never
+# passed 1. A cycle is the tail of the conversation made of at most LOOP_CYCLE_KINDS different steps, each one
+# (same calls AND same results) seen at least LOOP_CYCLE_SEEN times. Polling whose output changes never counts.
+LOOP_CYCLE_KINDS = 4
+LOOP_CYCLE_SEEN = 3
+LOOP_CYCLE_NUDGE_AT = 12
+LOOP_CYCLE_STOP_AT = 20
+LOOP_CYCLE_NOTE = ('\n\n[Homelab broker: your last {n} steps were the same {kinds} tool calls over and over, with the same '
+                   'results each time. You are in a loop, and this turn will be stopped if it goes on. Do not run any of '
+                   'them again. Write down what you have ruled out, then make the edit, test a different idea, or stop '
+                   'and report what is blocking you.]')
 
 
 def _tool_text(content):
@@ -1251,14 +1262,14 @@ def _tool_args(raw):
     return json.dumps(raw, sort_keys=True)
 
 
-def loop_run(messages):
-    """How many identical tool steps end this conversation. A step is one assistant message with tool calls plus
-    the tool results after it; two steps are identical when the calls (name + arguments) and the results match.
-    0 unless the last message is a tool result (a new message from Ryan ends any run)."""
+def _tail_steps(messages):
+    """The tool steps that end this conversation, newest first. A step is one assistant message with tool calls plus
+    the tool results after it: (calls with their arguments, results). Nothing unless the last message is a tool result
+    (a new message from Ryan ends any run)."""
     if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict) \
             or messages[-1].get('role') != 'tool':
-        return 0
-    steps, i = [], len(messages) - 1
+        return
+    i = len(messages) - 1
     while i >= 0:
         results = []
         while i >= 0 and isinstance(messages[i], dict) and messages[i].get('role') == 'tool':
@@ -1267,34 +1278,70 @@ def loop_run(messages):
         m = messages[i] if i >= 0 else None
         calls = m.get('tool_calls') if isinstance(m, dict) and m.get('role') == 'assistant' else None
         if not results or not isinstance(calls, list) or not calls:
-            break
+            return
         sig = tuple(sorted(((c.get('function') or {}).get('name'), _tool_args((c.get('function') or {}).get('arguments')))
                            for c in calls if isinstance(c, dict)))
-        steps.append((sig, tuple(results)))
-        if steps[-1] != steps[0]:
-            steps.pop()
-            break
+        yield sig, tuple(results)
         i -= 1
-    return len(steps)
+
+
+def loop_run(messages):
+    """How many identical tool steps end this conversation (same calls, same arguments, same results)."""
+    first, n = None, 0
+    for step in _tail_steps(messages):
+        if first is None:
+            first = step
+        elif step != first:
+            break
+        n += 1
+    return n
+
+
+def cycle_of(steps):
+    """(length, kinds) of the cycle that ends a conversation; `steps` newest first. (0, 0) when there is none."""
+    tail, seen = [], {}
+    for step in steps:
+        if step not in seen and len(seen) == LOOP_CYCLE_KINDS:
+            break
+        tail.append(step)
+        seen[step] = seen.get(step, 0) + 1
+    while tail and seen[tail[-1]] < LOOP_CYCLE_SEEN:    # ordinary steps from before the cycle began
+        seen[tail[-1]] -= 1
+        if not seen[tail[-1]]:
+            del seen[tail[-1]]
+        tail.pop()
+    if len(seen) < 2 or min(seen.values()) < LOOP_CYCLE_SEEN:    # one kind is loop_run's; a fresh step is progress
+        return 0, 0
+    return len(tail), len(seen)
 
 
 def loop_guard(body):
-    """(body, run): the request with a note on its last tool result once a loop starts, and how long the run is.
-    Never raises: a body it cannot read goes through unchanged."""
+    """(body, run, stop): the request with a note on its last tool result once a loop starts, how long the run or cycle
+    is (0 when there is none), and whether to refuse the turn. Never raises: a body it cannot read goes through
+    unchanged."""
     try:
         data = json.loads(body)
         messages = data.get('messages') if isinstance(data, dict) else None
         run = loop_run(messages)
-        if run < LOOP_NUDGE_AT or run >= LOOP_STOP_AT:
-            return body, run
-        last, note = messages[-1], LOOP_NOTE.format(n=run)
+        length, kinds = cycle_of(_tail_steps(messages))
+        if run >= LOOP_STOP_AT:
+            return body, run, True
+        if length >= LOOP_CYCLE_STOP_AT:
+            return body, length, True
+        if run >= LOOP_NUDGE_AT:
+            note = LOOP_NOTE.format(n=run)
+        elif length >= LOOP_CYCLE_NUDGE_AT:
+            run, note = length, LOOP_CYCLE_NOTE.format(n=length, kinds=kinds)
+        else:
+            return body, 0, False
+        last = messages[-1]
         if isinstance(last.get('content'), list):
             last['content'] = list(last['content']) + [{'type': 'text', 'text': note.strip()}]
         else:
             last['content'] = _tool_text(last.get('content')) + note
-        return json.dumps(data).encode(), run
+        return json.dumps(data).encode(), run, False
     except Exception:
-        return body, 0
+        return body, 0, False
 
 
 def llama_ids(max_age=60.0):
@@ -1455,15 +1502,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if engine in LLAMA:
                 extra['Authorization'] = 'Bearer ' + llama_token()
         if generate and body:
-            body, run = loop_guard(body)
-            if run >= LOOP_STOP_AT:
+            body, run, stop = loop_guard(body)
+            if stop:
                 model = ai_history.model_of(body)
-                log(f'loop guard: {model} repeated one tool step {run} times; turn refused')
+                log(f'loop guard: {model} went round the same tool steps for {run} steps; turn refused')
                 remember(dict(ts=time.time(), engine=engine, model=model, ok=0, status=409, swap='loop', wall_s=0.0))
-                return self.fail(409, f'Loop guard: the same tool call returned the same result {run} times in a row, '
+                return self.fail(409, f'Loop guard: the last {run} steps repeated the same tool calls with the same results, '
                                       'so this turn was stopped. Send a new message to go on.')
-            if run >= LOOP_NUDGE_AT:
-                log(f'loop guard: {ai_history.model_of(body)} repeated one tool step {run} times; note added')
+            if run:
+                log(f'loop guard: {ai_history.model_of(body)} went round the same tool steps for {run} steps; note added')
         if generate and body:
             body, trimmed = trim_looped_thinking(body)
             if trimmed:
