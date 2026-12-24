@@ -1,4 +1,4 @@
-"""Background IPTV recorder & app build-progress collector for LXC 104.
+"""Background IPTV recorder collector for LXC 104.
 
 Security invariant:
   /api/timers on the recorder can carry stream URLs with provider credentials, and
@@ -14,10 +14,8 @@ import time
 import urllib.request
 
 RECORDER_URL = 'http://192.168.0.13:8791'
-GPU_QUEUE_URL = 'http://127.0.0.1:8000/queue/status'
 HTTP_TIMEOUT_S = 3
 POLL_INTERVAL_S = 30
-APP_POLL_INTERVAL_S = 60
 
 MAX_UPCOMING = 5
 MAX_RECENT = 5
@@ -29,7 +27,6 @@ _CRED_RE = re.compile(r'\b[^\s/:@]+:[^\s@]+@[^\s]+')
 _ALLOWED_REC_STATUSES = {'done', 'failed', 'missed', 'stopped', 'recording', 'interrupted', 'finishing'}
 _ALLOWED_NOW_STATUSES = {'recording', 'finishing'}
 _ALLOWED_TIMER_STATUSES = {'scheduled', 'pending', 'recording'}
-_IDLE_GPU_STATES = {'done', 'idle', '', None}
 
 
 def _clean_text(value, limit=FIELD_CAP):
@@ -188,85 +185,6 @@ def project_recorder(status_raw, recordings_raw=None, timers_raw=None, repeats_r
     }
 
 
-def project_gpu_queue(raw):
-    if not isinstance(raw, dict):
-        return {'available': False, 'working': False, 'state': None, 'client_is_agents': False}
-    holder = raw.get('holder') if isinstance(raw.get('holder'), dict) else None
-    if not holder:
-        return {'available': True, 'working': False, 'state': 'idle', 'client_is_agents': False}
-    state = _clean_text(holder.get('state'), 24).lower() or None
-    working = state not in _IDLE_GPU_STATES
-    client = str(holder.get('client') or '').strip()
-    return {
-        'available': True,
-        'working': working,
-        'state': state,
-        'client_is_agents': client == '192.168.0.21',
-    }
-
-
-def project_app(raw):
-    if not isinstance(raw, dict) or raw.get('observed_at') is None:
-        return {
-            'available': False,
-            'observed_at': None,
-            'apk': None,
-            'commit': None,
-            'plan': None,
-            'pip_conversation': 126,
-            'pip_working': None,
-            'active_sessions': [],
-        }
-    apk_raw = raw.get('apk')
-    apk = None
-    if isinstance(apk_raw, dict) and apk_raw.get('version'):
-        apk = {
-            'version': _clean_text(apk_raw.get('version'), 32),
-            'version_code': _safe_int(apk_raw.get('version_code')),
-            'built_at': _safe_int(apk_raw.get('built_at')),
-            'size_bytes': _safe_int(apk_raw.get('size_bytes')),
-        }
-    commit_raw = raw.get('commit')
-    commit = None
-    if isinstance(commit_raw, dict) and commit_raw.get('sha'):
-        commit = {
-            'branch': _clean_text(commit_raw.get('branch'), 48) or None,
-            'sha': _clean_text(commit_raw.get('sha'), 16),
-            'at': _safe_int(commit_raw.get('at')),
-            'subject': _clean_text(commit_raw.get('subject'), FIELD_CAP),
-        }
-    plan_raw = raw.get('plan')
-    plan = None
-    if isinstance(plan_raw, dict) and plan_raw.get('step'):
-        plan = {'step': _clean_text(plan_raw.get('step'), 80)}
-        item = _clean_text(plan_raw.get('item'), 80)
-        if item:
-            plan['item'] = item
-    pip_working = raw.get('pip_working') if isinstance(raw.get('pip_working'), bool) else None
-    active_sessions = []
-    if isinstance(raw.get('active_sessions'), list):
-        for s in raw['active_sessions'][:4]:
-            if not isinstance(s, dict):
-                continue
-            title = _clean_text(s.get('title'), 80)
-            model = _clean_text(s.get('model'), 64)
-            if title or model:
-                entry = {'title': title or 'IPTV session'}
-                if model:
-                    entry['model'] = model
-                active_sessions.append(entry)
-    return {
-        'available': True,
-        'observed_at': _safe_int(raw.get('observed_at')),
-        'apk': apk,
-        'commit': commit,
-        'plan': plan,
-        'pip_conversation': _safe_int(raw.get('pip_conversation')) or 126,
-        'pip_working': pip_working,
-        'active_sessions': active_sessions,
-    }
-
-
 def _fetch_json(url, timeout=HTTP_TIMEOUT_S):
     req = urllib.request.Request(url, headers={'Accept': 'application/json'})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -295,55 +213,24 @@ def _poll_recorder():
     return project_recorder(status_raw, recordings_raw, timers_raw, repeats_raw)
 
 
-def _poll_gpu():
-    try:
-        raw = _fetch_json(GPU_QUEUE_URL, timeout=2)
-    except Exception:
-        return project_gpu_queue(None)
-    return project_gpu_queue(raw)
-
-
-def _poll_app():
-    try:
-        import update_proxy
-        raw = update_proxy.remote('iptv', timeout=15)
-    except Exception:
-        return project_app(None)
-    return project_app(raw)
-
-
 _LOCK = threading.Lock()
 _STARTED = False
-_LAST_APP_AT = 0.0
 _CACHE = {
     'ok': True,
     'loading': True,
     'observed_at': None,
     'recorder': project_recorder(None),
-    'app': project_app(None),
-    'gpu': project_gpu_queue(None),
 }
 _CACHE['recorder']['online'] = None
 
 
-def _poll_once(force_app=False):
-    global _LAST_APP_AT
-    now = time.time()
+def _poll_once():
     rec = _poll_recorder()
-    gpu = _poll_gpu()
-    with _LOCK:
-        prev_app = _CACHE['app']
-        need_app = force_app or (now - _LAST_APP_AT >= APP_POLL_INTERVAL_S)
-    app = _poll_app() if need_app else prev_app
-    if need_app:
-        _LAST_APP_AT = now
     snapshot = {
         'ok': True,
         'loading': False,
         'observed_at': int(time.time()),
         'recorder': rec,
-        'app': app,
-        'gpu': gpu,
     }
     with _LOCK:
         _CACHE.clear()

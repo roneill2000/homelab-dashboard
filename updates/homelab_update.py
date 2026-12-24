@@ -1475,25 +1475,11 @@ def status():
     return state
 
 
-def iptv_status(probe_path='/usr/local/sbin/iptv_app_status.py'):
-    """Read-only IPTV app build-progress probe (installed separately)."""
-    import importlib.util
-    p = Path(probe_path)
-    if not p.is_file():
-        return dict(ok=False, error='IPTV probe not installed.')
-    spec = importlib.util.spec_from_file_location('iptv_app_status', str(p))
-    if spec is None or spec.loader is None:
-        return dict(ok=False, error='IPTV probe could not be loaded.')
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.status()
-
-
 def main(argv):
     command = argv[1] if len(argv) > 1 else ''
     if command == 'ssh':
         command = os.environ.get('SSH_ORIGINAL_COMMAND', '').strip()
-        if command not in ('status', 'health', 'check', 'start', 'events', 'iptv'):
+        if command not in ('status', 'health', 'check', 'start', 'events'):
             print(json.dumps(dict(ok=False, error='Unsupported command.')))
             return 2
     if command == 'status':
@@ -1502,8 +1488,6 @@ def main(argv):
         print(json.dumps(health()))
     elif command == 'events':
         print(json.dumps(dict(observed_at=int(time.time()), days=EVENT_DAYS, events=events())))
-    elif command == 'iptv':
-        print(json.dumps(iptv_status()))
     elif command in ('check', 'start'):
         print(json.dumps(spawn('check' if command == 'check' else 'update')))
     elif command in ('run-check', 'run-update'):
@@ -1513,7 +1497,7 @@ def main(argv):
     elif command == 'weekly-dry-run':
         print(json.dumps(dict(cloud_backup_busy=cloud_backup_busy(), busy=busy_reasons(), exclude=sorted(WEEKLY_EXCLUDE))))
     else:
-        print('usage: homelab-update status|health|check|start|events|iptv', file=sys.stderr)
+        print('usage: homelab-update status|health|check|start|events', file=sys.stderr)
         return 2
     return 0
 

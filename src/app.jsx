@@ -2171,6 +2171,7 @@ function IptvRecorderCard({rec,error}){
     <div><small>Free disk</small><strong className={rec.low_disk?'is-warn':''}>{iptvFormatBytes(rec.disk_free_bytes)}</strong></div>
     <div><small>Scheduled</small><strong>{valid(rec.scheduled_count)?rec.scheduled_count:upcoming.length}{rec.repeat_count>0?` (${rec.repeat_count} rpt)`:''}</strong></div>
    </div>
+   <div className="iptv-sections">
    {now.length>0&&<div className="iptv-section">
     <h4>Recording now</h4>
     <ul className="iptv-list">{now.map((item,i)=><li key={item.id??i} className="is-live"><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.status==='finishing'?'Finishing':item.end?`Ends ${iptvLocalTime(item.end)}`:'In progress'}</span></li>)}</ul>
@@ -2189,45 +2190,14 @@ function IptvRecorderCard({rec,error}){
     {recent.length?<ul className="iptv-list">{recent.map((item,i)=><li key={item.id??i}><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.status==='finishing'?'Finishing':item.end?iptvLocalDateTime(item.end):''}</span></li>)}</ul>
     :<p className="iptv-empty">No finished recordings yet.</p>}
    </div>
-  </>}
- </article>;
-}
-function IptvAppCard({app,gpu,error}){
- const avail=Boolean(app?.available);
- const apk=app?.apk;
- const commit=app?.commit;
- const plan=app?.plan;
- const pipWorking=app?.pip_working;
- const gpuWorking=gpu?.available===true&&gpu?.working===true;
- const modelState=pipWorking===true?'working':pipWorking===false?'idle':gpu?.available?(gpuWorking?'gpu_busy':'idle'):'unknown';
- const badgeState=error?false:modelState==='working'?'warn':avail||gpu?.available?true:null;
- const badgeLabel=error?'Unavailable':modelState==='working'?'Working':modelState==='idle'?'Idle':modelState==='gpu_busy'?'GPU busy':'Pending';
- return <article className="m3-card m3-card--outlined panel iptv-card" data-testid="iptv-app-card">
-  <header className="panel-header">
-   <div className="panel-title">
-    <span className="icon-tile"><Icon name="terminal"/></span>
-    <div><h3>IPTV App</h3><p className="mono">{commit?.branch?`branch ${commit.branch}`:'iptv-android'}</p></div>
    </div>
-   <Badge state={badgeState} label={badgeLabel}/>
-  </header>
-  {!avail?<div className="iptv-section">
-   <p className="iptv-empty">App build probe not connected yet.</p>
-   {gpu?.available&&<dl className="iptv-kv"><div><dt>Local GPU</dt><dd>{gpuWorking?'Busy':'Idle'}</dd></div></dl>}
-  </div>:<dl className="iptv-kv">
-   <div><dt>Latest APK</dt><dd>{apk?<><strong>v{apk.version}</strong>{valid(apk.version_code)?` (vc${apk.version_code})`:''}{apk.built_at?<span className="iptv-sub">{iptvLocalDateTime(apk.built_at)}</span>:null}</>:'None found'}</dd></div>
-   {plan?.step&&<div><dt>Plan step</dt><dd><strong>{plan.step}</strong>{plan.item?<span className="iptv-sub">{plan.item}</span>:null}</dd></div>}
-   <div><dt>Last commit</dt><dd>{commit?<><span className="mono iptv-sha">{commit.sha}</span> {commit.subject}{commit.at?<span className="iptv-sub">{iptvLocalDateTime(commit.at)}</span>:null}</>:'Unavailable'}</dd></div>
-   <div><dt>Local model</dt><dd>{pipWorking===true?(Array.isArray(app?.active_sessions)&&app.active_sessions.length?app.active_sessions.map((s,i)=><span key={i} className={i?'iptv-sub':''}>{s.title}{s.model?` (${s.model})`:''}</span>):'Working on IPTV'):pipWorking===false?'Idle':gpu?.available?(gpuWorking?'GPU busy (session unknown)':'GPU idle'):'Unknown'}{gpu?.available&&pipWorking!==null?<span className="iptv-sub">{gpuWorking?'GPU busy':'GPU idle'}</span>:null}</dd></div>
-  </dl>}
+  </>}
  </article>;
 }
 function IptvPanel({iptv,error}){
  return <section className="iptv-panel" aria-labelledby="iptv-h">
   <div className="section-heading"><h2 id="iptv-h">IPTV</h2></div>
-  <div className="iptv-grid">
-   <IptvRecorderCard rec={iptv?.recorder} error={error}/>
-   <IptvAppCard app={iptv?.app} gpu={iptv?.gpu} error={error}/>
-  </div>
+  <IptvRecorderCard rec={iptv?.recorder} error={error}/>
  </section>;
 }
 

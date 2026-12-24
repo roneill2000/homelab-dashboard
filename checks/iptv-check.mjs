@@ -6,17 +6,6 @@ const URL = process.env.DASHBOARD_URL || 'http://127.0.0.1:8788';
 const SHOTS = process.env.IPTV_SHOTS_DIR || '';
 if (SHOTS) fs.mkdirSync(SHOTS, {recursive: true});
 
-const BASE_APP = {
-  available: true,
-  observed_at: Math.floor(Date.now() / 1000),
-  apk: {version: '1.4.0', version_code: 32, built_at: Math.floor(Date.parse('2026-12-24T06:11:00Z') / 1000), size_bytes: 72031932},
-  commit: {branch: 'v140', sha: 'bb8614d', at: Math.floor(Date.parse('2026-12-24T14:53:06Z') / 1000), subject: 'R-1 mock: fake recorder says index_ready'},
-  plan: {step: 'v1.4.1, session 1', item: 'R-1 jumping in a recording'},
-  pip_conversation: 126,
-  pip_working: false,
-  active_sessions: [],
-};
-
 const NOW_ISO = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
 const OLD_ISO = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
 
@@ -47,8 +36,6 @@ const STATES = {
       repeat_count: 1,
       scheduled_count: 2,
     },
-    app: {...BASE_APP, pip_working: true, active_sessions: [{title: 'IPTV v1.4.1 build', model: 'qwen4-35b-a3b'}]},
-    gpu: {available: true, working: true, state: 'working', client_is_agents: true},
   },
   idle: {
     ok: true,
@@ -76,8 +63,6 @@ const STATES = {
       repeat_count: 0,
       scheduled_count: 1,
     },
-    app: BASE_APP,
-    gpu: {available: true, working: false, state: 'done', client_is_agents: false},
   },
   failed: {
     ok: true,
@@ -103,8 +88,6 @@ const STATES = {
       repeat_count: 0,
       scheduled_count: 0,
     },
-    app: BASE_APP,
-    gpu: {available: true, working: false, state: 'idle', client_is_agents: false},
   },
   offline: {
     ok: true,
@@ -125,8 +108,6 @@ const STATES = {
       repeat_count: 0,
       scheduled_count: 0,
     },
-    app: BASE_APP,
-    gpu: {available: true, working: false, state: 'done', client_is_agents: false},
   },
 };
 
@@ -157,26 +138,16 @@ try {
     await page.waitForTimeout(700);
 
     const recCard = page.getByTestId('iptv-recorder-card');
-    const appCard = page.getByTestId('iptv-app-card');
     await expect(recCard).toBeVisible();
-    await expect(appCard).toBeVisible();
-    // View only: zero buttons inside either card.
+    await expect(page.getByTestId('iptv-app-card')).toHaveCount(0);
+    // View only: zero buttons inside the card.
     await expect(recCard.locator('button')).toHaveCount(0);
-    await expect(appCard.locator('button')).toHaveCount(0);
-    // App card content.
-    await expect(appCard).toContainText('v1.4.0');
-    await expect(appCard).toContainText('vc32');
-    await expect(appCard).toContainText('v1.4.1, session 1');
-    await expect(appCard).toContainText('bb8614d');
-    await expect(appCard).toContainText(name === 'recording' ? 'Working' : 'Idle');
 
     if (name === 'recording') {
       await expect(recCard).toContainText('Recording now');
       await expect(recCard).toContainText('ABC World News Tonight');
       await expect(recCard).toContainText('Finishing');
       await expect(recCard).toContainText('1 / 2');
-      await expect(appCard).toContainText('IPTV v1.4.1 build');
-      await expect(appCard).toContainText('qwen4-35b-a3b');
     } else if (name === 'idle') {
       await expect(recCard).toContainText('Online');
       await expect(recCard).toContainText('0 / 2');
@@ -242,7 +213,7 @@ try {
   if (errors.length) {
     throw new Error('Page errors:\n' + errors.join('\n'));
   }
-  console.log('PASS: IPTV recorder & app cards verified across recording, idle, failed, and offline states.');
+  console.log('PASS: IPTV recorder card verified across recording, idle, failed, and offline states.');
 } finally {
   await browser.close();
 }

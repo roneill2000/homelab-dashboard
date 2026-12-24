@@ -1230,9 +1230,9 @@ body :is(.ov-hero .summary-grid,.summary-grid)>.summary-stat strong.text-value{o
 .sr-chip.is-capped{background:color-mix(in srgb,var(--md-sys-color-error) 10%,transparent);color:var(--md-sys-color-error)}
 .sr-chip.is-capped svg{flex-shrink:0}
 
-/* IPTV Recorder & App cards (Media page, view only) */
+/* IPTV Recorder card (Media page, view only) */
 .iptv-panel{margin:16px 0}
-.iptv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.iptv-sections{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 16px;align-items:start}
 .iptv-card{display:flex;flex-direction:column;gap:14px}
 .iptv-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .iptv-stats>div{padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--md-sys-color-on-surface) 4%,transparent);min-width:0}
@@ -1248,16 +1248,9 @@ body :is(.ov-hero .summary-grid,.summary-grid)>.summary-stat strong.text-value{o
 .iptv-list li.is-failed .iptv-meta{color:var(--md-sys-color-error);font-weight:500}
 .iptv-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--md-sys-color-on-surface)}
 .iptv-meta{flex-shrink:0;font-size:13px;color:var(--md-sys-color-on-surface-variant);font-variant-numeric:tabular-nums;white-space:nowrap}
-.iptv-kv{margin:0;display:grid;gap:10px}
-.iptv-kv>div{display:grid;grid-template-columns:110px minmax(0,1fr);gap:10px;align-items:baseline;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--md-sys-color-on-surface) 3.5%,transparent);font-size:14px}
-.iptv-kv dt{font-size:13px;color:var(--md-sys-color-on-surface-variant)}
-.iptv-kv dd{margin:0;min-width:0;color:var(--md-sys-color-on-surface);word-break:break-word}
-.iptv-sha{font-size:13px;color:var(--md-sys-color-primary);font-weight:600}
-.iptv-sub{display:block;font-size:12px;color:var(--md-sys-color-on-surface-variant);margin-top:2px}
 .iptv-empty{margin:0;font-size:14px;color:var(--md-sys-color-on-surface-variant)}
 @media(max-width:780px){
- .iptv-grid{grid-template-columns:minmax(0,1fr)}
+ .iptv-sections{grid-template-columns:minmax(0,1fr)}
  .iptv-stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
- .iptv-kv>div{grid-template-columns:minmax(0,1fr);gap:2px}
  .iptv-list li{flex-direction:column;align-items:flex-start;gap:2px}
 }
