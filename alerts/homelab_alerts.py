@@ -10,6 +10,7 @@ Also: `--digest` (homelab-digest.timer, 07:00) sends one morning summary with a 
 `--serve-why` (homelab-why.service, :8997) answers the "Ask AI" button on alerts by asking Ask Qwen about
 that alert and pushing the answer back to ntfy.
 """
+import datetime
 import json
 import os
 import statistics
@@ -892,23 +893,58 @@ def broker_check(ok=None):
 
 
 
-def dvr_check(status=None):
-    """iptv-dvr (LXC 102 :8791): service down, low disk, or a recording that failed."""
-    if status is None:
+DVR_URL = 'http://192.168.0.13:8791'
+DVR_RECENT_S = 24 * 3600
+DVR_WORDS = {'failed': 'failed', 'missed': 'was missed', 'interrupted': 'was interrupted'}
+
+
+def dvr_fetch(path):
+    with urllib.request.urlopen(DVR_URL + path, timeout=6) as r:
+        return json.load(r)
+
+
+def dvr_check(now=None, get=dvr_fetch):
+    """iptv-dvr (LXC 102 :8791): service down, low disk, or a recording that failed, was missed or was interrupted.
+
+    Reads each recording's status, not last_errors: that holds only five log lines, and routine requests push a failure
+    out in under a minute. One key per recording, so a second failure still alerts. The recorder's error text never
+    goes into an alert (it can hold stream addresses). Healthy checks return False so an outage can recover."""
+    now = time.time() if now is None else now
+    try:
+        status = get('/api/status')
+    except Exception:
+        return {'dvr-down': (True, 'IPTV recorder is not answering',
+                             'Nothing can record until it is back. On LXC 102: systemctl status iptv-dvr; journalctl -u iptv-dvr.', 4)}
+    out = {'dvr-down': (False, 'IPTV recorder is not answering', 'The recorder answers again.', 4)}
+    low = bool(status.get('low_disk'))
+    free = (status.get('disk_free_bytes') or 0) / 1e9
+    floor = (status.get('disk_min_free_bytes') or 0) / 1e9
+    out['dvr-low-disk'] = (low, 'IPTV recorder disk is low',
+                           f'{free:.0f} GB free; the limit is {floor:.0f} GB.' + (' New recordings will not start.' if low else ''), 3)
+    try:
+        recs = [r for r in get('/api/recordings') if isinstance(r, dict)]
+    except Exception:
+        return out  # the service answered; try the list again on the next run
+    for r in recs:
+        word = DVR_WORDS.get(r.get('status'))
+        if not word:
+            continue
         try:
-            with urllib.request.urlopen("http://192.168.0.13:8791/api/status", timeout=6) as r:
-                status = json.load(r)
-        except Exception:
-            return {"dvr-down": (True, "iptv-dvr is not answering",
-                "GET http://192.168.0.13:8791/api/status failed. On LXC 102: systemctl status iptv-dvr; journalctl -u iptv-dvr.", 4)}
-    out = {}
-    if status.get("low_disk"):
-        out["dvr-low-disk"] = (True, "iptv-dvr disk is low",
-            f"/mnt/UNRAID free {status.get('disk_free_bytes')} bytes, below the {status.get('disk_min_free_bytes')} byte floor. No new recordings start.", 3)
-    errs = [m for _t, m in (status.get("last_errors") or []) if "failed" in str(m).lower() or "no data" in str(m).lower()]
-    if errs:
-        out["dvr-failed"] = (True, "iptv-dvr recording failed", str(errs[-1])[:200], 3)
+            at = datetime.datetime.fromisoformat(str(r.get('end') or r.get('start')).replace('Z', '+00:00')).timestamp()
+        except ValueError:
+            continue
+        if at < now - DVR_RECENT_S:
+            continue
+        # The recorder retries a failed timer until its end: a later part that records or finished means it worked out.
+        if r.get('status') == 'failed' and r.get('timer_id') and any(
+                o.get('timer_id') == r['timer_id'] and (o.get('id') or 0) > (r.get('id') or 0)
+                and o.get('status') in ('recording', 'finishing', 'done') for o in recs):
+            continue
+        title = re.sub(r'\S+://\S+', '', re.sub(r'[\x00-\x1f]+', ' ', str(r.get('title') or ''))).strip()[:80] or 'A recording'
+        out[f"dvr-rec:{r.get('id')}"] = (True, f'Recording {word}: {title}',
+                                         'Details are in the IPTV app under Recordings, and on the dashboard Media page.', 3)
     return out
+
 
 SPILL_UTIL_PCT = 85   # GPU busy...
 SPILL_POWER_W = 100   # ...but drawing little (7 Nov: spill ~85 W; healthy Gemma QAT dips to 117 W, median 220; CF 260+): a llama model that no longer fits VRAM (Windows moved part of it to RAM;
@@ -1320,7 +1356,7 @@ PAGES = (('cloud-', 'infra'), ('config-backup', 'infra'), ('restore-', 'infra'),
          ('c200-hdd', 'storage'), ('c200-smart', 'storage'), ('c200-mirror', 'storage'), ('c200-btrfs', 'storage'),
          ('c200-scrub', 'storage'), ('c200-', 'fleet'),
          ('lan-', 'network'), ('speedtest-', 'network'), ('llama-', 'ai'), ('basalt-', 'ai'), ('broker-', 'ai'), ('decode:', 'ai'), ('updates-', 'updates'),
-         ('docker:', 'fleet'), ('app:', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'),
+         ('docker:', 'fleet'), ('app:', 'media'), ('dvr-', 'media'), ('units:', 'fleet'), ('mount:', 'fleet'), ('pi-', 'fleet'), ('nightly-', 'infra'),
          ('cpu-hog:', 'fleet'))
 SNOOZE = ('http, Snooze 2 h, http://192.168.0.2/api/action/maintenance, method=POST, headers.X-Dashboard-Action=1, '
           'headers.Content-Type=application/json, body=\'{"minutes":120}\', clear=true')
@@ -1449,7 +1485,10 @@ def main(argv):
     except Exception:
         pass
     current.update(broker_check())
-    current.update(dvr_check())
+    try:
+        current.update(dvr_check(now))
+    except Exception:
+        pass  # an odd recorder answer never breaks the rest of the run
     current.update(gpu_spill_check())
     try:
         current.update(decode_regression_checks(now))

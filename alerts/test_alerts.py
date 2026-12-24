@@ -919,3 +919,54 @@ class DecodeRegressionTests(unittest.TestCase):
         rows = [[20000, 30000, 120, 1000 * 120 / 52.0 / 10, 120]] * 6
         self.assertFalse(self.check(rows)["decode:glimmerexl3"][0])
         self.assertEqual(a.page_for("decode:glimmerexl3"), "ai")
+
+
+class DvrAlertTests(unittest.TestCase):
+    NOW = 1798126000  # 2026-12-24 15:26:40 UTC
+    OK = {'ok': True, 'low_disk': False, 'disk_free_bytes': 3e12, 'disk_min_free_bytes': 2e11,
+          'last_errors': [['x', 'recording 3 failed: http://host.invalid/live/user/pass/1.ts']]}
+
+    def rec(self, **k):
+        return dict(dict(id=1, timer_id=1, title='News', status='failed', start='2026-12-24T14:00:00.000Z',
+                         end='2026-12-24T15:00:00.000Z', error='http://host.invalid/live/user/pass/1.ts'), **k)
+
+    def check(self, recs=(), status=None):
+        return a.dvr_check(self.NOW, lambda p: (status or self.OK) if p == '/api/status' else list(recs))
+
+    def bad(self, *args, **k):
+        return sorted(key for key, v in self.check(*args, **k).items() if v[0])
+
+    def test_down_then_recovers(self):
+        def dead(_):
+            raise OSError('refused')
+        down, state = a.dvr_check(self.NOW, dead), {}
+        for _ in range(a.CONSECUTIVE):
+            sends, state = a.transitions(state, down)
+        self.assertEqual([(s[0], s[1]) for s in sends], [('dvr-down', 'down')])
+        sends, state = a.transitions(state, self.check())
+        self.assertEqual([(s[0], s[1]) for s in sends], [('dvr-down', 'up')])
+
+    def test_healthy_is_quiet_even_with_old_log_lines(self):
+        self.assertEqual(self.bad([self.rec(status='done')]), [])
+
+    def test_low_disk(self):
+        self.assertEqual(self.bad(status=dict(self.OK, low_disk=True)), ['dvr-low-disk'])
+
+    def test_failed_missed_and_interrupted_each_alert(self):
+        recs = [self.rec(id=1), self.rec(id=2, timer_id=0, status='missed'), self.rec(id=3, timer_id=3, status='interrupted')]
+        self.assertEqual(self.bad(recs), ['dvr-rec:1', 'dvr-rec:2', 'dvr-rec:3'])
+
+    def test_old_failures_and_bad_dates_are_ignored(self):
+        self.assertEqual(self.bad([self.rec(end='2026-12-22T15:00:00.000Z'), self.rec(id=2, start=None, end=None)]), [])
+
+    def test_a_retry_that_worked_is_not_an_alert(self):
+        self.assertEqual(self.bad([self.rec(id=1), self.rec(id=2, status='recording')]), [])
+        self.assertEqual(self.bad([self.rec(id=1), self.rec(id=2, status='failed')]), ['dvr-rec:1', 'dvr-rec:2'])
+
+    def test_no_address_or_error_text_in_the_alert(self):
+        text = json.dumps(self.check([self.rec(title='Game http://host.invalid/live/user/pass/1.ts')]))
+        for secret in ('://', 'host.invalid', 'user', 'pass/'):
+            self.assertNotIn(secret, text)
+
+    def test_opens_the_media_page(self):
+        self.assertEqual(a.page_for('dvr-rec:4'), 'media')
