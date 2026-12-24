@@ -1,0 +1,268 @@
+"""Tests for backend/iptv_monitor.py, scripts/iptv_app_status.py, and backend_patch.patch_iptv."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'backend'))
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+import backend_patch
+import iptv_app_status
+import iptv_monitor
+
+
+class IptvAllowlistTests(unittest.TestCase):
+    def test_no_urls_logins_paths_or_raw_errors_leak(self):
+        fake_user = 'FAKESECRETUSER'
+        fake_pass = 'FAKESECRETPASS99'
+        fake_url = f'http://provider.invalid:8080/live/{fake_user}/{fake_pass}/12345.ts'
+        fake_fallback = f'http://backup.invalid:8080/{fake_user}/{fake_pass}/67890.m3u8'
+        fake_err = f'ConnectionError downloading {fake_url} auth={fake_user}:{fake_pass}'
+        fake_path = f'/recordings/secret-{fake_user}.ts'
+        fake_http_log = '192.168.0.2 - - [24/Dec/2026:10:00:00 +0000] "GET /api/status HTTP/1.1" 200 -'
+
+        status_raw = {
+            'ok': True,
+            'version': '1.3.0',
+            'features': ['edit', 'repeat', 'extend'],
+            'recording_now': [
+                {
+                    'id': 99,
+                    'title': 'Live News',
+                    'channel_id': 'NEWS.us',
+                    'start': '2026-12-24T15:00:00.000Z',
+                    'end': '2026-12-24T16:00:00.000Z',
+                    'path': fake_path,
+                    'urls': json.dumps([fake_url]),
+                    'error': fake_err,
+                }
+            ],
+            'connections_used': 1,
+            'max_connections': 2,
+            'disk_free_bytes': 3_000_000_000_000,
+            'disk_min_free_bytes': 200_000_000_000,
+            'low_disk': False,
+            'last_errors': [fake_http_log, fake_err],
+            'extra_secret_field': fake_pass,
+        }
+        recordings_raw = [
+            {
+                'id': 1,
+                'title': 'Finished Show',
+                'channel_id': 'CH1',
+                'start': '2026-12-24T05:00:00.000Z',
+                'end': '2026-12-24T06:00:00.000Z',
+                'path': fake_path,
+                'status': 'done',
+                'error': '',
+                'kept': 0,
+            },
+            {
+                'id': 2,
+                'title': f'Bad Show {fake_url}',
+                'channel_id': 'CH2',
+                'start': '2026-12-24T07:00:00.000Z',
+                'end': '2026-12-24T08:00:00.000Z',
+                'path': fake_path,
+                'status': 'failed',
+                'error': fake_err,
+            },
+        ]
+        timers_raw = [
+            {
+                'id': 10,
+                'title': 'Upcoming Match',
+                'channel_id': 'SPORT.us',
+                'stream_id': f'stream-{fake_user}',
+                'start': '2026-12-24T20:00:00.000Z',
+                'end': '2026-12-24T22:00:00.000Z',
+                'urls': json.dumps([fake_url]),
+                'fallback_urls': json.dumps([fake_fallback]),
+                'status': 'scheduled',
+                'repeat_id': 3,
+                'source_fingerprint': 'abc123secret',
+                'source_id': 7,
+            },
+            {
+                'id': 11,
+                'title': 'Old Done Timer',
+                'channel_id': 'OLD',
+                'start': '2026-12-20T20:00:00.000Z',
+                'end': '2026-12-20T21:00:00.000Z',
+                'urls': json.dumps([fake_url]),
+                'status': 'done',
+            },
+        ]
+        repeats_raw = [
+            {'id': 3, 'title': 'Daily News', 'enabled': True, 'stream_id': fake_pass, 'urls': fake_url},
+            {'id': 4, 'title': 'Disabled', 'enabled': False, 'stream_id': fake_pass},
+        ]
+
+        out = iptv_monitor.project_recorder(status_raw, recordings_raw, timers_raw, repeats_raw)
+        serialized = json.dumps(out)
+
+        for forbidden in (
+            fake_user,
+            fake_pass,
+            'provider.invalid',
+            'backup.invalid',
+            'http://',
+            'https://',
+            'ConnectionError',
+            '/recordings/',
+            'GET /api/status',
+            'last_errors',
+            'fallback_urls',
+            'stream_id',
+            'source_fingerprint',
+            'extra_secret_field',
+            'abc123secret',
+        ):
+            self.assertNotIn(forbidden, serialized, f'Leaked forbidden token: {forbidden}')
+
+        self.assertTrue(out['online'])
+        self.assertEqual(out['version'], '1.3.0')
+        self.assertEqual(out['connections_used'], 1)
+        self.assertEqual(out['max_connections'], 2)
+        self.assertEqual(out['repeat_count'], 1)
+        self.assertEqual(len(out['recording_now']), 1)
+        self.assertEqual(out['recording_now'][0]['title'], 'Live News')
+        self.assertEqual(len(out['upcoming']), 1)
+        self.assertEqual(out['upcoming'][0]['title'], 'Upcoming Match')
+        self.assertEqual(len(out['recent']), 1)
+        self.assertEqual(out['recent'][0]['title'], 'Finished Show')
+        self.assertEqual(len(out['failed']), 1)
+        self.assertEqual(out['failed'][0]['status'], 'failed')
+        self.assertIn('[redacted]', out['failed'][0]['title'])
+
+    def test_offline_recorder_returns_clean_empty_state(self):
+        out = iptv_monitor.project_recorder(None)
+        self.assertFalse(out['online'])
+        self.assertEqual(out['recording_now'], [])
+        self.assertEqual(out['upcoming'], [])
+        self.assertEqual(out['recent'], [])
+        self.assertEqual(out['failed'], [])
+        self.assertEqual(out['repeat_count'], 0)
+
+    def test_upcoming_recent_failed_sorting_and_caps(self):
+        timers = [
+            {'id': i, 'title': f'T{i}', 'start': f'2026-12-25T{20 - i:02d}:00:00Z', 'end': f'2026-12-25T{21 - i:02d}:00:00Z', 'status': 'scheduled'}
+            for i in range(8)
+        ]
+        recs = [
+            {'id': i, 'title': f'R{i}', 'start': f'2026-12-24T{10 + i:02d}:00:00Z', 'end': f'2026-12-24T{11 + i:02d}:00:00Z', 'status': 'done'}
+            for i in range(8)
+        ] + [
+            {'id': 100 + i, 'title': f'F{i}', 'start': f'2026-12-24T{10 + i:02d}:00:00Z', 'end': f'2026-12-24T{11 + i:02d}:00:00Z', 'status': 'failed' if i % 2 == 0 else 'missed'}
+            for i in range(7)
+        ]
+        out = iptv_monitor.project_recorder({'ok': True}, recs, timers, [])
+        self.assertEqual(out['scheduled_count'], 8)
+        self.assertEqual(len(out['upcoming']), 5)
+        self.assertEqual(out['upcoming'][0]['title'], 'T7')
+        self.assertEqual(len(out['recent']), 5)
+        self.assertEqual(out['recent'][0]['title'], 'R7')
+        self.assertEqual(len(out['failed']), 5)
+        self.assertEqual(out['failed'][0]['title'], 'F6')
+
+    def test_gpu_queue_done_means_idle(self):
+        done = iptv_monitor.project_gpu_queue({'holder': {'state': 'done', 'client': '192.168.0.21'}})
+        self.assertTrue(done['available'])
+        self.assertFalse(done['working'])
+        self.assertEqual(done['state'], 'done')
+
+        busy = iptv_monitor.project_gpu_queue({'holder': {'state': 'working', 'client': '192.168.0.21'}})
+        self.assertTrue(busy['available'])
+        self.assertTrue(busy['working'])
+        self.assertTrue(busy['client_is_agents'])
+
+        empty = iptv_monitor.project_gpu_queue({'holder': None})
+        self.assertTrue(empty['available'])
+        self.assertFalse(empty['working'])
+
+    def test_app_projection_drops_unknown_fields(self):
+        out = iptv_monitor.project_app({
+            'observed_at': 1798124567,
+            'apk': {'version': '1.4.0', 'version_code': 32, 'built_at': 1798092667, 'size_bytes': 123, 'path': '/secret'},
+            'commit': {'branch': 'v150', 'sha': 'abc1234', 'at': 1798123986, 'subject': 'Test commit', 'extra': 'drop'},
+            'plan': {'step': 'v1.4.1, session 1', 'item': 'R-1 jumping', 'extra': 'drop'},
+            'pip_conversation': 126,
+            'pip_working': True,
+            'prompt': 'secret prompt',
+        })
+        serialized = json.dumps(out)
+        self.assertNotIn('/secret', serialized)
+        self.assertNotIn('secret prompt', serialized)
+        self.assertNotIn('extra', serialized)
+        self.assertEqual(out['commit']['branch'], 'v150')
+        self.assertTrue(out['pip_working'])
+
+
+class IptvAppStatusParserTests(unittest.TestCase):
+    def test_parse_newest_apk(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            (p / 'IPTV-1.3.0-vc29.apk').write_bytes(b'a')
+            (p / 'IPTV-1.4.0-vc32.apk').write_bytes(b'bb')
+            (p / 'IPTV-1.4.0-preview1.apk').write_bytes(b'ccc')
+            (p / 'IPTV-1.4.0.apk').write_bytes(b'dddd')
+            apk = iptv_app_status.parse_newest_apk(p)
+            self.assertEqual(apk['version'], '1.4.0')
+            self.assertEqual(apk['version_code'], 32)
+            self.assertEqual(apk['size_bytes'], 2)
+
+    def test_parse_plan_step_never_guesses_total(self):
+        md = (
+            '## vc32 release (24 Dec 2026, branch v140)\n'
+            '- released\n\n'
+            '## v1.4.1 session 1 (started 24 Dec 2026, branch v140)\n'
+            '### R-1 jumping in a recording (cause: plain .ts has no index)\n'
+            '- details\n'
+        )
+        plan = iptv_app_status.parse_plan_step(md)
+        self.assertEqual(plan, {'step': 'v1.4.1, session 1', 'item': 'R-1 jumping in a recording'})
+
+        # If a newer non-session heading follows, do not report an older session.
+        md_done = md + '\n## vc33 release (25 Dec 2026)\n- done\n'
+        self.assertIsNone(iptv_app_status.parse_plan_step(md_done))
+
+        # No session heading at all -> None.
+        self.assertIsNone(iptv_app_status.parse_plan_step('# Notes\n## Scope\n- something\n'))
+
+    def test_read_last_commit_uses_current_branch_not_hardcoded(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            env = dict(os.environ, GIT_AUTHOR_NAME='T', GIT_AUTHOR_EMAIL='t@e',
+                       GIT_COMMITTER_NAME='T', GIT_COMMITTER_EMAIL='t@e')
+            subprocess.run(['git', 'init', '-b', 'v150'], cwd=repo, check=True, capture_output=True)
+            (repo / 'f.txt').write_text('hello')
+            subprocess.run(['git', 'add', 'f.txt'], cwd=repo, check=True, capture_output=True)
+            subprocess.run(['git', 'commit', '-m', 'First v150 change'], cwd=repo, check=True, capture_output=True, env=env)
+            commit = iptv_app_status.read_last_commit(repo)
+            self.assertEqual(commit['branch'], 'v150')
+            self.assertEqual(commit['subject'], 'First v150 change')
+            self.assertTrue(commit['sha'])
+
+
+class BackendPatchIptvTests(unittest.TestCase):
+    def test_patch_iptv_idempotent_and_keeps_telemetry(self):
+        src = (
+            'import json\n'
+            'class Handler:\n'
+            '    def do_GET(self):\n'
+            '        if self.path.startswith("/api/telemetry"):\n'
+            '            return\n'
+        )
+        patched = backend_patch.patch_iptv(src)
+        self.assertIn('if self.path == "/api/iptv":', patched)
+        self.assertIn('# HOMELAB_IPTV_V1\n        if self.path.startswith("/api/telemetry"):', patched)
+        self.assertEqual(backend_patch.patch_iptv(patched), patched)
+
+
+if __name__ == '__main__':
+    unittest.main()

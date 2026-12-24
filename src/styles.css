@@ -1229,3 +1229,35 @@ body :is(.ov-hero .summary-grid,.summary-grid)>.summary-stat strong.text-value{o
 .sr-recent__q{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--md-sys-color-on-surface)}
 .sr-chip.is-capped{background:color-mix(in srgb,var(--md-sys-color-error) 10%,transparent);color:var(--md-sys-color-error)}
 .sr-chip.is-capped svg{flex-shrink:0}
+
+/* IPTV Recorder & App cards (Media page, view only) */
+.iptv-panel{margin:16px 0}
+.iptv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.iptv-card{display:flex;flex-direction:column;gap:14px}
+.iptv-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.iptv-stats>div{padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--md-sys-color-on-surface) 4%,transparent);min-width:0}
+.iptv-stats small{display:block;font-size:12px;color:var(--md-sys-color-on-surface-variant);margin-bottom:2px}
+.iptv-stats strong{font-size:16px;font-variant-numeric:tabular-nums;color:var(--md-sys-color-on-surface)}
+.iptv-stats strong.is-warn{color:var(--md-custom-amber)}
+.iptv-section{display:flex;flex-direction:column;gap:6px}
+.iptv-section h4{margin:0;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--md-sys-color-on-surface-variant)}
+.iptv-list{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.iptv-list li{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--md-sys-color-on-surface) 3.5%,transparent);font-size:14px}
+.iptv-list li.is-live{background:color-mix(in srgb,var(--md-custom-amber) 10%,transparent);border:1px solid color-mix(in srgb,var(--md-custom-amber) 25%,transparent)}
+.iptv-list li.is-failed{background:color-mix(in srgb,var(--md-sys-color-error) 10%,transparent);border:1px solid color-mix(in srgb,var(--md-sys-color-error) 25%,transparent)}
+.iptv-list li.is-failed .iptv-meta{color:var(--md-sys-color-error);font-weight:500}
+.iptv-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--md-sys-color-on-surface)}
+.iptv-meta{flex-shrink:0;font-size:13px;color:var(--md-sys-color-on-surface-variant);font-variant-numeric:tabular-nums;white-space:nowrap}
+.iptv-kv{margin:0;display:grid;gap:10px}
+.iptv-kv>div{display:grid;grid-template-columns:110px minmax(0,1fr);gap:10px;align-items:baseline;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--md-sys-color-on-surface) 3.5%,transparent);font-size:14px}
+.iptv-kv dt{font-size:13px;color:var(--md-sys-color-on-surface-variant)}
+.iptv-kv dd{margin:0;min-width:0;color:var(--md-sys-color-on-surface);word-break:break-word}
+.iptv-sha{font-size:13px;color:var(--md-sys-color-primary);font-weight:600}
+.iptv-sub{display:block;font-size:12px;color:var(--md-sys-color-on-surface-variant);margin-top:2px}
+.iptv-empty{margin:0;font-size:14px;color:var(--md-sys-color-on-surface-variant)}
+@media(max-width:780px){
+ .iptv-grid{grid-template-columns:minmax(0,1fr)}
+ .iptv-stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ .iptv-kv>div{grid-template-columns:minmax(0,1fr);gap:2px}
+ .iptv-list li{flex-direction:column;align-items:flex-start;gap:2px}
+}

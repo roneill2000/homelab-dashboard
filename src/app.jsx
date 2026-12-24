@@ -1733,6 +1733,21 @@ function App(){
   const vis=()=>{if(!document.hidden)get()};document.addEventListener('visibilitychange',vis);
   return()=>{alive=false;controller?.abort();clearInterval(iv);document.removeEventListener('visibilitychange',vis);if(aiQueueGet.current===get)aiQueueGet.current=null}
  },[view,tab]);
+ // /api/iptv: background-collected IPTV recorder & app build progress (Media page + Overview alert line).
+ useEffect(()=>{
+  if(!(view==='media'||view==='overview'))return;
+  let alive=true,controller,inflight=false;
+  async function get(){
+   if(inflight)return;
+   inflight=true;controller=new AbortController();const t=setTimeout(()=>controller.abort(),8000);
+   try{const r=await fetch('/api/iptv',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();if(alive){setIptv(await r.json());setIptvErr(false)}}
+   catch{if(alive&&!(controller.signal.aborted&&document.hidden)){setIptvErr(true)}}
+   finally{clearTimeout(t);inflight=false}
+  }
+  get();const iv=setInterval(()=>{if(!document.hidden)get()},30000);
+  const vis=()=>{if(!document.hidden)get()};document.addEventListener('visibilitychange',vis);
+  return()=>{alive=false;controller?.abort();clearInterval(iv);document.removeEventListener('visibilitychange',vis)}
+ },[view]);
  // Tells the Android splash screen the dashboard has painted.
  useEffect(()=>{requestAnimationFrame(()=>requestAnimationFrame(()=>{try{window.AndroidBridge?.ready?.()}catch{}}))},[]);
  // Fast-poll triggers (Ask, engine switch, queue actions): the two 2 s-beat effects below keep their own timers,
@@ -1740,7 +1755,7 @@ function App(){
  const fastUntilRef=useRef(0),aiGeneratingRef=useRef(false),queueHolderRef=useRef(false),fastGetters=useRef(new Set());
  const triggerFast=()=>{fastUntilRef.current=Date.now()+15000;for(const g of [...fastGetters.current]){try{g()}catch{}}};
  useEffect(()=>{const on=()=>triggerFast();window.addEventListener('homelab-ai-action',on);return()=>window.removeEventListener('homelab-ai-action',on)},[]);
- const [aiLive,setAiLive]=useState(null),[aiLiveErr,setAiLiveErr]=useState(false),[emon,setEmon]=useState(null),[aiQueue,setAiQueue]=useState(null),[aiQueueErr,setAiQueueErr]=useState(false),aiQueueGet=useRef(null),[upd,setUpd]=useState(null),[updData,setUpdData]=useState(null),[updErr,setUpdErr]=useState(false),[fleet,setFleet]=useState(()=>{try{return JSON.parse(localStorage.getItem('homelab.fleet.v1'))}catch{return null}}),[fleetError,setFleetError]=useState(false);
+ const [aiLive,setAiLive]=useState(null),[aiLiveErr,setAiLiveErr]=useState(false),[emon,setEmon]=useState(null),[aiQueue,setAiQueue]=useState(null),[aiQueueErr,setAiQueueErr]=useState(false),aiQueueGet=useRef(null),[iptv,setIptv]=useState(null),[iptvErr,setIptvErr]=useState(false),[upd,setUpd]=useState(null),[updData,setUpdData]=useState(null),[updErr,setUpdErr]=useState(false),[fleet,setFleet]=useState(()=>{try{return JSON.parse(localStorage.getItem('homelab.fleet.v1'))}catch{return null}}),[fleetError,setFleetError]=useState(false);
  // Fleet and backup state: the last copy shows at once (this browser's, then the server's cache), so the Overview
  // never reads green just because the ~8 s Proxmox probe hasn't answered. An old server copy triggers a quick re-ask.
  useEffect(()=>{let alive=true,again,inflight=false;async function get(){if(inflight)return;inflight=true;const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),20000);try{const r=await fetch('/api/fleet',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const d=await r.json();if(alive){setFleet(d);setFleetError(false);try{localStorage.setItem('homelab.fleet.v1',JSON.stringify(d))}catch{}
@@ -2038,6 +2053,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
     <ListItem icon="disk" headline="Storage" supporting={ds.length?<>{ds.map((d,i)=><React.Fragment key={d.id}>{i?' · ':''}{diskShort(d)} <strong className="ov-num">{num(d.used_pct,0)}%</strong></React.Fragment>)}{fullest&&<LinearProgress value={fullest.used_pct} label={`${fullest.name} used`}/>}</>:(storage||storageError?'Capacity not reported':<Skeleton w="55%" h={14}/>)} trailing={fullest&&fullest.used_pct>=85?<>{diskShort(fullest)} nearly full<Icon name="arrow_forward" size={20}/></>:<Icon name="arrow_forward" size={20}/>} onClick={()=>navigate('storage')}/>
     <ListItem icon="server" headline="Hosts" supporting={hostsOk.length?hostsOk.map(([n,h])=><span className="ov-host" key={n}>{n} CPU <strong className="ov-num">{num(h.cpu,0)}%</strong> · RAM <strong className="ov-num">{num(h.ram_pct,0)}%</strong></span>):'No fresh reading'} trailing={<Icon name="arrow_forward" size={20}/>} onClick={()=>navigate('fleet')}/>
     <ListItem icon="play" headline="Media & AI" supporting={mediaAi} trailing={jfStreams?<>Live<Icon name="arrow_forward" size={20}/></>:<Icon name="arrow_forward" size={20}/>} onClick={()=>navigate('media')}/>
+    {(()=>{const line=iptvOverviewLine(iptv);if(!line)return null;return <ListItem icon={line.icon} headline="IPTV recorder" supporting={line.text} trailing={<Icon name="arrow_forward" size={20}/>} onClick={()=>navigate('media')}/>})()}
    </>})()}
   </ul>
  </section>
@@ -2060,7 +2076,7 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
  {fleetError&&!fleet&&['fleet','ops'].includes(view)&&!(view==='fleet'&&tab==='updates')&&<div className="notice warning" role="alert">Host and backup status is unavailable right now. Retrying every minute.</div>}
  {view==='storage'&&<><DiskSummary disks={['scratch','array','cache','parity'].map(getDisk)} scrutiny={data.scrutiny} onPick={(id,el)=>morph(()=>{setCompare(false);setDiskPick(id)},el,'.storage-grid .storage-card',()=>document.querySelector('.storage-grid')?.scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'}))}/><div className="section-heading"><h2>History</h2></div><p className="source-note">Download speeds and scratch-disk activity are on <button className="text-button inline" onClick={()=>navigate('media')}>Media & downloads</button>.</p><div className="storage-toolbar">{ranges}<Segmented compact label="Disks shown" value={compare?'compare':'one'} onChange={v=>setCompare(v==='compare')} options={[['one','One disk'],['compare','Compare']]}/><Segmented compact label="Chart content" value={capacity?'capacity':'throughput'} onChange={v=>setCapacity(v==='capacity')} options={[['throughput','Throughput'],['capacity','Capacity used']]}/></div>{!compare&&<div className="disk-pick"><Segmented compact label="Disk" value={diskPick} onChange={setDiskPick} options={[['scratch','Scratch'],['array','Array'],['cache','Cache'],['parity','Parity']]}/></div>}<div className={'storage-grid'+(compare?' two-grid':' is-single')}>{(compare?['scratch','array','cache','parity']:[diskPick]).map(id=><StorageCard key={id} disk={getDisk(id)} drive={driveFor(getDisk(id))} capacity={capacity}/>)}</div><details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Metric details</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>~10s samples · 24h retention · longer ranges averaged. Physical disk I/O; parity separate. Busy, latency and queue use kernel counters. SMB transfer speed is not measured separately. {storage?.history_since?`History starts ${new Date(storage.history_since*1000).toLocaleString()}.`:"Waiting for samples."}</p></div></details><Temperatures temps={storage?.temps} range={storageWindow}/><div className="section-heading"><h2>Drive health</h2><a className="m3-btn m3-btn--text m3-state text-button" href={serviceUrl('scrutiny')||'https://scrutiny.lan'} target="_blank" rel="noreferrer">Open Scrutiny <Icon name="external" size={15}/></a></div><SourceNote source={data.scrutiny}/>{fleet?.smart&&<p className="source-note">Unraid self-tests run automatically at 5:10 AM: extended every {fleet.smart.extended_every_days} days on array disks, short every {fleet.smart.short_every_days} days on the cache SSD, never on Sundays or during a parity check.</p>}<div className="drive-list">{(data.scrutiny?.drives||[]).map((d,i)=><div className="drive-row" key={d.name+i}><Icon name="disk"/><div><strong>{d.model}</strong><p>{d.name}{/\d\s*[GT]B\b/i.test(d.model||'')?'':` · ${d.cap}`} · {num(d.hours)} power-on hours</p><SmartDetail s={(fleet?.smart?.disks||[]).find(x=>x.device===d.name)}/></div><span className="mono">{num(sourceFresh(data.scrutiny)?d.temp:null)}°C</span><Badge state={sourceFresh(data.scrutiny)?d.healthy:null} label={!sourceFresh(data.scrutiny)?'Unknown':d.healthy===true?'SMART OK':d.healthy===false?'Check SMART':'Unknown'}/></div>)}<C200DriveRows c200={fleet?.c200} observedAt={fleet?.observed_at}/></div></>}
  {view==='network'&&<><div className="two-grid net-status"><article className="m3-card m3-card--outlined panel"><header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="wifi"/></span><div><h3>Internet connection</h3><p>Latest Speedtest Tracker result</p></div></div><SourceBadge source={speed} onlineLabel="Online"/></header><div className="wan-speeds"><div><small><Icon name="down" size={15}/>Download</small><strong>{num(speed.dl/1000,2)}<em>Gbps</em></strong></div><div><small><Icon name="up" size={15}/>Upload</small><strong>{num(speed.ul)}<em>Mbps</em></strong></div></div><div className="host-footer"><span>{num(speed.ping,1)} ms latency · {speed.server||'—'}{testedLabel(speed.tested_at)}</span><span className="speed-links"><a href={serviceUrl('openspeedtest')||'https://lanspeed.lan'} target="_blank" rel="noreferrer">LAN test <Icon name="external" size={13}/></a><a href={serviceUrl('speedtest')||'https://speedtest.lan'} target="_blank" rel="noreferrer">History <Icon name="external" size={13}/></a></span></div><SourceNote source={speed}/><div className="wan-ip-row"><button className="copy-ip" onClick={()=>{if(!data.wan?.ip)return;wanShown?copy(data.wan.ip):setWanShown(true)}} aria-label={wanShown?`Copy WAN address ${data.wan.ip}`:'Reveal the WAN address'}><span>WAN <span className="mono">{!data.wan?.ip?'—':wanShown?data.wan.ip:maskWan(data.wan.ip)}</span></span><Icon name={wanShown?'copy':'visibility'} size={14}/></button>{wanShown&&data.wan?.ip&&<button type="button" className="m3-btn m3-btn--text m3-state text-button wan-hide" onClick={()=>{setWanShown(false);requestAnimationFrame(()=>document.querySelector('.wan-ip-row .copy-ip')?.focus())}} aria-label="Hide WAN address">Hide</button>}</div></article><article className="m3-card m3-card--outlined panel"><header className="panel-header"><div className="panel-title"><span className="icon-tile"><Icon name="shield"/></span><div><h3>Pi-hole cluster</h3><p>VRRP VIP .8 · Primary + replica DNS filtering</p></div></div><Badge state={dnsFresh?dns.blocking:null} label={dnsLabel}/></header><div className="dns-stat"><strong>{num(dnsFresh?dns.pct:null,1)}<em>% blocked</em></strong><p>{num(dnsFresh?dns.queries:null)} total queries · {num(dnsFresh?dns.domains:null)} domains</p></div><div className="dns-nodes"><span><i className={(data.services?.pihole_vip??(sourceFresh(dns.primary)||sourceFresh(dns.secondary)))?'tiny-dot':'tiny-dot unknown'}/>VIP .8</span><span><i className={sourceFresh(dns.primary)?'tiny-dot':'tiny-dot unknown'}/>Primary .11</span><span><i className={sourceFresh(dns.secondary)?'tiny-dot':'tiny-dot unknown'}/>Replica .10</span></div><button className="m3-btn m3-btn--tonal m3-state secondary-button" disabled={!dnsFresh||typeof dns.blocking!=='boolean'} onClick={openDnsDialog}>{dns.blocking===false?'Resume DNS':'Pause DNS (5 min)'}</button></article></div><NetworkPanel network={storage?.network} ranges={ranges}/><div className="section-heading"><h2>Network map</h2><span className="mono muted">192.168.0.0/24</span></div><div className="network-map">{(data.ip_matrix||[]).map(h=><a href={h.url} key={h.ip} target="_blank" rel="noreferrer"><span className="ip-square">{h.octet}</span><div><strong>{h.name}</strong><small>{h.role}</small></div><i className={h.online?'tiny-dot':'tiny-dot unknown'}/></a>)}</div><QuickLaunch ids={['router','pihole11','netalertx']} data={dashboardData} onAll={()=>navigate('services')}/></>}
- {view==='media'&&<><MediaSummary data={data} activity={storage?.activity}/><NowPlaying jf={data.media?.jellyfin}/><DownloadsPanel notify={notify}/><ActivityPanel activity={storage?.activity} ranges={ranges}/><details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Playback setup</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Jellyfin transcodes on the Intel Arc A310 (QSV): 5 simultaneous 4K HDR remux → 1080p streams in real time, limited by the data disk. Throttled transcoding, seek thumbnails refreshed Wednesdays at 10 AM, library scanned hourly, array disks never spin down.</p></div></details><QuickLaunch ids={['prowlarr','readarr','rdt']} data={dashboardData} onAll={()=>navigate('services')}/></>}
+ {view==='media'&&<><MediaSummary data={data} activity={storage?.activity}/><NowPlaying jf={data.media?.jellyfin}/><IptvPanel iptv={iptv} error={iptvErr}/><DownloadsPanel notify={notify}/><ActivityPanel activity={storage?.activity} ranges={ranges}/><details className="m3-disclosure"><summary><Icon name="info" size={20}/><span>Playback setup</span><Icon name="down" size={20} className="m3-disclosure__chevron"/></summary><div className="m3-disclosure__body"><p>Jellyfin transcodes on the Intel Arc A310 (QSV): 5 simultaneous 4K HDR remux → 1080p streams in real time, limited by the data disk. Throttled transcoding, seek thumbnails refreshed Wednesdays at 10 AM, library scanned hourly, array disks never spin down.</p></div></details><QuickLaunch ids={['prowlarr','readarr','rdt']} data={dashboardData} onAll={()=>navigate('services')}/></>}
  {view==='services'&&serviceDirectory}
  {view==='ops'&&<><PageTabs label="Operations sections" tabs={opsTabs} active={tab||'backups'} onSelect={t=>navigate('ops',null,{tab:t})}/>
   {(tab||'backups')==='backups'&&<section id="ops-backups" className="infra-section" tabIndex={-1} aria-label="Backups"><RecoveryPanel activity={storage?.activity}><OffsiteCard cb={fleet?.cloud_backup} failed={fleetError}/></RecoveryPanel><RestoreDrill drill={storage?.activity?.recovery?.backup?.restore_drill}/><RecoveryReadiness cb={fleet?.cloud_backup} activity={storage?.activity} failed={fleetError}/><QuickLaunch ids={['pve','unraid','kuma']} data={dashboardData} onAll={()=>navigate('services')}/></section>}
@@ -2087,6 +2103,129 @@ const openPcPowerDialog=()=>pcOnline?setDialog({type:'pc',icon:'moon',title:'Put
  </div>
 }
 // Jellyfin sessions from telemetry (sanitized server-side). Posters come through the dashboard, never with the token.
+function iptvLocalTime(value){
+ if(value==null||value==='')return '';
+ const d=typeof value==='number'?new Date(value*1000):new Date(value);
+ if(Number.isNaN(d.getTime()))return '';
+ return d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+}
+function iptvLocalDateTime(value){
+ if(value==null||value==='')return '';
+ const d=typeof value==='number'?new Date(value*1000):new Date(value);
+ if(Number.isNaN(d.getTime()))return '';
+ const now=new Date(),sameDay=d.toDateString()===now.toDateString();
+ return sameDay?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):d.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+}
+function iptvFormatBytes(bytes){
+ if(!valid(bytes)||bytes<0)return '—';
+ if(bytes>=1024**4)return `${(bytes/1024**4).toFixed(1)} TiB`;
+ if(bytes>=1024**3)return `${(bytes/1024**3).toFixed(0)} GiB`;
+ return `${(bytes/1024**2).toFixed(0)} MiB`;
+}
+function iptvOverviewLine(iptv){
+ const r=iptv?.recorder;
+ if(!r||r.online!==true)return null;
+ const now=Array.isArray(r.recording_now)?r.recording_now:[];
+ const failed=Array.isArray(r.failed)?r.failed:[];
+ if(!now.length&&!failed.length)return null;
+ const parts=[];
+ if(now.length===1){
+  const ends=iptvLocalTime(now[0].end);
+  parts.push(`Recording ${now[0].title}${ends?` (ends ${ends})`:''}`);
+ }else if(now.length>1){
+  const soonest=now.map(x=>x.end).filter(Boolean).sort()[0];
+  const ends=iptvLocalTime(soonest);
+  parts.push(`Recording ${now.length} shows${ends?` (next ends ${ends})`:''}`);
+ }
+ if(failed.length>0){
+  parts.push(`${failed.length} failed`);
+ }
+ return {text:parts.join(' · '),icon:failed.length&&!now.length?'error':'play'};
+}
+function IptvRecorderCard({rec,error}){
+ const online=rec?.online;
+ const now=Array.isArray(rec?.recording_now)?rec.recording_now:[];
+ const upcoming=Array.isArray(rec?.upcoming)?rec.upcoming:[];
+ const recent=Array.isArray(rec?.recent)?rec.recent:[];
+ const failed=Array.isArray(rec?.failed)?rec.failed:[];
+ const badgeState=error||online===false?false:online===true?(now.length?'warn':true):null;
+ const badgeLabel=error||online===false?'Offline':online===true?(now.length?'Recording':'Online'):'Checking';
+ return <article className="m3-card m3-card--outlined panel iptv-card" data-testid="iptv-recorder-card">
+  <header className="panel-header">
+   <div className="panel-title">
+    <span className="icon-tile"><Icon name="play"/></span>
+    <div><h3>IPTV Recorder</h3><p className="mono">{online===true&&rec.version?`v${rec.version} · 192.168.0.13:8791`:'192.168.0.13:8791'}</p></div>
+   </div>
+   <Badge state={badgeState} label={badgeLabel}/>
+  </header>
+  {online===false||error?<p className="iptv-empty">Recorder is offline or unreachable.</p>
+  :online===null?<p className="iptv-empty">Checking recorder status…</p>
+  :<>
+   <div className="iptv-stats">
+    <div><small>Streams</small><strong>{valid(rec.connections_used)?rec.connections_used:0}{valid(rec.max_connections)?` / ${rec.max_connections}`:''}</strong></div>
+    <div><small>Free disk</small><strong className={rec.low_disk?'is-warn':''}>{iptvFormatBytes(rec.disk_free_bytes)}</strong></div>
+    <div><small>Scheduled</small><strong>{valid(rec.scheduled_count)?rec.scheduled_count:upcoming.length}{rec.repeat_count>0?` (${rec.repeat_count} rpt)`:''}</strong></div>
+   </div>
+   {now.length>0&&<div className="iptv-section">
+    <h4>Recording now</h4>
+    <ul className="iptv-list">{now.map((item,i)=><li key={item.id??i} className="is-live"><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.end?`Ends ${iptvLocalTime(item.end)}`:'In progress'}</span></li>)}</ul>
+   </div>}
+   {failed.length>0&&<div className="iptv-section">
+    <h4>Failed</h4>
+    <ul className="iptv-list">{failed.map((item,i)=><li key={item.id??i} className="is-failed"><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.status==='missed'?'Missed':'Failed'}{item.end||item.start?` · ${iptvLocalDateTime(item.end||item.start)}`:''}</span></li>)}</ul>
+   </div>}
+   <div className="iptv-section">
+    <h4>Up next</h4>
+    {upcoming.length?<ul className="iptv-list">{upcoming.map((item,i)=><li key={item.id??i}><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.start?iptvLocalDateTime(item.start):''}{item.end?`–${iptvLocalTime(item.end)}`:''}</span></li>)}</ul>
+    :<p className="iptv-empty">Nothing scheduled.</p>}
+   </div>
+   <div className="iptv-section">
+    <h4>Latest finished</h4>
+    {recent.length?<ul className="iptv-list">{recent.map((item,i)=><li key={item.id??i}><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.end?iptvLocalDateTime(item.end):''}</span></li>)}</ul>
+    :<p className="iptv-empty">No finished recordings yet.</p>}
+   </div>
+  </>}
+ </article>;
+}
+function IptvAppCard({app,gpu,error}){
+ const avail=Boolean(app?.available);
+ const apk=app?.apk;
+ const commit=app?.commit;
+ const plan=app?.plan;
+ const pipWorking=app?.pip_working;
+ const gpuWorking=gpu?.available===true&&gpu?.working===true;
+ const modelState=pipWorking===true?'working':pipWorking===false?'idle':gpu?.available?(gpuWorking?'gpu_busy':'idle'):'unknown';
+ const badgeState=error?false:modelState==='working'?'warn':avail||gpu?.available?true:null;
+ const badgeLabel=error?'Unavailable':modelState==='working'?'Working':modelState==='idle'?'Idle':modelState==='gpu_busy'?'GPU busy':'Pending';
+ return <article className="m3-card m3-card--outlined panel iptv-card" data-testid="iptv-app-card">
+  <header className="panel-header">
+   <div className="panel-title">
+    <span className="icon-tile"><Icon name="terminal"/></span>
+    <div><h3>IPTV App</h3><p className="mono">{commit?.branch?`branch ${commit.branch}`:'iptv-android'}</p></div>
+   </div>
+   <Badge state={badgeState} label={badgeLabel}/>
+  </header>
+  {!avail?<div className="iptv-section">
+   <p className="iptv-empty">App build probe not connected yet.</p>
+   {gpu?.available&&<dl className="iptv-kv"><div><dt>Local GPU</dt><dd>{gpuWorking?'Busy':'Idle'}</dd></div></dl>}
+  </div>:<dl className="iptv-kv">
+   <div><dt>Latest APK</dt><dd>{apk?<><strong>v{apk.version}</strong>{valid(apk.version_code)?` (vc${apk.version_code})`:''}{apk.built_at?<span className="iptv-sub">{iptvLocalDateTime(apk.built_at)}</span>:null}</>:'None found'}</dd></div>
+   {plan?.step&&<div><dt>Plan step</dt><dd><strong>{plan.step}</strong>{plan.item?<span className="iptv-sub">{plan.item}</span>:null}</dd></div>}
+   <div><dt>Last commit</dt><dd>{commit?<><span className="mono iptv-sha">{commit.sha}</span> {commit.subject}{commit.at?<span className="iptv-sub">{iptvLocalDateTime(commit.at)}</span>:null}</>:'Unavailable'}</dd></div>
+   <div><dt>Local model</dt><dd>{pipWorking===true?'Working on IPTV (PiP 126)':pipWorking===false?'Idle (PiP 126)':gpu?.available?(gpuWorking?'GPU busy (session unknown)':'GPU idle'):'Unknown'}{gpu?.available&&pipWorking!==null?<span className="iptv-sub">{gpuWorking?'GPU busy':'GPU idle'}</span>:null}</dd></div>
+  </dl>}
+ </article>;
+}
+function IptvPanel({iptv,error}){
+ return <section className="iptv-panel" aria-labelledby="iptv-h">
+  <div className="section-heading"><h2 id="iptv-h">IPTV</h2></div>
+  <div className="iptv-grid">
+   <IptvRecorderCard rec={iptv?.recorder} error={error}/>
+   <IptvAppCard app={iptv?.app} gpu={iptv?.gpu} error={error}/>
+  </div>
+ </section>;
+}
+
 function NowPlaying({jf}){
  const list=sourceFresh(jf||{})&&Array.isArray(jf.now_playing)?jf.now_playing:[];
  if(!list.length)return null;

@@ -2502,3 +2502,31 @@ def patch_unraid_uptime(source):
     source = source + '\n' + marker + '\n'
     compile(source, '<dashboard>', 'exec')
     return source
+
+
+def patch_iptv(source):
+    """GET /api/iptv: background-collected IPTV recorder (strict allowlist) and app build-progress snapshot.
+    Never calls the recorder or Proxmox on the request path; iptv_monitor owns its own background thread."""
+    marker = '# HOMELAB_IPTV_V1'
+    route_at_marker = '        if self.path.startswith("/api/telemetry"):'
+    if marker in source:
+        return source
+    route = (
+        '        if self.path == "/api/iptv":\n'
+        '            import iptv_monitor\n'
+        '            body = json.dumps(iptv_monitor.get_status()).encode("utf-8")\n'
+        '            self.send_response(200)\n'
+        '            self.send_header("Content-Type", "application/json")\n'
+        '            self.send_header("Cache-Control", "no-store")\n'
+        '            self.end_headers()\n'
+        '            self.wfile.write(body)\n'
+        '            return\n'
+    )
+    route_at = route_at_marker + chr(10)
+    if source.count(route_at) != 1:
+        raise ValueError('dashboard handler shape changed; iptv patch not applied')
+    source = source.replace(route_at, route + marker + '\n' + route_at, 1)
+    compile(source, '<dashboard>', 'exec')
+    if marker + '\n' + route_at not in source:
+        raise ValueError('iptv patch must leave the telemetry route uncommented')
+    return source

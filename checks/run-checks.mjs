@@ -22,7 +22,7 @@ const SKIP = new Set(['memos-check', 'nightly-live-check']);  // need live servi
 // failed then because they expect old live data (service counts, Kasm, GPU state); they are not a gate.
 const GATE = ['biometric-gate-check', 'accessibility-check', 'ai-controls-check', 'ask-history-check', 'activity-check', 'android-bridge-check', 'cache-forecast-check', 'content-check', 'fonts-check', 'menu-check', 'nightly-check', 'nightly-fine-check', 'redteam-ui-check',
   'overlay-check', 'qwen-check', 'request-rate-check', 'gpu-hardware-check', 'engine-monitor-check', 'icons-check', 'nav-bounce-check', 'featured-contrast-check', 'timeline-cls-check', 'services-pin-focus-check', 'service-state-check', 'focus-drops-check', 'colour-dialog-check', 'ai-asleep-check', 'vram-hint-check', 'panel-failure-check', 'stale-metric-check', 'responsive-check', 'ui-audit-check', 'ui-smoke', 'updates-check', 'updates-error-check', 'ai-poll-check', 'idle-poll-check', 'quick-actions-check', 'confirm-rule-check', 'moment-surfaces-check',
-  'flash-smart-check', 'flash-ram-check', 'fleet-cpu-check', 'staged-deploy-check', 'restore-drill-check'];
+  'flash-smart-check', 'flash-ram-check', 'fleet-cpu-check', 'staged-deploy-check', 'restore-drill-check', 'iptv-check'];
 const FAST = ['ui-smoke', 'accessibility-check', 'responsive-check', 'ui-audit-check', 'content-check', 'service-state-check', 'menu-check'];
 // Longest scripts first so parallel workers don't sit idle waiting on a single slow tail script.
 const SLOW_FIRST = ['request-rate-check', 'overlay-check', 'ai-controls-check', 'ask-history-check', 'redteam-ui-check', 'gpu-hardware-check', 'flash-smart-check', 'flash-ram-check', 'panel-failure-check', 'featured-contrast-check', 'qwen-check'];
