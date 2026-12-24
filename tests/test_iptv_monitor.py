@@ -1,17 +1,23 @@
-"""Tests for backend/iptv_monitor.py, scripts/iptv_app_status.py, and backend_patch.patch_iptv."""
+"""Tests for backend/iptv_monitor.py, scripts/iptv_app_status.py, updates/homelab_update.py, and backend_patch.patch_iptv."""
+import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'updates'))
 
 import backend_patch
+import homelab_update
 import iptv_app_status
 import iptv_monitor
 
@@ -262,6 +268,104 @@ class BackendPatchIptvTests(unittest.TestCase):
         self.assertIn('if self.path == "/api/iptv":', patched)
         self.assertIn('# HOMELAB_IPTV_V1\n        if self.path.startswith("/api/telemetry"):', patched)
         self.assertEqual(backend_patch.patch_iptv(patched), patched)
+
+
+def _make_pocket_db(tasks, sessions_snapshot, sessions_patches=(), agents=()):
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE tasks (id INTEGER PRIMARY KEY, conversation_id INTEGER, kind TEXT, status TEXT)')
+    conn.execute('CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT, owner_id INTEGER)')
+    conn.execute('CREATE TABLE document_revisions (document_id INTEGER, seq INTEGER, content TEXT)')
+    for tid, cid, kind, status in tasks:
+        conn.execute('INSERT INTO tasks VALUES (?, ?, ?, ?)', (tid, cid, kind, status))
+    conn.execute('INSERT INTO documents VALUES (1, "pocket.sessions", 0)')
+    conn.execute('INSERT INTO document_revisions VALUES (1, 1, ?)', (json.dumps(sessions_snapshot),))
+    for i, patch in enumerate(sessions_patches, start=2):
+        conn.execute('INSERT INTO document_revisions VALUES (1, ?, ?)', (i, json.dumps(patch)))
+    doc_id = 10
+    for cid, agent_obj in agents:
+        conn.execute('INSERT INTO documents VALUES (?, "pi.agent", ?)', (doc_id, cid))
+        conn.execute('INSERT INTO document_revisions VALUES (?, 1, ?)', (doc_id, json.dumps(agent_obj)))
+        doc_id += 1
+    return conn
+
+
+class FixTests(unittest.TestCase):
+    def test_detect_iptv_working_matches_repo_cwd_and_title_not_unrelated(self):
+        # Conv 126 is idle, conv 500 works on /mnt/share/repos/iptv-android,
+        # conv 600 has title starting "IPTV", conv 700 is unrelated.
+        conn = _make_pocket_db(
+            tasks=[
+                (1, 126, 'pocket.pip-follow', 'running'),
+                (2, 500, 'pi.generation', 'running'),
+                (3, 700, 'pi.generation', 'running'),
+            ],
+            sessions_snapshot={'items': {
+                '126': {'title': 'PiP', 'cwd': '/root/workspace'},
+                '700': {'title': 'Homelab DNS cleanup', 'cwd': '/root/workspace'},
+            }},
+            sessions_patches=[
+                [['s', ['items', '500'], {'title': 'Build v1.4.1', 'cwd': '/mnt/share/repos/iptv-android'}]],
+                [['s', ['items', '600'], {'title': 'IPTV check', 'cwd': '/root/workspace'}]],
+            ],
+            agents=[
+                (500, {'cwd': '/mnt/share/repos/iptv-android', 'model': {'provider': 'homelab', 'modelId': 'qwen4-35b-a3b'}}),
+                (600, {'cwd': '/root/workspace', 'model': {'provider': 'anthropic', 'modelId': 'claude-sonnet-5-6'}}),
+                (700, {'cwd': '/root/workspace', 'model': {'provider': 'homelab', 'modelId': 'other'}}),
+            ],
+        )
+        res = iptv_app_status.detect_iptv_working(conn)
+        self.assertTrue(res['working'])
+        self.assertEqual(res['sessions'], [{'title': 'Build v1.4.1', 'model': 'qwen4-35b-a3b'}])
+
+        # Only unrelated conv 700 running -> False.
+        conn.execute('UPDATE tasks SET status="terminal" WHERE id=2')
+        res_idle = iptv_app_status.detect_iptv_working(conn)
+        self.assertFalse(res_idle['working'])
+        self.assertEqual(res_idle['sessions'], [])
+
+        # Title starting "IPTV" running -> True even with generic cwd.
+        conn.execute('INSERT INTO tasks VALUES (4, 600, "pi.tool", "running")')
+        res_title = iptv_app_status.detect_iptv_working(conn)
+        self.assertTrue(res_title['working'])
+        self.assertEqual(res_title['sessions'], [{'title': 'IPTV check', 'model': 'claude-sonnet-5-6'}])
+        conn.close()
+
+    def test_interrupted_and_finishing_statuses(self):
+        status_raw = {
+            'ok': True,
+            'recording_now': [
+                {'id': 1, 'title': 'Closing Show', 'start': '2026-12-24T14:00:00Z', 'end': '2026-12-24T15:00:00Z', 'status': 'finishing'},
+            ],
+        }
+        recordings_raw = [
+            {'id': 2, 'title': 'Cut Off Show', 'start': '2026-12-24T10:00:00Z', 'end': '2026-12-24T11:00:00Z', 'status': 'interrupted'},
+            {'id': 3, 'title': 'Almost Done', 'start': '2026-12-24T14:00:00Z', 'end': '2026-12-24T15:00:00Z', 'status': 'finishing'},
+        ]
+        out = iptv_monitor.project_recorder(status_raw, recordings_raw, [], [])
+        self.assertEqual(out['recording_now'][0]['status'], 'finishing')
+        self.assertEqual([r['status'] for r in out['failed']], ['interrupted'])
+        self.assertEqual(out['failed'][0]['title'], 'Cut Off Show')
+        self.assertEqual([r['status'] for r in out['recent']], ['finishing'])
+
+    def test_app_projection_keeps_active_sessions_safely(self):
+        out = iptv_monitor.project_app({
+            'observed_at': 1798124567,
+            'pip_working': True,
+            'active_sessions': [{'title': 'IPTV v1.4.1', 'model': 'qwen4-35b-a3b', 'prompt': 'SECRET'}],
+        })
+        self.assertEqual(out['active_sessions'], [{'title': 'IPTV v1.4.1', 'model': 'qwen4-35b-a3b'}])
+        self.assertNotIn('SECRET', json.dumps(out))
+
+    def test_homelab_update_ssh_accepts_iptv_command(self):
+        fake = {'observed_at': 1798124567, 'pip_working': True}
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {'SSH_ORIGINAL_COMMAND': 'iptv'}), \
+                mock.patch.object(homelab_update, 'iptv_status', return_value=fake, create=True) as m, \
+                redirect_stdout(buf):
+            rc = homelab_update.main(['homelab-update', 'ssh'])
+        self.assertEqual(rc, 0)
+        self.assertTrue(m.called)
+        self.assertEqual(json.loads(buf.getvalue()), fake)
 
 
 if __name__ == '__main__':

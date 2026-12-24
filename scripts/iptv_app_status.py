@@ -12,6 +12,7 @@ Pure stdlib. Prints one JSON object on stdout. Every source degrades independent
 """
 import json
 import re
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -22,6 +23,7 @@ STATUS_MD = Path('/mnt/share/notes/reports/iptv-v130-status.md')
 AGENTS_LXC = 116
 PIP_CONVERSATION_ID = 126
 POCKET_DB = '/root/.pi-pocket/pocket.sqlite'
+IPTV_REPO_STR = '/mnt/share/repos/iptv-android'
 
 APK_RE = re.compile(r'^IPTV-(\d+(?:\.\d+)+)-vc(\d+)\.apk$')
 PLAN_H2_RE = re.compile(r'^##\s+v?(\d+(?:\.\d+)+)\s+session\s+(\d+)\b', re.IGNORECASE)
@@ -137,40 +139,185 @@ def read_plan_step(status_md=STATUS_MD):
     return parse_plan_step(text)
 
 
+def _replay_sessions(conn):
+    """Replay pocket.sessions snapshot + JSON patch ops into {int(cid): {'title': ..., 'cwd': ...}}."""
+    row = conn.execute(
+        "SELECT id FROM documents WHERE kind='pocket.sessions' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if not row:
+        return {}
+    revs = conn.execute(
+        "SELECT content FROM document_revisions WHERE document_id=? ORDER BY seq ASC",
+        (row[0],),
+    ).fetchall()
+    items = {}
+    for (content,) in revs:
+        try:
+            obj = json.loads(content)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get('items'), dict):
+            items = {str(k): dict(v) for k, v in obj['items'].items() if isinstance(v, dict)}
+        elif isinstance(obj, list):
+            for op in obj:
+                if not isinstance(op, list) or len(op) < 2 or not isinstance(op[1], list):
+                    continue
+                kind, path = op[0], op[1]
+                if len(path) == 2 and path[0] == 'items':
+                    cid = str(path[1])
+                    if kind == 's' and len(op) >= 3 and isinstance(op[2], dict):
+                        items[cid] = dict(op[2])
+                    elif kind == 'd':
+                        items.pop(cid, None)
+                elif len(path) == 3 and path[0] == 'items':
+                    cid, field = str(path[1]), str(path[2])
+                    if cid in items and kind == 's' and len(op) >= 3:
+                        items[cid][field] = op[2]
+                    elif cid in items and kind == 'd':
+                        items[cid].pop(field, None)
+    out = {}
+    for k, v in items.items():
+        try:
+            out[int(k)] = v
+        except ValueError:
+            pass
+    return out
+
+
+def _read_agent_meta(conn, conv_id):
+    row = conn.execute(
+        "SELECT r.content FROM documents d JOIN document_revisions r ON r.document_id=d.id "
+        "WHERE d.owner_id=? AND d.kind='pi.agent' ORDER BY r.seq DESC LIMIT 1",
+        (int(conv_id),),
+    ).fetchone()
+    if not row:
+        return {}
+    try:
+        obj = json.loads(row[0])
+        return obj if isinstance(obj, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _is_iptv_cwd(cwd):
+    s = str(cwd or '').strip().rstrip('/')
+    return s == IPTV_REPO_STR or s.startswith(IPTV_REPO_STR + '/')
+
+
+def _is_iptv_title(title):
+    return str(title or '').strip().upper().startswith('IPTV')
+
+
+def detect_iptv_working(conn, pip_conv_id=PIP_CONVERSATION_ID):
+    """Return {'working': bool, 'sessions': [{'title': ..., 'model': ...}]}.
+
+    Matches any conversation with a running pi.* task that is either:
+      - the PiP conversation (126), OR
+      - working in /mnt/share/repos/iptv-android (from pi.agent or pocket.sessions), OR
+      - titled starting with 'IPTV' (from pocket.sessions).
+    Ignores pocket.pip-follow (stays running) and unrelated Pi sessions.
+    """
+    running = [
+        int(r[0]) for r in conn.execute(
+            "SELECT DISTINCT conversation_id FROM tasks WHERE kind LIKE 'pi.%' AND status='running'"
+        ).fetchall()
+    ]
+    if not running:
+        return {'working': False, 'sessions': []}
+    sessions_meta = _replay_sessions(conn)
+    matched = []
+    for cid in sorted(running):
+        smeta = sessions_meta.get(cid) or {}
+        agent = _read_agent_meta(conn, cid)
+        cwd = agent.get('cwd') or smeta.get('cwd') or ''
+        title = _clean(smeta.get('title') or '', 80)
+        if cid == int(pip_conv_id) or _is_iptv_cwd(cwd) or _is_iptv_title(title):
+            model_obj = agent.get('model') if isinstance(agent.get('model'), dict) else {}
+            model = _clean(model_obj.get('modelId') or '', 64)
+            entry = {'title': title or ('PiP' if cid == int(pip_conv_id) else 'IPTV session')}
+            if model:
+                entry['model'] = model
+            matched.append(entry)
+    return {'working': bool(matched), 'sessions': matched}
+
+
 def read_pip_working(lxc_id=AGENTS_LXC, conv_id=PIP_CONVERSATION_ID, db_path=POCKET_DB):
-    """Check whether PiP conversation has an active pi.* task in pocket.sqlite (read-only).
-    Note: pocket.pip-follow stays 'running' permanently and pocket.schedule stays 'sleeping',
-    so only kind LIKE 'pi.%' with status='running' indicates active model/tool work."""
-    script = (
-        "import json, sqlite3\n"
+    """Run detect_iptv_working read-only inside LXC 116 against pocket.sqlite."""
+    remote_code = (
+        "import json, re, sqlite3\n"
+        f"IPTV_REPO_STR = {IPTV_REPO_STR!r}\n"
+        "def _clean(t, limit=80): return re.sub(r'[\\x00-\\x1f\\x7f]+', ' ', str(t or '')).strip()[:limit]\n"
+        "def _replay_sessions(conn):\n"
+        "  row = conn.execute(\"SELECT id FROM documents WHERE kind='pocket.sessions' ORDER BY id DESC LIMIT 1\").fetchone()\n"
+        "  if not row: return {}\n"
+        "  items = {}\n"
+        "  for (content,) in conn.execute('SELECT content FROM document_revisions WHERE document_id=? ORDER BY seq ASC', (row[0],)).fetchall():\n"
+        "    try: obj = json.loads(content)\n"
+        "    except Exception: continue\n"
+        "    if isinstance(obj, dict) and isinstance(obj.get('items'), dict):\n"
+        "      items = {str(k): dict(v) for k, v in obj['items'].items() if isinstance(v, dict)}\n"
+        "    elif isinstance(obj, list):\n"
+        "      for op in obj:\n"
+        "        if not isinstance(op, list) or len(op) < 2 or not isinstance(op[1], list): continue\n"
+        "        k, p = op[0], op[1]\n"
+        "        if len(p) == 2 and p[0] == 'items':\n"
+        "          cid = str(p[1])\n"
+        "          if k == 's' and len(op) >= 3 and isinstance(op[2], dict): items[cid] = dict(op[2])\n"
+        "          elif k == 'd': items.pop(cid, None)\n"
+        "        elif len(p) == 3 and p[0] == 'items':\n"
+        "          cid, f = str(p[1]), str(p[2])\n"
+        "          if cid in items and k == 's' and len(op) >= 3: items[cid][f] = op[2]\n"
+        "          elif cid in items and k == 'd': items[cid].pop(f, None)\n"
+        "  return {int(k): v for k, v in items.items() if k.isdigit()}\n"
+        "def _agent(conn, cid):\n"
+        "  r = conn.execute(\"SELECT r.content FROM documents d JOIN document_revisions r ON r.document_id=d.id WHERE d.owner_id=? AND d.kind='pi.agent' ORDER BY r.seq DESC LIMIT 1\", (cid,)).fetchone()\n"
+        "  if not r: return {}\n"
+        "  try: o = json.loads(r[0]); return o if isinstance(o, dict) else {}\n"
+        "  except Exception: return {}\n"
         f"c = sqlite3.connect('file:{db_path}?mode=ro', uri=True, timeout=2)\n"
-        f"n = c.execute(\"SELECT COUNT(*) FROM tasks WHERE conversation_id=? AND kind LIKE 'pi.%' AND status='running'\", ({int(conv_id)},)).fetchone()[0]\n"
+        "running = [int(r[0]) for r in c.execute(\"SELECT DISTINCT conversation_id FROM tasks WHERE kind LIKE 'pi.%' AND status='running'\").fetchall()]\n"
+        "matched = []\n"
+        "if running:\n"
+        "  sm = _replay_sessions(c)\n"
+        "  for cid in sorted(running):\n"
+        "    s = sm.get(cid) or {}\n"
+        "    a = _agent(c, cid)\n"
+        "    cwd = str(a.get('cwd') or s.get('cwd') or '').strip().rstrip('/')\n"
+        "    title = _clean(s.get('title') or '', 80)\n"
+        f"    if cid == {int(conv_id)} or cwd == IPTV_REPO_STR or cwd.startswith(IPTV_REPO_STR + '/') or title.upper().startswith('IPTV'):\n"
+        "      mo = a.get('model') if isinstance(a.get('model'), dict) else {}\n"
+        "      m = _clean(mo.get('modelId') or '', 64)\n"
+        f"      e = {{'title': title or ('PiP' if cid == {int(conv_id)} else 'IPTV session')}}\n"
+        "      if m: e['model'] = m\n"
+        "      matched.append(e)\n"
         "c.close()\n"
-        "print(json.dumps({'working': bool(n)}))\n"
+        "print(json.dumps({'working': bool(matched), 'sessions': matched}))\n"
     )
     try:
         r = subprocess.run(
-            ['pct', 'exec', str(lxc_id), '--', 'python3', '-c', script],
+            ['pct', 'exec', str(lxc_id), '--', 'python3', '-c', remote_code],
             capture_output=True, text=True, timeout=8,
         )
         if r.returncode != 0:
             return None
         data = json.loads(r.stdout.strip())
         if isinstance(data, dict) and isinstance(data.get('working'), bool):
-            return data['working']
+            return data
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
     return None
 
 
 def status():
+    pip_state = read_pip_working()
     return {
         'observed_at': int(time.time()),
         'apk': parse_newest_apk(),
         'commit': read_last_commit(),
         'plan': read_plan_step(),
         'pip_conversation': PIP_CONVERSATION_ID,
-        'pip_working': read_pip_working(),
+        'pip_working': pip_state['working'] if isinstance(pip_state, dict) else None,
+        'active_sessions': pip_state.get('sessions', []) if isinstance(pip_state, dict) else [],
     }
 
 

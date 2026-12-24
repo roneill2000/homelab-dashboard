@@ -2122,25 +2122,30 @@ function iptvFormatBytes(bytes){
  if(bytes>=1024**3)return `${(bytes/1024**3).toFixed(0)} GiB`;
  return `${(bytes/1024**2).toFixed(0)} MiB`;
 }
-function iptvOverviewLine(iptv){
+function iptvOverviewLine(iptv,nowMs=Date.now()){
  const r=iptv?.recorder;
  if(!r||r.online!==true)return null;
  const now=Array.isArray(r.recording_now)?r.recording_now:[];
- const failed=Array.isArray(r.failed)?r.failed:[];
- if(!now.length&&!failed.length)return null;
+ const cutoff=nowMs-24*60*60*1000;
+ const recentFailed=(Array.isArray(r.failed)?r.failed:[]).filter(item=>{
+  const ts=Date.parse(item.end||item.start||'');
+  return !Number.isNaN(ts)&&ts>=cutoff&&ts<=nowMs+5*60*1000;
+ });
+ if(!now.length&&!recentFailed.length)return null;
  const parts=[];
  if(now.length===1){
   const ends=iptvLocalTime(now[0].end);
-  parts.push(`Recording ${now[0].title}${ends?` (ends ${ends})`:''}`);
+  const label=now[0].status==='finishing'?'Finishing':'Recording';
+  parts.push(`${label} ${now[0].title}${ends?` (ends ${ends})`:''}`);
  }else if(now.length>1){
   const soonest=now.map(x=>x.end).filter(Boolean).sort()[0];
   const ends=iptvLocalTime(soonest);
   parts.push(`Recording ${now.length} shows${ends?` (next ends ${ends})`:''}`);
  }
- if(failed.length>0){
-  parts.push(`${failed.length} failed`);
+ if(recentFailed.length>0){
+  parts.push(`${recentFailed.length} failed`);
  }
- return {text:parts.join(' · '),icon:failed.length&&!now.length?'error':'play'};
+ return {text:parts.join(' · '),icon:recentFailed.length&&!now.length?'error':'play'};
 }
 function IptvRecorderCard({rec,error}){
  const online=rec?.online;
@@ -2168,11 +2173,11 @@ function IptvRecorderCard({rec,error}){
    </div>
    {now.length>0&&<div className="iptv-section">
     <h4>Recording now</h4>
-    <ul className="iptv-list">{now.map((item,i)=><li key={item.id??i} className="is-live"><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.end?`Ends ${iptvLocalTime(item.end)}`:'In progress'}</span></li>)}</ul>
+    <ul className="iptv-list">{now.map((item,i)=><li key={item.id??i} className="is-live"><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.status==='finishing'?'Finishing':item.end?`Ends ${iptvLocalTime(item.end)}`:'In progress'}</span></li>)}</ul>
    </div>}
    {failed.length>0&&<div className="iptv-section">
     <h4>Failed</h4>
-    <ul className="iptv-list">{failed.map((item,i)=><li key={item.id??i} className="is-failed"><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.status==='missed'?'Missed':'Failed'}{item.end||item.start?` · ${iptvLocalDateTime(item.end||item.start)}`:''}</span></li>)}</ul>
+    <ul className="iptv-list">{failed.map((item,i)=><li key={item.id??i} className="is-failed"><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.status==='interrupted'?'Interrupted':item.status==='missed'?'Missed':'Failed'}{item.end||item.start?` · ${iptvLocalDateTime(item.end||item.start)}`:''}</span></li>)}</ul>
    </div>}
    <div className="iptv-section">
     <h4>Up next</h4>
@@ -2181,7 +2186,7 @@ function IptvRecorderCard({rec,error}){
    </div>
    <div className="iptv-section">
     <h4>Latest finished</h4>
-    {recent.length?<ul className="iptv-list">{recent.map((item,i)=><li key={item.id??i}><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.end?iptvLocalDateTime(item.end):''}</span></li>)}</ul>
+    {recent.length?<ul className="iptv-list">{recent.map((item,i)=><li key={item.id??i}><span className="iptv-title">{item.title}</span><span className="iptv-meta">{item.status==='finishing'?'Finishing':item.end?iptvLocalDateTime(item.end):''}</span></li>)}</ul>
     :<p className="iptv-empty">No finished recordings yet.</p>}
    </div>
   </>}
@@ -2212,7 +2217,7 @@ function IptvAppCard({app,gpu,error}){
    <div><dt>Latest APK</dt><dd>{apk?<><strong>v{apk.version}</strong>{valid(apk.version_code)?` (vc${apk.version_code})`:''}{apk.built_at?<span className="iptv-sub">{iptvLocalDateTime(apk.built_at)}</span>:null}</>:'None found'}</dd></div>
    {plan?.step&&<div><dt>Plan step</dt><dd><strong>{plan.step}</strong>{plan.item?<span className="iptv-sub">{plan.item}</span>:null}</dd></div>}
    <div><dt>Last commit</dt><dd>{commit?<><span className="mono iptv-sha">{commit.sha}</span> {commit.subject}{commit.at?<span className="iptv-sub">{iptvLocalDateTime(commit.at)}</span>:null}</>:'Unavailable'}</dd></div>
-   <div><dt>Local model</dt><dd>{pipWorking===true?'Working on IPTV (PiP 126)':pipWorking===false?'Idle (PiP 126)':gpu?.available?(gpuWorking?'GPU busy (session unknown)':'GPU idle'):'Unknown'}{gpu?.available&&pipWorking!==null?<span className="iptv-sub">{gpuWorking?'GPU busy':'GPU idle'}</span>:null}</dd></div>
+   <div><dt>Local model</dt><dd>{pipWorking===true?(Array.isArray(app?.active_sessions)&&app.active_sessions.length?app.active_sessions.map((s,i)=><span key={i} className={i?'iptv-sub':''}>{s.title}{s.model?` (${s.model})`:''}</span>):'Working on IPTV'):pipWorking===false?'Idle':gpu?.available?(gpuWorking?'GPU busy (session unknown)':'GPU idle'):'Unknown'}{gpu?.available&&pipWorking!==null?<span className="iptv-sub">{gpuWorking?'GPU busy':'GPU idle'}</span>:null}</dd></div>
   </dl>}
  </article>;
 }

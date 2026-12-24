@@ -14,7 +14,11 @@ const BASE_APP = {
   plan: {step: 'v1.4.1, session 1', item: 'R-1 jumping in a recording'},
   pip_conversation: 126,
   pip_working: false,
+  active_sessions: [],
 };
+
+const NOW_ISO = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+const OLD_ISO = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
 
 const STATES = {
   recording: {
@@ -25,7 +29,7 @@ const STATES = {
       online: true,
       version: '1.3.0',
       recording_now: [
-        {id: 12, title: 'ABC World News Tonight', channel_id: 'ABCWPVI.us', start: '2026-12-24T23:30:00Z', end: '2026-12-25T00:00:00Z'},
+        {id: 12, title: 'ABC World News Tonight', channel_id: 'ABCWPVI.us', start: '2026-12-24T23:30:00Z', end: '2026-12-25T00:00:00Z', status: 'finishing'},
       ],
       upcoming: [
         {id: 21, title: 'Evening Magazine', channel_id: 'NBC.us', start: '2026-12-25T01:00:00Z', end: '2026-12-25T01:30:00Z', status: 'scheduled', repeat_id: 1},
@@ -43,7 +47,7 @@ const STATES = {
       repeat_count: 1,
       scheduled_count: 2,
     },
-    app: {...BASE_APP, pip_working: true},
+    app: {...BASE_APP, pip_working: true, active_sessions: [{title: 'IPTV v1.4.1 build', model: 'qwen4-35b-a3b'}]},
     gpu: {available: true, working: true, state: 'working', client_is_agents: true},
   },
   idle: {
@@ -60,7 +64,10 @@ const STATES = {
       recent: [
         {id: 4, title: 'ABC World News Tonight', channel_id: 'ABCWPVI.us', start: '2026-12-24T06:21:32Z', end: '2026-12-24T06:36:00Z', status: 'done'},
       ],
-      failed: [],
+      failed: [
+        // Older than 24h: visible on Media card, hidden on Overview line.
+        {id: 8, title: 'Old Failed Show', channel_id: 'OLD.us', start: OLD_ISO, end: OLD_ISO, status: 'failed'},
+      ],
       connections_used: 0,
       max_connections: 2,
       disk_free_bytes: 3126391504896,
@@ -85,7 +92,8 @@ const STATES = {
         {id: 4, title: 'Morning Briefing', channel_id: 'ABCWPVI.us', start: '2026-12-24T11:00:00Z', end: '2026-12-24T12:00:00Z', status: 'done'},
       ],
       failed: [
-        {id: 9, title: 'Championship Game', channel_id: 'SPORT.us', start: '2026-12-24T01:00:00Z', end: '2026-12-24T03:00:00Z', status: 'failed'},
+        {id: 9, title: 'Championship Game', channel_id: 'SPORT.us', start: NOW_ISO, end: NOW_ISO, status: 'interrupted'},
+        {id: 8, title: 'Old Failed Show', channel_id: 'OLD.us', start: OLD_ISO, end: OLD_ISO, status: 'failed'},
       ],
       connections_used: 0,
       max_connections: 2,
@@ -137,7 +145,7 @@ try {
     const homeRow = page.locator('.ov-rows').getByText('IPTV recorder', {exact: true});
     if (name === 'recording') {
       await expect(homeRow).toBeVisible();
-      await expect(page.locator('.ov-rows')).toContainText('Recording ABC World News Tonight');
+      await expect(page.locator('.ov-rows')).toContainText('Finishing ABC World News Tonight');
     } else if (name === 'failed') {
       await expect(homeRow).toBeVisible();
       await expect(page.locator('.ov-rows')).toContainText('1 failed');
@@ -165,14 +173,19 @@ try {
     if (name === 'recording') {
       await expect(recCard).toContainText('Recording now');
       await expect(recCard).toContainText('ABC World News Tonight');
+      await expect(recCard).toContainText('Finishing');
       await expect(recCard).toContainText('1 / 2');
+      await expect(appCard).toContainText('IPTV v1.4.1 build');
+      await expect(appCard).toContainText('qwen4-35b-a3b');
     } else if (name === 'idle') {
       await expect(recCard).toContainText('Online');
       await expect(recCard).toContainText('0 / 2');
+      await expect(recCard).toContainText('Old Failed Show');
       await expect(recCard).not.toContainText('Recording now');
     } else if (name === 'failed') {
-      await expect(recCard).toContainText('Failed');
+      await expect(recCard).toContainText('Interrupted');
       await expect(recCard).toContainText('Championship Game');
+      await expect(recCard).toContainText('Old Failed Show');
     } else if (name === 'offline') {
       await expect(recCard).toContainText('Offline');
       await expect(recCard).toContainText('Recorder is offline or unreachable.');

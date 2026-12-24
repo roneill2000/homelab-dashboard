@@ -26,7 +26,8 @@ FIELD_CAP = 120
 
 _URL_RE = re.compile(r'https?://\S+|\b[a-z][a-z0-9+.-]*://\S+', re.IGNORECASE)
 _CRED_RE = re.compile(r'\b[^\s/:@]+:[^\s@]+@[^\s]+')
-_ALLOWED_REC_STATUSES = {'done', 'failed', 'missed', 'stopped', 'recording'}
+_ALLOWED_REC_STATUSES = {'done', 'failed', 'missed', 'stopped', 'recording', 'interrupted', 'finishing'}
+_ALLOWED_NOW_STATUSES = {'recording', 'finishing'}
 _ALLOWED_TIMER_STATUSES = {'scheduled', 'pending', 'recording'}
 _IDLE_GPU_STATES = {'done', 'idle', '', None}
 
@@ -64,12 +65,15 @@ def _safe_iso(value):
 def _project_recording_now_item(item):
     if not isinstance(item, dict):
         return None
+    raw_status = str(item.get('status') or '').strip().lower()
+    status = raw_status if raw_status in _ALLOWED_NOW_STATUSES else 'recording'
     return {
         'id': _safe_int(item.get('id')),
         'title': _clean_text(item.get('title')) or 'Untitled recording',
         'channel_id': _clean_text(item.get('channel_id'), 64) or None,
         'start': _safe_iso(item.get('start')),
         'end': _safe_iso(item.get('end')),
+        'status': status,
     }
 
 
@@ -141,9 +145,9 @@ def project_recorder(status_raw, recordings_raw=None, timers_raw=None, repeats_r
             proj = _project_recording_item(item)
             if proj is None:
                 continue
-            if proj['status'] in ('done', 'stopped'):
+            if proj['status'] in ('done', 'stopped', 'finishing'):
                 recent_all.append(proj)
-            elif proj['status'] in ('failed', 'missed'):
+            elif proj['status'] in ('failed', 'missed', 'interrupted'):
                 failed_all.append(proj)
 
     recent_all.sort(key=lambda r: r.get('end') or r.get('start') or '', reverse=True)
@@ -211,6 +215,7 @@ def project_app(raw):
             'plan': None,
             'pip_conversation': 126,
             'pip_working': None,
+            'active_sessions': [],
         }
     apk_raw = raw.get('apk')
     apk = None
@@ -238,6 +243,18 @@ def project_app(raw):
         if item:
             plan['item'] = item
     pip_working = raw.get('pip_working') if isinstance(raw.get('pip_working'), bool) else None
+    active_sessions = []
+    if isinstance(raw.get('active_sessions'), list):
+        for s in raw['active_sessions'][:4]:
+            if not isinstance(s, dict):
+                continue
+            title = _clean_text(s.get('title'), 80)
+            model = _clean_text(s.get('model'), 64)
+            if title or model:
+                entry = {'title': title or 'IPTV session'}
+                if model:
+                    entry['model'] = model
+                active_sessions.append(entry)
     return {
         'available': True,
         'observed_at': _safe_int(raw.get('observed_at')),
@@ -246,6 +263,7 @@ def project_app(raw):
         'plan': plan,
         'pip_conversation': _safe_int(raw.get('pip_conversation')) or 126,
         'pip_working': pip_working,
+        'active_sessions': active_sessions,
     }
 
 
